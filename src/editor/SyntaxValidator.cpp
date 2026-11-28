@@ -5155,6 +5155,61 @@ std::vector<lsp::Diagnostic> SyntaxValidator::ValidateReactAndESLint(const Buffe
         if (s >= rawLine.length()) continue;
         std::wstring line = rawLine.substr(s);
 
+        // Accumulate multi-line `import { ... } from "..."` or `const { ... } = require("...")`
+        auto accumulateStatement = [&](size_t startLine, std::wstring acc, bool isImportStmt) -> std::pair<std::wstring, size_t> {
+            size_t endLine = startLine;
+            auto isComplete = [&](const std::wstring& stmt) -> bool {
+                if (isImportStmt) {
+                    size_t bOpen = stmt.find(L'{');
+                    if (bOpen != std::wstring::npos && stmt.find(L'}', bOpen) == std::wstring::npos) {
+                        return false;
+                    }
+                    // Either `import "side-effect";` or `... from "..."` or `;` after `}`
+                    if (stmt.find(L'\'') != std::wstring::npos || stmt.find(L'"') != std::wstring::npos ||
+                        stmt.find(L';') != std::wstring::npos) {
+                        return true;
+                    }
+                    return false;
+                } else {
+                    size_t bOpen = stmt.find(L'{');
+                    if (bOpen != std::wstring::npos && stmt.find(L'}', bOpen) == std::wstring::npos) {
+                        return false;
+                    }
+                    return stmt.find(L"require(") != std::wstring::npos;
+                }
+            };
+            while (!isComplete(acc) && endLine + 1 < lineCount && (endLine - startLine) < 64) {
+                ++endLine;
+                const std::wstring& nextRaw = buffer.GetLine(endLine);
+                size_t ns = 0;
+                while (ns < nextRaw.length() && iswspace(nextRaw[ns])) ns++;
+                if (ns < nextRaw.length()) {
+                    acc += L' ';
+                    acc += nextRaw.substr(ns);
+                }
+            }
+            return { std::move(acc), endLine };
+        };
+
+        const bool startsImport = (line.starts_with(L"import ") || line.starts_with(L"import{"));
+        const bool startsRequireBlock = (!startsImport &&
+            (line.starts_with(L"const ") || line.starts_with(L"let ") || line.starts_with(L"var ")) &&
+            line.find(L'{') != std::wstring::npos &&
+            line.find(L"require(") == std::wstring::npos &&
+            line.find(L'=') == std::wstring::npos);
+
+        if (startsImport) {
+            auto [fullStmt, stmtEndLine] = accumulateStatement(l, line, true);
+            line = std::move(fullStmt);
+            l = stmtEndLine;
+        } else if (startsRequireBlock) {
+            auto [fullStmt, stmtEndLine] = accumulateStatement(l, line, false);
+            if (fullStmt.find(L"require(") != std::wstring::npos) {
+                line = std::move(fullStmt);
+                l = stmtEndLine;
+            }
+        }
+
         if ((line.starts_with(L"import ") || line.starts_with(L"import{") || line.find(L"require(") != std::wstring::npos) &&
             (line.find(L"'react'") != std::wstring::npos || line.find(L"\"react\"") != std::wstring::npos)) {
             hasReactImport = true;
@@ -5167,15 +5222,24 @@ std::vector<lsp::Diagnostic> SyntaxValidator::ValidateReactAndESLint(const Buffe
                 std::wstring inside = line.substr(bOpen + 1, bClose - bOpen - 1);
                 size_t p = 0;
                 while (p < inside.length()) {
-                    while (p < inside.length() && (inside[p] == L' ' || inside[p] == L'\t' || inside[p] == L',')) p++;
+                    while (p < inside.length() && (iswspace(inside[p]) || inside[p] == L',')) p++;
                     if (p >= inside.length()) break;
                     size_t tokenStart = p;
                     while (p < inside.length() && (iswalnum(inside[p]) || inside[p] == L'_' || inside[p] == L'$')) p++;
                     std::wstring sym = inside.substr(tokenStart, p - tokenStart);
-                    while (p < inside.length() && (inside[p] == L' ' || inside[p] == L'\t')) p++;
+                    if (sym == L"type") {
+                        // Skip TypeScript `type` modifier inside `import { type Foo, useState }`
+                        while (p < inside.length() && iswspace(inside[p])) p++;
+                        size_t nextStart = p;
+                        while (p < inside.length() && (iswalnum(inside[p]) || inside[p] == L'_' || inside[p] == L'$')) p++;
+                        if (p > nextStart) {
+                            sym = inside.substr(nextStart, p - nextStart);
+                        }
+                    }
+                    while (p < inside.length() && iswspace(inside[p])) p++;
                     if (p + 3 <= inside.length() && inside.substr(p, 3) == L"as ") {
                         p += 3;
-                        while (p < inside.length() && (inside[p] == L' ' || inside[p] == L'\t')) p++;
+                        while (p < inside.length() && iswspace(inside[p])) p++;
                         size_t aliasStart = p;
                         while (p < inside.length() && (iswalnum(inside[p]) || inside[p] == L'_' || inside[p] == L'$')) p++;
                         sym = inside.substr(aliasStart, p - aliasStart);
@@ -5200,6 +5264,7 @@ std::vector<lsp::Diagnostic> SyntaxValidator::ValidateReactAndESLint(const Buffe
                 size_t fromPos = line.find(L"from");
                 if (fromPos != std::wstring::npos && fromPos > 7) {
                     std::wstring middle = line.substr(7, fromPos - 7);
+                    if (middle.starts_with(L"type ")) middle = middle.substr(5);
                     size_t asPos = middle.find(L"* as ");
                     if (asPos != std::wstring::npos) {
                         std::wstring starSym = middle.substr(asPos + 5);
@@ -5220,7 +5285,7 @@ std::vector<lsp::Diagnostic> SyntaxValidator::ValidateReactAndESLint(const Buffe
                 std::wstring inside = line.substr(bOpen + 1, bClose - bOpen - 1);
                 size_t p = 0;
                 while (p < inside.length()) {
-                    while (p < inside.length() && (inside[p] == L' ' || inside[p] == L'\t' || inside[p] == L',')) p++;
+                    while (p < inside.length() && (iswspace(inside[p]) || inside[p] == L',')) p++;
                     if (p >= inside.length()) break;
                     size_t tokenStart = p;
                     while (p < inside.length() && (iswalnum(inside[p]) || inside[p] == L'_' || inside[p] == L'$')) p++;

@@ -58,6 +58,7 @@
 #include "phide/editor/SnippetManager.hpp"
 #include "phide/editor/IntelliSenseEngine.hpp"
 #include "phide/editor/PredictionEngine.hpp"
+#include "phide/editor/IdePolishEngines.hpp"
 #include "phide/editor/AdaptiveCodeEngine.hpp"
 #include "phide/editor/SmartImportHelper.hpp"
 #include "phide/lsp/LspClient.hpp"
@@ -1251,6 +1252,7 @@ private:
         size_t col = 0;
         POINT clientPt{};
         lsp::HoverResult hover;
+        std::wstring imageFilePath;
     };
     struct PendingLspSigHelpResult {
         uint64_t gen = 0;
@@ -1805,6 +1807,119 @@ private:
     void FinalizeOpenedTextDocument(editor::OpenDocument& doc, const std::wstring& resolvedPath, bool runLspAndLinters, bool runGitAndExtraDiagnostics);
     void ApplyPendingFileLoads();
     void ScheduleGitHeadDiffAsync(const std::wstring& docPath, const std::wstring& relPath);
+
+public:
+    // --- Native IDE Polish & Craftsmanship Features (#1–#12) ---
+    void OpenClipboardRingPopover();
+    void CloseClipboardRingPopover() noexcept { m_showClipboardRingPopover = false; }
+    void PasteClipboardRingEntry(size_t ringIdx);
+
+    void OpenMultiFileReplacePreview();
+    void ApplyStagedMultiFileReplace();
+    void UndoLastWorkspaceReplace();
+
+    void AcceptPendingPasteImportSuggestion();
+    void OpenSelectionHistoryScrubber();
+    void RestoreSelectedHistorySlice();
+
+    void CreateAndOpenWorkspaceScratchpad();
+    void CycleActiveScratchpadLanguage();
+    void ApplyWorkbenchLayoutPreset(editor::WorkbenchLayoutPreset preset);
+    void SaveCurrentLayoutAsWorkspacePreset();
+
+    [[nodiscard]] bool IsAnyPolishModalOrPopoverOpen() const noexcept;
+    [[nodiscard]] LPCWSTR GetIdePolishCursorForPoint(POINT clientPt) const noexcept;
+    void UpdateCtrlHoverDocumentLink(POINT clientPt, bool forceClear = false);
+    void RenderIdePolishOverlays(ID2D1RenderTarget* pRT, float clientW, float clientH);
+    bool HandleIdePolishMouseDown(POINT clientPt);
+    bool HandleIdePolishMouseMove(POINT clientPt, WPARAM wParam);
+    bool HandleIdePolishMouseUp(POINT clientPt);
+    bool HandleIdePolishMouseWheel(POINT clientPt, short delta);
+    bool HandleIdePolishKeyDown(WPARAM wParam);
+    bool HandleIdePolishChar(wchar_t ch);
+    void CopyTextToSystemClipboard(const std::wstring& text, const std::wstring& sourceFilePath = L"");
+
+    [[nodiscard]] editor::ClipboardRingEngine& GetClipboardRingForTest() noexcept { return m_clipboardRing; }
+
+private:
+    // #3 Missing-file "Create <path>" quick prompt card
+    bool m_showCreateLinkFilePrompt = false;
+    std::wstring m_createLinkTargetPath;
+    std::wstring m_createLinkDisplayPath;
+    POINT m_createLinkAnchorPt{};
+    D2D1_RECT_F m_rcCreateLinkCard{};
+    D2D1_RECT_F m_rcCreateLinkConfirmBtn{};
+    D2D1_RECT_F m_rcCreateLinkCancelBtn{};
+
+    // #4 Clipboard Ring & Masked Paste History Popover (Ctrl+Alt+V)
+    editor::ClipboardRingEngine m_clipboardRing;
+    bool m_showClipboardRingPopover = false;
+    std::wstring m_clipboardRingFilter;
+    size_t m_clipboardRingSelectedIdx = 0;
+    D2D1_RECT_F m_rcClipboardRingCard{};
+    D2D1_RECT_F m_rcClipboardRingCloseBtn{};
+    struct ClipboardRingRowHit {
+        size_t ringIdx = 0;
+        D2D1_RECT_F rowBounds{};
+        D2D1_RECT_F pinBounds{};
+    };
+    std::vector<ClipboardRingRowHit> m_clipboardRingRowHits;
+
+    // #7 Dev-Server Inspector & Vector QR Popover
+    bool m_showDevServerPopover = false;
+    D2D1_RECT_F m_rcDevServerPopover{};
+    D2D1_RECT_F m_rcDevServerOpenBtn{};
+    D2D1_RECT_F m_rcDevServerCopyLocalBtn{};
+    D2D1_RECT_F m_rcDevServerCopyLanBtn{};
+    D2D1_RECT_F m_rcDevServerTermBtn{};
+    D2D1_RECT_F m_rcDevServerFreePortBtn{};
+    D2D1_RECT_F m_rcDevServerPopoverCloseBtn{};
+    editor::QrCodeMatrix m_cachedDevServerQr;
+    std::wstring m_cachedDevServerQrUrl;
+
+    // #9 Multi-File Search & Replace Staging Preview + Workspace Undo
+    bool m_showReplacePreviewModal = false;
+    std::vector<editor::StagedReplaceFile> m_replacePreviewFiles;
+    size_t m_replacePreviewSelectedFileIdx = 0;
+    float m_replacePreviewLeftScrollY = 0.0f;
+    float m_replacePreviewRightScrollY = 0.0f;
+    D2D1_RECT_F m_rcReplacePreviewModal{};
+    D2D1_RECT_F m_rcReplacePreviewApplyBtn{};
+    D2D1_RECT_F m_rcReplacePreviewCancelBtn{};
+    D2D1_RECT_F m_rcReplacePreviewSelectAllBtn{};
+    struct ReplacePreviewLeftHit {
+        bool isFileHeader = false;
+        size_t fileIdx = 0;
+        size_t matchIdx = 0;
+        D2D1_RECT_F checkBounds{};
+        D2D1_RECT_F rowBounds{};
+    };
+    std::vector<ReplacePreviewLeftHit> m_replacePreviewLeftHits;
+    editor::WorkspaceReplaceUndoBatch m_lastWorkspaceReplaceUndo;
+
+    // #10 Cross-Tab Paste Import Carry-Over Toast
+    std::wstring m_lastCopySourcePath;
+    std::vector<editor::ExtractedImportSymbol> m_lastCopySourceImports;
+    bool m_showPasteImportToast = false;
+    editor::MissingPasteImportSuggestion m_pendingPasteImportSuggestion;
+    ULONGLONG m_pasteImportToastExpireTick = 0;
+    D2D1_RECT_F m_rcPasteImportToast{};
+    D2D1_RECT_F m_rcPasteImportAcceptBtn{};
+    D2D1_RECT_F m_rcPasteImportDismissBtn{};
+
+    // #11 Selection-Scoped Local History Scrubber
+    bool m_showSelectionHistoryModal = false;
+    std::wstring m_selHistoryFilePath;
+    size_t m_selHistoryStartLine0 = 0;
+    size_t m_selHistoryEndLine0 = 0;
+    std::vector<editor::SelectionHistoryEntry> m_selHistoryEntries;
+    size_t m_selHistorySelectedIdx = 0;
+    bool m_isDraggingSelHistoryScrubber = false;
+    D2D1_RECT_F m_rcSelHistoryModal{};
+    D2D1_RECT_F m_rcSelHistoryTrack{};
+    D2D1_RECT_F m_rcSelHistoryRestoreBtn{};
+    D2D1_RECT_F m_rcSelHistoryCloseBtn{};
+    std::vector<D2D1_RECT_F> m_selHistoryNodeHits;
 };
 
 } // namespace phide::app

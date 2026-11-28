@@ -139,6 +139,14 @@ enum class MenuActionId {
 
     // Network Graph Layout Submenu Actions
     GraphToggleColored,
+    GraphLayoutForce,
+    GraphLayoutRadial,
+    GraphLayoutClusters,
+    GraphLayoutHierarchy,
+    GraphToggleArrows,
+    GraphToggleHideIsolated,
+    GraphToggleCycles,
+    GraphResetLayout,
 
     // Explorer Context Menu Actions (Images 4 & 5)
     CtxUndo,
@@ -344,7 +352,15 @@ enum class MenuActionId {
     TabCopyPath,
     TabRevealInExplorer,
     ViewHexBinary,
-    ViewToggleStructured
+    ViewToggleStructured,
+    EditorClipboardHistory,
+    EditorSelectionHistory,
+    FileNewScratchpad,
+    LayoutPresetCodeFocus,
+    LayoutPresetFullStack,
+    LayoutPresetReviewDiff,
+    LayoutPresetSaveCustom,
+    LayoutPresetLoadCustom
 };
 
 /**

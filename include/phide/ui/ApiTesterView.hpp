@@ -328,6 +328,23 @@ public:
     void LoadSessionsFromDisk();
     void SendCurrentRequest();
     bool TryImportCurlCommand(const std::wstring& rawText, ApiRequestSession& s);
+    void OpenEndpointFromRoute(const std::wstring& methodStr, const std::wstring& fullUrl) {
+        AddNewSession();
+        if (m_sessions.empty()) return;
+        auto& s = m_sessions[m_activeSessionIdx];
+        if (methodStr == L"POST") s.method = HttpMethod::Post;
+        else if (methodStr == L"PUT") s.method = HttpMethod::Put;
+        else if (methodStr == L"PATCH") s.method = HttpMethod::Patch;
+        else if (methodStr == L"DELETE") s.method = HttpMethod::Delete;
+        else if (methodStr == L"HEAD") s.method = HttpMethod::Head;
+        else if (methodStr == L"OPTIONS") s.method = HttpMethod::Options;
+        else s.method = HttpMethod::Get;
+        s.url = fullUrl;
+        s.urlCaret = fullUrl.length();
+        s.name = methodStr + L" " + fullUrl;
+        SyncUrlToParams(s);
+        m_focusedField = ApiFocusField::Url;
+    }
     void ExtractPhpOrNginxErrorLocation(const std::wstring& responseBody, int statusCode,
                                         std::wstring& outFile, size_t& outLine, std::wstring& outDetail) const;
 

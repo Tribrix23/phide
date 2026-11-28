@@ -614,6 +614,7 @@ public:
 
 private:
     std::wstring m_workspaceRoot;
+    uint16_t m_activeDevServerPort = 0;
     bool m_caretVisible = true;
     ULONGLONG m_caretResetTick = 0;
     mutable float m_charWidth = 0.0f;
@@ -1593,13 +1594,24 @@ public:
         size_t col = 0;
         POINT anchorPt{};
         std::wstring rawMarkdown;
+        std::wstring imageFilePath;
+        Microsoft::WRL::ComPtr<ID2D1Bitmap> previewBitmap;
+        ID2D1RenderTarget* previewBitmapRT = nullptr;
         std::vector<editor::MarkdownBlock> blocks;
         D2D1_RECT_F bounds{};
         D2D1_RECT_F paneBounds{};
     };
-    void ShowHoverCard(size_t line, size_t col, POINT screenPt, const std::wstring& markdown);
+    void ShowHoverCard(size_t line, size_t col, POINT screenPt, const std::wstring& markdown, const std::wstring& imageFilePath = L"");
     void SetHoverCardPaneBounds(const D2D1_RECT_F& bounds) noexcept { m_hoverCard.paneBounds = bounds; }
-    void DismissHoverCard() noexcept { m_hoverCard.visible = false; m_hoverCard.bounds = {}; }
+    void DismissHoverCard() noexcept {
+        m_hoverCard.visible = false;
+        m_hoverCard.bounds = {};
+        m_hoverCard.imageFilePath.clear();
+        m_hoverCard.previewBitmap.Reset();
+        m_hoverCard.previewBitmapRT = nullptr;
+    }
+
+    void SetActiveDevServerPortForManifest(uint16_t port) noexcept { m_activeDevServerPort = port; }
     [[nodiscard]] bool IsHoverCardVisible() const noexcept { return m_hoverCard.visible; }
     [[nodiscard]] const HoverCardState& GetHoverCardState() const noexcept { return m_hoverCard; }
 

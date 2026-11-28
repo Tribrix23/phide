@@ -52,6 +52,13 @@ struct GraphEdge {
     float weight = 1.0f;
 };
 
+enum class GraphLayoutMode {
+    ForceDirected = 0,
+    RadialHub = 1,
+    FolderClusters = 2,
+    DependencyHierarchy = 3,
+};
+
 /**
  * @class GraphView
  * @brief High-performance Direct2D canvas rendering an interactive file network graph.
@@ -173,6 +180,16 @@ public:
     [[nodiscard]] const std::wstring& GetCurrentRootPath() const noexcept { return m_currentRootPath; }
     void ApplyWorkspaceDataFrom(GraphView&& other);
 
+    void SetLayoutMode(GraphLayoutMode mode);
+    [[nodiscard]] GraphLayoutMode GetLayoutMode() const noexcept { return m_layoutMode; }
+    void SetShowArrows(bool show) noexcept { m_showArrows = show; }
+    [[nodiscard]] bool GetShowArrows() const noexcept { return m_showArrows; }
+    void SetHideIsolated(bool hide) noexcept { m_hideIsolated = hide; }
+    [[nodiscard]] bool GetHideIsolated() const noexcept { return m_hideIsolated; }
+    void SetHighlightCycles(bool highlight);
+    [[nodiscard]] bool GetHighlightCycles() const noexcept { return m_highlightCycles; }
+    void ResetAndRelayout();
+
 private:
     std::wstring m_currentRootPath;
     std::vector<GraphNode> m_nodes;
@@ -206,8 +223,16 @@ private:
 
     // Dependency analysis
     void ParseFileDependencies();
+    void RecomputeCycleEdges();
+    void ApplyCurrentLayoutGeometry();
     static std::vector<std::string> ExtractReferencedTargets(const std::string& content, const std::wstring& ext);
     static bool MatchesCandidate(const std::string& ref, const std::wstring& candLabel, const std::wstring& candRelPath);
+
+    GraphLayoutMode m_layoutMode = GraphLayoutMode::ForceDirected;
+    bool m_showArrows = true;
+    bool m_hideIsolated = false;
+    bool m_highlightCycles = true;
+    std::vector<bool> m_isCycleEdge;
 };
 
 } // namespace phide::ui

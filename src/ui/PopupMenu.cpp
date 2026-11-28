@@ -100,6 +100,8 @@ void PopupMenu::OpenEditorContextMenu(float x, float y, const app::AppConfig& co
     m_items.push_back({ MenuActionId::EditorCopy, L"Copy", L"Ctrl+C", false, false, false, true, {}, {} });
     // 5. Paste (Ctrl+V)
     m_items.push_back({ MenuActionId::EditorPaste, L"Paste", L"Ctrl+V", false, false, false, canPaste, {}, {} });
+    // 5b. Paste from Clipboard History (Ctrl+Alt+V)
+    m_items.push_back({ MenuActionId::EditorClipboardHistory, L"Clipboard History...", L"Ctrl+Alt+V", false, false, false, true, {}, {} });
 
     // --- Separator ---
     m_items.push_back({ MenuActionId::None, L"", L"", true, false, false, false, {}, {} });
@@ -108,6 +110,8 @@ void PopupMenu::OpenEditorContextMenu(float x, float y, const app::AppConfig& co
     m_items.push_back({ MenuActionId::CodeFormatDocument, L"Format Document", L"Shift+Alt+F", false, false, false, true, {}, {} });
     // 7. Format Selection (Ctrl+K Ctrl+F)
     m_items.push_back({ MenuActionId::CodeFormatSelection, L"Format Selection", L"Ctrl+K Ctrl+F", false, false, false, true, {}, {} });
+    // 7b. Selection History Scrubber
+    m_items.push_back({ MenuActionId::EditorSelectionHistory, L"Selection History...", L"Ctrl+K Ctrl+H", false, false, false, true, {}, {} });
 
     // --- Separator ---
     m_items.push_back({ MenuActionId::None, L"", L"", true, false, false, false, {}, {} });
@@ -665,6 +669,12 @@ void PopupMenu::BuildViewMenuItems(const app::AppConfig& config, bool isSidebarO
     // --- Submenu Separator ---
     layoutItem.submenuItems.push_back({ MenuActionId::None,                    L"",                           L"",               true,  false,                  false, false, {}, {} });
     layoutItem.submenuItems.push_back({ MenuActionId::LayoutFlip,              L"Flip Layout",                L"Shift+Alt+0",    false, false,                  false, true, {}, {} });
+    layoutItem.submenuItems.push_back({ MenuActionId::None,                    L"",                           L"",               true,  false,                  false, false, {}, {} });
+    layoutItem.submenuItems.push_back({ MenuActionId::LayoutPresetCodeFocus,   L"Preset: Code Focus",         L"Ctrl+K 1",       false, false,                  false, true, {}, {} });
+    layoutItem.submenuItems.push_back({ MenuActionId::LayoutPresetFullStack,   L"Preset: Full-Stack Split",   L"Ctrl+K 2",       false, false,                  false, true, {}, {} });
+    layoutItem.submenuItems.push_back({ MenuActionId::LayoutPresetReviewDiff,  L"Preset: Review & Diff",      L"Ctrl+K 3",       false, false,                  false, true, {}, {} });
+    layoutItem.submenuItems.push_back({ MenuActionId::LayoutPresetSaveCustom,  L"Save Custom Workspace Preset", L"",             false, false,                  false, true, {}, {} });
+    layoutItem.submenuItems.push_back({ MenuActionId::LayoutPresetLoadCustom,  L"Restore Custom Preset",      L"Ctrl+K 4",       false, false,                  false, true, {}, {} });
 
     m_items.push_back(std::move(layoutItem));
 
@@ -684,6 +694,17 @@ void PopupMenu::BuildViewMenuItems(const app::AppConfig& config, bool isSidebarO
         {},
         {}
     });
+    graphLayoutItem.submenuItems.push_back({ MenuActionId::None, L"", L"", true, false, false, false, {}, {} });
+    graphLayoutItem.submenuItems.push_back({ MenuActionId::GraphLayoutForce,        L"Layout: Force-Directed",        L"", false, config.graphLayoutMode == 0, false, true, {}, {} });
+    graphLayoutItem.submenuItems.push_back({ MenuActionId::GraphLayoutRadial,       L"Layout: Radial Hubs",           L"", false, config.graphLayoutMode == 1, false, true, {}, {} });
+    graphLayoutItem.submenuItems.push_back({ MenuActionId::GraphLayoutClusters,     L"Layout: Folder Clusters",       L"", false, config.graphLayoutMode == 2, false, true, {}, {} });
+    graphLayoutItem.submenuItems.push_back({ MenuActionId::GraphLayoutHierarchy,    L"Layout: Dependency Hierarchy",  L"", false, config.graphLayoutMode == 3, false, true, {}, {} });
+    graphLayoutItem.submenuItems.push_back({ MenuActionId::None, L"", L"", true, false, false, false, {}, {} });
+    graphLayoutItem.submenuItems.push_back({ MenuActionId::GraphToggleArrows,       L"Show Dependency Arrows",        L"", false, config.graphShowArrows,      false, true, {}, {} });
+    graphLayoutItem.submenuItems.push_back({ MenuActionId::GraphToggleCycles,       L"Highlight Circular Imports",    L"", false, config.graphHighlightCycles, false, true, {}, {} });
+    graphLayoutItem.submenuItems.push_back({ MenuActionId::GraphToggleHideIsolated, L"Hide Isolated Files",           L"", false, config.graphHideIsolated,    false, true, {}, {} });
+    graphLayoutItem.submenuItems.push_back({ MenuActionId::None, L"", L"", true, false, false, false, {}, {} });
+    graphLayoutItem.submenuItems.push_back({ MenuActionId::GraphResetLayout,        L"Reset & Re-layout Graph",       L"", false, false,                     false, true, {}, {} });
     m_items.push_back(std::move(graphLayoutItem));
 
     // --- Separator ---
@@ -718,6 +739,8 @@ void PopupMenu::BuildFileMenuItems(bool autoSave, bool hasOpenFile, bool isDirty
 
     // 1. New Text File (Ctrl+N)
     m_items.push_back({ MenuActionId::NewTextFile, L"New Text File", L"Ctrl+N", false, false, false, true, {}, {} });
+    // 1b. New Git-Safe Scratchpad (Ctrl+Alt+N)
+    m_items.push_back({ MenuActionId::FileNewScratchpad, L"New Scratchpad", L"Ctrl+Alt+N", false, false, false, true, {}, {} });
     // 2. New File... (Ctrl+Alt+Windows+N)
     m_items.push_back({ MenuActionId::NewFile, L"New File...", L"Ctrl+Alt+Windows+N", false, false, false, true, {}, {} });
     // 3. New Window (Ctrl+Shift+N)

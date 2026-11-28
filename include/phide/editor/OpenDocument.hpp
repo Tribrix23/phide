@@ -1571,8 +1571,35 @@ struct OpenDocument {
     mutable D2D1_RECT_F diffPeekCardBounds{};
     mutable D2D1_RECT_F diffPeekStageBtnBounds{};
     mutable D2D1_RECT_F diffPeekRevertBtnBounds{};
+    mutable D2D1_RECT_F diffPeekCopyOrigBtnBounds{};
     mutable D2D1_RECT_F diffPeekNextBtnBounds{};
     mutable D2D1_RECT_F diffPeekCloseBtnBounds{};
+
+    // #1 3-Lane Scrollbar Overview Ruler diagnostic tick click targets
+    struct ScrollbarDiagTickHit {
+        size_t line = 0;
+        size_t col = 0;
+        int severity = 1;
+        D2D1_RECT_F bounds{};
+    };
+    mutable std::vector<ScrollbarDiagTickHit> scrollbarDiagTickHits;
+
+    // #3 Ctrl+Click Document Link active hover highlight
+    bool hasCtrlHoverLink = false;
+    size_t ctrlHoverLinkLine = 0;
+    size_t ctrlHoverLinkStartCol = 0;
+    size_t ctrlHoverLinkEndCol = 0;
+    std::wstring ctrlHoverLinkRaw;
+
+    // #6 package.json / composer.json / pyproject.toml inline action pills
+    struct ManifestInlineActionHit {
+        enum class Kind { RunScript, DebugScript, StopServer, InstallDeps } kind = Kind::RunScript;
+        std::wstring payload; ///< Script command line or install command line
+        std::wstring scriptName;
+        size_t line0 = 0;
+        D2D1_RECT_F bounds{};
+    };
+    mutable std::vector<ManifestInlineActionHit> manifestActionHits;
     struct GutterDiffBarHit {
         size_t line = 0;
         D2D1_RECT_F bounds{};

@@ -82,6 +82,8 @@ void QuickOpenModal::Open(const std::vector<std::wstring>& recentPaths,
     m_scrollOffset = 0.0f;
     m_lastSelectedCol = -1;
     m_allItems.clear();
+    m_routesDiscoveredForSession = false;
+    m_cachedRoutes.clear();
     m_recentPaths = recentPaths;
     m_openPaths = openPaths;
     m_workspaceFolder = workspaceFolder;
@@ -483,7 +485,19 @@ void QuickOpenModal::FilterItems() {
             { L"Help: Show LSP Log", L"", L"cmd_help_show_lsp_log" },
             { L"Help: Show Server & DB Log", L"", L"cmd_help_show_server_log" },
             { L"Help: Show Plugins Log", L"", L"cmd_help_show_plugins_log" },
-            { L"Help: Open Logs Folder", L"", L"cmd_help_open_logs_folder" }
+            { L"Help: Open Logs Folder", L"", L"cmd_help_open_logs_folder" },
+            { L"Edit: Clipboard Ring / Paste History", L"Ctrl + Alt + V", L"cmd_clipboard_ring" },
+            { L"Go: Jump to Web / API Route...", L"Ctrl + P /", L"cmd_go_to_route" },
+            { L"Search: Preview Multi-File Replacements...", L"", L"cmd_replace_preview" },
+            { L"Edit: Undo Last Workspace Replace", L"", L"cmd_undo_workspace_replace" },
+            { L"Git / Timeline: Selection History Scrubber...", L"Ctrl + K Ctrl + H", L"cmd_selection_history" },
+            { L"File: New Git-Safe Workspace Scratchpad", L"Ctrl + Alt + N", L"cmd_new_scratchpad" },
+            { L"File: Switch Scratchpad Language Mode...", L"", L"cmd_switch_scratchpad_lang" },
+            { L"View: Layout Preset — Code Focus", L"Ctrl + K 1", L"cmd_layout_code_focus" },
+            { L"View: Layout Preset — Full-Stack Split", L"Ctrl + K 2", L"cmd_layout_fullstack" },
+            { L"View: Layout Preset — Review & Diff (50/50)", L"Ctrl + K 3", L"cmd_layout_review_diff" },
+            { L"View: Save Current Layout as Workspace Preset", L"", L"cmd_layout_save_custom" },
+            { L"View: Restore Custom Workspace Layout Preset", L"Ctrl + K 4", L"cmd_layout_load_custom" }
         };
 
         auto pushScoredCmd = [&](const std::wstring& title, const std::wstring& shortcut, const std::wstring& actionId) {
@@ -542,6 +556,58 @@ void QuickOpenModal::FilterItems() {
         }
         it.iconType = FileIconType::DefaultFile;
         m_filteredItems.push_back(std::move(it));
+    } else if (m_query.rfind(L"/", 0) == 0) {
+        // #5 Mode: URL Route Jumper (`/faculty/login`, `POST /api/auth`, FastAPI, Express, Laravel/PHP)
+        if (!m_routesDiscoveredForSession) {
+            m_routesDiscoveredForSession = true;
+            m_cachedRoutes = phide::editor::TabAndRoutePolishEngine::DiscoverWorkspaceRoutes(m_workspaceFolder);
+        }
+
+        std::wstring routeTerm = m_query;
+        while (routeTerm.size() > 1 && routeTerm.back() == L' ') routeTerm.pop_back();
+
+        std::vector<QuickOpenItem> routeItems;
+        for (const auto& rt : m_cachedRoutes) {
+            int score = 100;
+            if (routeTerm.size() > 1) {
+                score = phide::editor::ScoreFuzzyMatch(routeTerm, rt.urlPath, rt.method + L" " + rt.displayFile);
+            }
+            if (score <= 0) continue;
+
+            QuickOpenItem it;
+            it.type = QuickOpenItem::Type::File;
+            it.title = L"[" + rt.method + L"] " + rt.urlPath;
+            it.description = rt.framework + L" \x2022 " + rt.displayFile +
+                             (rt.line0 > 0 ? (L":" + std::to_wstring(rt.line0 + 1)) : L"");
+            it.shortcut = rt.isApiRoute ? L"Alt+Enter: API Tester" : L"Enter: Open";
+            it.fullPath = rt.filePath;
+            it.targetLine = static_cast<int>(rt.line0 + 1);
+            it.targetCol = 1;
+            it.score = score;
+            it.iconFileName = std::filesystem::path(rt.filePath).filename().wstring();
+            it.iconType = LucideIcons::GetIconTypeForPath(rt.filePath, false, false);
+            if (rt.isApiRoute) {
+                it.actionCommand = L"open_api_route:" + rt.method + L":" + rt.urlPath;
+            }
+            routeItems.push_back(std::move(it));
+        }
+
+        if (routeTerm.size() > 1 && routeItems.size() > 1) {
+            std::stable_sort(routeItems.begin(), routeItems.end(),
+                             [](const QuickOpenItem& a, const QuickOpenItem& b) { return a.score > b.score; });
+        }
+        if (routeItems.empty()) {
+            QuickOpenItem emptyIt;
+            emptyIt.type = QuickOpenItem::Type::Action;
+            emptyIt.title = m_workspaceFolder.empty()
+                ? L"Open a workspace folder to browse web & API routes"
+                : L"No matching web or API routes for \"" + m_query + L"\"";
+            emptyIt.description = L"/<route> (Next.js, Express, FastAPI, Flask, PHP)";
+            emptyIt.iconType = FileIconType::DefaultFile;
+            m_filteredItems.push_back(std::move(emptyIt));
+        } else {
+            m_filteredItems = std::move(routeItems);
+        }
     } else if (m_query.rfind(L"@", 0) == 0) {
         // Mode: Go to Document Symbol (@)
         std::wstring symTerm = m_query.substr(1);
@@ -1039,6 +1105,11 @@ bool QuickOpenModal::HandleMouseDown(POINT pt, std::wstring& outSelectedFile, in
             m_selectedIndex = static_cast<int>(i);
             const auto& item = m_filteredItems[i];
             if (item.type == QuickOpenItem::Type::File) {
+                if (!item.actionCommand.empty() && (GetKeyState(VK_MENU) & 0x8000) != 0) {
+                    outActionCommand = item.actionCommand;
+                    Close();
+                    return true;
+                }
                 outSelectedFile = item.fullPath;
                 outTargetLine = item.targetLine;
                 m_lastSelectedCol = item.targetCol;
@@ -1116,6 +1187,11 @@ bool QuickOpenModal::HandleKeyDown(WPARAM wParam, std::wstring& outSelectedFile,
         if (m_selectedIndex >= 0 && m_selectedIndex < static_cast<int>(m_filteredItems.size())) {
             const auto& item = m_filteredItems[m_selectedIndex];
             if (item.type == QuickOpenItem::Type::File) {
+                if (!item.actionCommand.empty() && (GetKeyState(VK_MENU) & 0x8000) != 0) {
+                    outActionCommand = item.actionCommand;
+                    Close();
+                    return true;
+                }
                 outSelectedFile = item.fullPath;
                 outTargetLine = item.targetLine;
                 m_lastSelectedCol = item.targetCol;

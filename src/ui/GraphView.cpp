@@ -878,6 +878,7 @@ void GraphView::RefreshFromWorkspace(const std::wstring& rootPath, bool preserve
 
 void GraphView::StepPhysics(float alpha) {
     if (m_nodes.size() < 2) return;
+    if (m_layoutMode != GraphLayoutMode::ForceDirected) return;
 
     const float kRepulse   = 750.0f * (std::max)(0.20f, alpha);
     const float kSpring    = 0.045f * (std::max)(0.20f, alpha);
@@ -1122,29 +1123,62 @@ void GraphView::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfi
         return D2D1::Point2F(cx + wx * m_zoom, cy + wy * m_zoom);
     };
 
-    // 2. Draw Edges (Translucent connecting lines)
+    // 2. Draw Edges (Translucent connecting lines, optional directional arrows & cycle highlights)
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> edgeBrushNormal;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> edgeBrushHighlight;
-    D2D1_COLOR_F normalEdgeColor = theme.IsDarkMode() ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.12f)
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> edgeBrushCycle;
+    D2D1_COLOR_F normalEdgeColor = theme.IsDarkMode() ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f)
                                                       : D2D1::ColorF(0.48f, 0.52f, 0.60f, 0.45f);
-    D2D1_COLOR_F highlightEdgeColor = theme.IsDarkMode() ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.80f)
+    D2D1_COLOR_F highlightEdgeColor = theme.IsDarkMode() ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.85f)
                                                          : D2D1::ColorF(0.10f, 0.12f, 0.18f, 0.90f);
+    D2D1_COLOR_F cycleEdgeColor = D2D1::ColorF(0.96f, 0.36f, 0.28f, 0.88f);
     pRT->CreateSolidColorBrush(normalEdgeColor, &edgeBrushNormal);
     pRT->CreateSolidColorBrush(highlightEdgeColor, &edgeBrushHighlight);
+    pRT->CreateSolidColorBrush(cycleEdgeColor, &edgeBrushCycle);
 
     const float baseEdgeWidth = theme.IsDarkMode() ? (std::max)(0.6f, 0.9f * m_zoom) : (std::max)(0.8f, 1.15f * m_zoom);
 
-    for (const auto& e : m_edges) {
+    for (size_t eIdx = 0; eIdx < m_edges.size(); ++eIdx) {
+        const auto& e = m_edges[eIdx];
         if (e.from >= m_nodes.size() || e.to >= m_nodes.size()) continue;
+        if (m_hideIsolated && (m_nodes[e.from].neighbors.empty() || m_nodes[e.to].neighbors.empty())) continue;
+
         D2D1_POINT_2F p1 = worldToScreen(m_nodes[e.from].x, m_nodes[e.from].y);
         D2D1_POINT_2F p2 = worldToScreen(m_nodes[e.to].x, m_nodes[e.to].y);
 
-        bool isConnectedToHover = (m_hoveredNode >= 0 && (static_cast<int>(e.from) == m_hoveredNode || static_cast<int>(e.to) == m_hoveredNode));
+        const bool isCycle = m_highlightCycles && (eIdx < m_isCycleEdge.size()) && m_isCycleEdge[eIdx];
+        const bool isConnectedToHover = (m_hoveredNode >= 0 && (static_cast<int>(e.from) == m_hoveredNode || static_cast<int>(e.to) == m_hoveredNode));
 
-        if (isConnectedToHover) {
-            pRT->DrawLine(p1, p2, edgeBrushHighlight ? edgeBrushHighlight.Get() : edgeBrushNormal.Get(), baseEdgeWidth * 1.6f);
-        } else {
-            pRT->DrawLine(p1, p2, edgeBrushNormal.Get(), baseEdgeWidth);
+        ID2D1Brush* useBrush = edgeBrushNormal.Get();
+        float useW = baseEdgeWidth;
+        if (isCycle && edgeBrushCycle) {
+            useBrush = edgeBrushCycle.Get();
+            useW = baseEdgeWidth * 1.55f;
+        } else if (isConnectedToHover && edgeBrushHighlight) {
+            useBrush = edgeBrushHighlight.Get();
+            useW = baseEdgeWidth * 1.6f;
+        }
+        pRT->DrawLine(p1, p2, useBrush, useW);
+
+        if (m_showArrows && m_zoom >= 0.45f) {
+            float dx = p2.x - p1.x;
+            float dy = p2.y - p1.y;
+            float len = std::sqrt(dx * dx + dy * dy);
+            const float targetR = (std::clamp)(m_nodes[e.to].radius * m_zoom, 2.8f, 26.0f);
+            if (len > targetR + 10.0f) {
+                float ux = dx / len;
+                float uy = dy / len;
+                float tipX = p2.x - ux * (targetR + 2.0f);
+                float tipY = p2.y - uy * (targetR + 2.0f);
+                float arrowLen = (std::clamp)(6.5f * m_zoom, 4.0f, 10.0f);
+                float arrowWid = arrowLen * 0.48f;
+                float bx = tipX - ux * arrowLen;
+                float by = tipY - uy * arrowLen;
+                float px = -uy * arrowWid;
+                float py = ux * arrowWid;
+                pRT->DrawLine(D2D1::Point2F(tipX, tipY), D2D1::Point2F(bx + px, by + py), useBrush, useW);
+                pRT->DrawLine(D2D1::Point2F(tipX, tipY), D2D1::Point2F(bx - px, by - py), useBrush, useW);
+            }
         }
     }
 
@@ -1160,6 +1194,7 @@ void GraphView::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfi
 
     for (size_t i = 0; i < m_nodes.size(); ++i) {
         const auto& node = m_nodes[i];
+        if (m_hideIsolated && node.neighbors.empty()) continue;
         D2D1_POINT_2F sp = worldToScreen(node.x, node.y);
 
         // Viewport culling
@@ -1250,9 +1285,25 @@ void GraphView::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfi
 
 std::wstring GraphView::GetStatusString(const app::AppConfig& config) const {
     int zoomPct = static_cast<int>(m_zoom * 100.0f + 0.5f);
-    return L"Graph view • " + std::to_wstring(zoomPct) + L"% • " +
-           std::to_wstring(m_nodes.size()) + L" files • " +
-           (config.isGraphColored ? L"Colored" : L"Monochrome");
+    const wchar_t* layoutLbl = L"Force";
+    switch (m_layoutMode) {
+        case GraphLayoutMode::RadialHub: layoutLbl = L"Radial Hubs"; break;
+        case GraphLayoutMode::FolderClusters: layoutLbl = L"Folder Clusters"; break;
+        case GraphLayoutMode::DependencyHierarchy: layoutLbl = L"Hierarchy"; break;
+        default: break;
+    }
+    size_t cycleEdges = 0;
+    if (m_highlightCycles) {
+        for (bool b : m_isCycleEdge) if (b) ++cycleEdges;
+    }
+    std::wstring s = L"Graph view • " + std::to_wstring(zoomPct) + L"% • " +
+                     std::to_wstring(m_nodes.size()) + L" files • " +
+                     layoutLbl + L" • " +
+                     (config.isGraphColored ? L"Colored" : L"Monochrome");
+    if (cycleEdges > 0) {
+        s += L" • " + std::to_wstring(cycleEdges) + L" cycle edge(s)";
+    }
+    return s;
 }
 
 std::wstring GraphView::GetLayoutFilePath() const {
@@ -1435,6 +1486,7 @@ bool GraphView::HandleMouseMove(POINT clientPt) {
     m_hoveredNode = -1;
 
     for (size_t i = 0; i < m_nodes.size(); ++i) {
+        if (m_hideIsolated && m_nodes[i].neighbors.empty()) continue;
         float sx = cx + m_nodes[i].x * m_zoom;
         float sy = cy + m_nodes[i].y * m_zoom;
         float r = (std::clamp)(m_nodes[i].radius * m_zoom, 3.0f, 26.0f) + 6.0f;
@@ -1461,6 +1513,7 @@ LPCWSTR GraphView::GetCursorForPoint(POINT clientPt) const noexcept {
     const float mouseX = static_cast<float>(clientPt.x);
     const float mouseY = static_cast<float>(clientPt.y);
     for (size_t i = 0; i < m_nodes.size(); ++i) {
+        if (m_hideIsolated && m_nodes[i].neighbors.empty()) continue;
         float sx = cx + m_nodes[i].x * m_zoom;
         float sy = cy + m_nodes[i].y * m_zoom;
         float r = (std::clamp)(m_nodes[i].radius * m_zoom, 3.0f, 26.0f) + 6.0f;
@@ -1490,6 +1543,7 @@ bool GraphView::HandleLButtonDown(POINT clientPt) {
 
     // Check hit on nodes
     for (size_t i = 0; i < m_nodes.size(); ++i) {
+        if (m_hideIsolated && m_nodes[i].neighbors.empty()) continue;
         float sx = cx + m_nodes[i].x * m_zoom;
         float sy = cy + m_nodes[i].y * m_zoom;
         float r = (std::clamp)(m_nodes[i].radius * m_zoom, 3.0f, 26.0f) + 6.0f;
@@ -1575,6 +1629,178 @@ void GraphView::ApplyWorkspaceDataFrom(GraphView&& other) {
     m_animAlpha = other.m_animAlpha;
     m_animFrames = other.m_animFrames;
     m_isAnimating = other.m_isAnimating;
+    RecomputeCycleEdges();
+    if (m_layoutMode != GraphLayoutMode::ForceDirected) {
+        ApplyCurrentLayoutGeometry();
+    }
+}
+
+void GraphView::RecomputeCycleEdges() {
+    m_isCycleEdge.assign(m_edges.size(), false);
+    const size_t n = m_nodes.size();
+    if (n == 0 || m_edges.empty()) return;
+
+    std::vector<std::vector<std::pair<size_t, size_t>>> adj(n);
+    for (size_t ei = 0; ei < m_edges.size(); ++ei) {
+        if (m_edges[ei].from < n && m_edges[ei].to < n && m_edges[ei].from != m_edges[ei].to) {
+            adj[m_edges[ei].from].emplace_back(m_edges[ei].to, ei);
+        }
+    }
+
+    // Standard 3-color DFS (0 = unvisited, 1 = on stack, 2 = done)
+    std::vector<uint8_t> color(n, 0);
+    auto dfs = [&](auto&& self, size_t u) -> void {
+        color[u] = 1;
+        for (const auto& [v, ei] : adj[u]) {
+            if (color[v] == 1) {
+                m_isCycleEdge[ei] = true;
+            } else if (color[v] == 0) {
+                self(self, v);
+            }
+        }
+        color[u] = 2;
+    };
+    for (size_t i = 0; i < n; ++i) {
+        if (color[i] == 0) dfs(dfs, i);
+    }
+}
+
+void GraphView::SetHighlightCycles(bool highlight) {
+    m_highlightCycles = highlight;
+    if (highlight && m_isCycleEdge.size() != m_edges.size()) {
+        RecomputeCycleEdges();
+    }
+}
+
+void GraphView::SetLayoutMode(GraphLayoutMode mode) {
+    m_layoutMode = mode;
+    ApplyCurrentLayoutGeometry();
+}
+
+void GraphView::ResetAndRelayout() {
+    ResetView();
+    for (auto& nd : m_nodes) {
+        nd.isPinned = false;
+        nd.vx = 0.0f;
+        nd.vy = 0.0f;
+    }
+    ApplyCurrentLayoutGeometry();
+}
+
+void GraphView::ApplyCurrentLayoutGeometry() {
+    const size_t n = m_nodes.size();
+    if (n == 0) return;
+
+    if (m_layoutMode == GraphLayoutMode::ForceDirected) {
+        StartIntroAnimation();
+        return;
+    }
+
+    m_isAnimating = false;
+    m_animAlpha = 0.0f;
+    constexpr float kTwoPi = 6.28318530718f;
+
+    if (m_layoutMode == GraphLayoutMode::RadialHub) {
+        std::vector<size_t> order(n);
+        for (size_t i = 0; i < n; ++i) order[i] = i;
+        std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+            return m_nodes[a].neighbors.size() > m_nodes[b].neighbors.size();
+        });
+
+        size_t idx = 0;
+        if (n >= 1) {
+            m_nodes[order[0]].x = 0.0f;
+            m_nodes[order[0]].y = 0.0f;
+            idx = 1;
+        }
+        int ring = 1;
+        while (idx < n) {
+            const float radius = 115.0f * static_cast<float>(ring);
+            const size_t cap = static_cast<size_t>(6 * ring + 2);
+            const size_t count = (std::min)(cap, n - idx);
+            for (size_t k = 0; k < count; ++k) {
+                float angle = kTwoPi * (static_cast<float>(k) / static_cast<float>(count));
+                m_nodes[order[idx + k]].x = std::cos(angle) * radius;
+                m_nodes[order[idx + k]].y = std::sin(angle) * radius;
+            }
+            idx += count;
+            ++ring;
+        }
+        return;
+    }
+
+    if (m_layoutMode == GraphLayoutMode::FolderClusters) {
+        std::vector<std::wstring> folders;
+        std::vector<std::vector<size_t>> groups;
+        for (size_t i = 0; i < n; ++i) {
+            const std::wstring& fn = m_nodes[i].folderName.empty() ? L"(root)" : m_nodes[i].folderName;
+            size_t gIdx = folders.size();
+            for (size_t g = 0; g < folders.size(); ++g) {
+                if (folders[g] == fn) { gIdx = g; break; }
+            }
+            if (gIdx == folders.size()) {
+                folders.push_back(fn);
+                groups.emplace_back();
+            }
+            groups[gIdx].push_back(i);
+        }
+        const size_t gCount = groups.size();
+        const size_t cols = (std::max)(size_t{1}, static_cast<size_t>(std::ceil(std::sqrt(static_cast<double>(gCount)))));
+        const size_t rows = (gCount + cols - 1) / cols;
+        const float spacing = 220.0f;
+        for (size_t g = 0; g < gCount; ++g) {
+            float gx = (static_cast<float>(g % cols) - (static_cast<float>(cols) - 1.0f) * 0.5f) * spacing;
+            float gy = (static_cast<float>(g / cols) - (static_cast<float>(rows) - 1.0f) * 0.5f) * spacing;
+            const auto& members = groups[g];
+            if (members.size() == 1) {
+                m_nodes[members[0]].x = gx;
+                m_nodes[members[0]].y = gy;
+            } else {
+                const float r = (std::min)(82.0f, 30.0f + static_cast<float>(members.size()) * 6.0f);
+                for (size_t k = 0; k < members.size(); ++k) {
+                    float angle = kTwoPi * (static_cast<float>(k) / static_cast<float>(members.size()));
+                    m_nodes[members[k]].x = gx + std::cos(angle) * r;
+                    m_nodes[members[k]].y = gy + std::sin(angle) * r;
+                }
+            }
+        }
+        return;
+    }
+
+    if (m_layoutMode == GraphLayoutMode::DependencyHierarchy) {
+        std::vector<int> inDeg(n, 0);
+        std::vector<int> outDeg(n, 0);
+        for (const auto& e : m_edges) {
+            if (e.from < n && e.to < n && e.from != e.to) {
+                ++outDeg[e.from];
+                ++inDeg[e.to];
+            }
+        }
+        // Tier 0 (top): shared libraries/targets (inDeg > 0 && outDeg == 0)
+        // Tier 1 (middle): intermediate modules (inDeg > 0 && outDeg > 0)
+        // Tier 2 (bottom): entry pages/roots (inDeg == 0 && outDeg > 0)
+        // Tier 3 (bottom-most): isolated nodes
+        std::vector<size_t> tiers[4];
+        for (size_t i = 0; i < n; ++i) {
+            if (inDeg[i] > 0 && outDeg[i] == 0) tiers[0].push_back(i);
+            else if (inDeg[i] > 0 && outDeg[i] > 0) tiers[1].push_back(i);
+            else if (outDeg[i] > 0) tiers[2].push_back(i);
+            else tiers[3].push_back(i);
+        }
+        std::vector<int> activeTiers;
+        for (int t = 0; t < 4; ++t) if (!tiers[t].empty()) activeTiers.push_back(t);
+        const float rowSpacing = 135.0f;
+        const float colSpacing = 115.0f;
+        for (size_t rIdx = 0; rIdx < activeTiers.size(); ++rIdx) {
+            const auto& row = tiers[activeTiers[rIdx]];
+            float y = (static_cast<float>(rIdx) - (static_cast<float>(activeTiers.size()) - 1.0f) * 0.5f) * rowSpacing;
+            for (size_t cIdx = 0; cIdx < row.size(); ++cIdx) {
+                float x = (static_cast<float>(cIdx) - (static_cast<float>(row.size()) - 1.0f) * 0.5f) * colSpacing;
+                m_nodes[row[cIdx]].x = x;
+                m_nodes[row[cIdx]].y = y;
+            }
+        }
+    }
 }
 
 } // namespace phide::ui

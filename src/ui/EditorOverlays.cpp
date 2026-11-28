@@ -8,6 +8,7 @@
  */
 
 #include "phide/ui/EditorCanvas.hpp"
+#include <wincodec.h>
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
@@ -1160,13 +1161,18 @@ static bool HasVisibleTextChars(const std::wstring& s) noexcept {
     return false;
 }
 
-void EditorCanvas::ShowHoverCard(size_t line, size_t col, POINT screenPt, const std::wstring& markdown) {
+void EditorCanvas::ShowHoverCard(size_t line, size_t col, POINT screenPt, const std::wstring& markdown, const std::wstring& imageFilePath) {
+    if (m_hoverCard.imageFilePath != imageFilePath) {
+        m_hoverCard.previewBitmap.Reset();
+        m_hoverCard.previewBitmapRT = nullptr;
+    }
+    m_hoverCard.imageFilePath = imageFilePath;
     m_hoverCard.line = line;
     m_hoverCard.col = col;
     m_hoverCard.anchorPt = screenPt;
     m_hoverCard.rawMarkdown = markdown;
     m_hoverCard.blocks = editor::HoverAndSignatureHelper::ParseMarkdownBlocks(markdown);
-    bool hasReadable = false;
+    bool hasReadable = !imageFilePath.empty();
     for (const auto& blk : m_hoverCard.blocks) {
         if (blk.kind != editor::MarkdownBlock::Kind::Separator && HasVisibleTextChars(blk.text)) {
             hasReadable = true;
@@ -1178,11 +1184,50 @@ void EditorCanvas::ShowHoverCard(size_t line, size_t col, POINT screenPt, const 
     if (!m_hoverCard.visible) {
         m_hoverCard.blocks.clear();
         m_hoverCard.bounds = {};
+        m_hoverCard.imageFilePath.clear();
+        m_hoverCard.previewBitmap.Reset();
+        m_hoverCard.previewBitmapRT = nullptr;
     }
 }
 
 void EditorCanvas::RenderRichHoverCard(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfig& config, float clientHeight) {
-    if (!pRT || !m_hoverCard.visible || m_hoverCard.blocks.empty() || !theme.dwriteFactory) return;
+    if (!pRT || !m_hoverCard.visible || (m_hoverCard.blocks.empty() && m_hoverCard.imageFilePath.empty()) || !theme.dwriteFactory) return;
+
+    // #3 Lazy WIC Thumbnail Decoding on demand (released immediately on DismissHoverCard)
+    float thumbDrawW = 0.0f;
+    float thumbDrawH = 0.0f;
+    if (!m_hoverCard.imageFilePath.empty()) {
+        if (!m_hoverCard.previewBitmap || m_hoverCard.previewBitmapRT != pRT) {
+            m_hoverCard.previewBitmap.Reset();
+            m_hoverCard.previewBitmapRT = pRT;
+            Microsoft::WRL::ComPtr<IWICImagingFactory> wicFactory;
+            if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wicFactory)))) {
+                Microsoft::WRL::ComPtr<IWICBitmapDecoder> decoder;
+                if (SUCCEEDED(wicFactory->CreateDecoderFromFilename(
+                        m_hoverCard.imageFilePath.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder))) {
+                    Microsoft::WRL::ComPtr<IWICBitmapFrameDecode> frame;
+                    if (SUCCEEDED(decoder->GetFrame(0, &frame))) {
+                        Microsoft::WRL::ComPtr<IWICFormatConverter> converter;
+                        if (SUCCEEDED(wicFactory->CreateFormatConverter(&converter)) &&
+                            SUCCEEDED(converter->Initialize(frame.Get(), GUID_WICPixelFormat32bppPBGRA,
+                                                            WICBitmapDitherTypeNone, nullptr, 0.0f, WICBitmapPaletteTypeCustom))) {
+                            pRT->CreateBitmapFromWicBitmap(converter.Get(), nullptr, &m_hoverCard.previewBitmap);
+                        }
+                    }
+                }
+            }
+        }
+        if (m_hoverCard.previewBitmap) {
+            D2D1_SIZE_F bmpSz = m_hoverCard.previewBitmap->GetSize();
+            if (bmpSz.width > 0.0f && bmpSz.height > 0.0f) {
+                const float maxThumbW = config.ScaleF(200.0f);
+                const float maxThumbH = config.ScaleF(120.0f);
+                float scale = (std::min)(1.0f, (std::min)(maxThumbW / bmpSz.width, maxThumbH / bmpSz.height));
+                thumbDrawW = (std::max)(config.ScaleF(24.0f), bmpSz.width * scale);
+                thumbDrawH = (std::max)(config.ScaleF(24.0f), bmpSz.height * scale);
+            }
+        }
+    }
 
     const float maxCardW = config.ScaleF(460.0f);
     const float padX = config.ScaleF(10.0f);
@@ -1199,10 +1244,10 @@ void EditorCanvas::RenderRichHoverCard(ID2D1RenderTarget* pRT, Theme& theme, con
         float maxW = 0.0f;
     };
     std::vector<MeasuredBlock> measured;
-    float totalH = padY * 2.0f;
-    float maxContentW = config.ScaleF(180.0f);
-    const float maxTotalH = config.ScaleF(260.0f);
-    bool hasTextBlock = false;
+    float totalH = padY * 2.0f + (thumbDrawH > 0.0f ? (thumbDrawH + config.ScaleF(10.0f)) : 0.0f);
+    float maxContentW = (std::max)(config.ScaleF(180.0f), thumbDrawW + config.ScaleF(12.0f));
+    const float maxTotalH = config.ScaleF(320.0f);
+    bool hasTextBlock = (thumbDrawH > 0.0f);
 
     for (const auto& blk : m_hoverCard.blocks) {
         if (blk.kind == editor::MarkdownBlock::Kind::Separator) {
@@ -1280,6 +1325,14 @@ void EditorCanvas::RenderRichHoverCard(ID2D1RenderTarget* pRT, Theme& theme, con
 
     pRT->PushAxisAlignedClip(rcCard, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
     float curY = y + padY;
+    if (thumbDrawH > 0.0f && m_hoverCard.previewBitmap) {
+        D2D1_RECT_F rcWell = D2D1::RectF(x + padX, curY, x + padX + thumbDrawW + config.ScaleF(8.0f), curY + thumbDrawH + config.ScaleF(6.0f));
+        if (codeBgBrush) pRT->FillRoundedRectangle(D2D1::RoundedRect(rcWell, 4.0f, 4.0f), codeBgBrush.Get());
+        D2D1_RECT_F rcBmp = D2D1::RectF(rcWell.left + config.ScaleF(4.0f), rcWell.top + config.ScaleF(3.0f),
+                                        rcWell.left + config.ScaleF(4.0f) + thumbDrawW, rcWell.top + config.ScaleF(3.0f) + thumbDrawH);
+        pRT->DrawBitmap(m_hoverCard.previewBitmap.Get(), rcBmp, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+        curY = rcWell.bottom + config.ScaleF(4.0f);
+    }
     for (const auto& mb : measured) {
         if (mb.kind == editor::MarkdownBlock::Kind::Separator) {
             if (sepBrush) {

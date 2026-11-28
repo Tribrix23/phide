@@ -1125,133 +1125,174 @@ std::vector<ImportCandidate> ImportOrganizer::FindAutoImportCandidates(
         }
     }
 
-    // Bounded workspace scan (max 250 matched files / 600 visited entries, skip hidden/vendor/build folders)
+    // Non-blocking background-cached workspace export scan (never block WM_CHAR on disk I/O!)
+    struct CachedExportItem {
+        std::wstring symbol;
+        std::wstring targetPath;
+        std::wstring targetExt;
+        std::wstring moduleOrFqn;
+        bool isDefault = false;
+    };
+    struct CachedExportBucket {
+        ULONGLONG lastBuildTick = 0;
+        bool inFlight = false;
+        std::vector<CachedExportItem> items;
+    };
+    static std::mutex s_autoImpCacheMutex;
+    static std::unordered_map<std::wstring, CachedExportBucket> s_autoImpCache;
+
     fs::path root = !workspaceRoot.empty() ? fs::path(workspaceRoot)
                                            : fs::path(filePath).parent_path();
-    std::error_code ec;
-    if (!root.empty() && fs::exists(root, ec) && fs::is_directory(root, ec)) {
-        int scanned = 0;
-        int visited = 0;
-        static const std::unordered_set<std::wstring> kSkipDirs = {
-            L"node_modules", L".git", L".phide", L"build", L"dist", L"out", L"vendor",
-            L".venv", L"venv", L"__pycache__", L".next", L"appdata", L"coverage", L"tmp", L"temp"
-        };
-        fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec);
-        for (; it != fs::recursive_directory_iterator() && scanned < 250 && visited < 600 &&
-               static_cast<int>(results.size()) < maxResults;
-             it.increment(ec)) {
-            if (ec) continue;
-            ++visited;
-            if (it.depth() > 6) {
-                it.disable_recursion_pending();
-                continue;
-            }
-            const auto& p = it->path();
-            if (it->is_directory(ec)) {
-                std::wstring dName = ToLowerW(p.filename().wstring());
-                if ((!dName.empty() && dName[0] == L'.') || kSkipDirs.count(dName)) {
-                    it.disable_recursion_pending();
-                }
-                continue;
-            }
-            if (!it->is_regular_file(ec)) continue;
-            std::wstring fPath = p.wstring();
-            if (ToLowerW(fPath) == ToLowerW(filePath)) continue;
-            std::wstring fExt = GetExtLower(fPath);
-            if ((isJs && !IsJsTsExt(fExt)) || (isPy && fExt != L".py") || (isPhp && fExt != L".php")) continue;
+    const int langTag = isJs ? 1 : (isPy ? 2 : 3);
+    const std::wstring cacheKey = ToLowerW(root.wstring()) + L"#" + std::to_wstring(langTag);
+    const ULONGLONG nowTick = GetTickCount64();
 
-            ++scanned;
-            std::wstring fileText;
-            if (!ReadUtf8FileBounded(p, fileText, 128 * 1024)) continue;
-
-            if (isJs) {
-                std::wstring relMod = ComputeRelativeImportPath(filePath, fPath, fExt);
-                auto lines = SplitLinesPreserve(fileText);
-                for (const auto& l : lines) {
-                    std::wstring tl = TrimW(l);
-                    if (tl.rfind(L"export ", 0) != 0) continue;
-                    bool isDef = (tl.find(L"export default ") == 0);
-                    static const wchar_t* kPrefixes[] = {
-                        L"export default function ", L"export default class ", L"export default ",
-                        L"export async function ", L"export function ", L"export class ",
-                        L"export const ", L"export let ", L"export interface ", L"export type ", L"export enum "
-                    };
-                    for (const wchar_t* pref : kPrefixes) {
-                        if (tl.rfind(pref, 0) == 0) {
-                            std::wstring rem = TrimW(tl.substr(wcslen(pref)));
-                            size_t endSym = 0;
-                            while (endSym < rem.size() && IsIdentCharW(rem[endSym])) ++endSym;
-                            if (endSym > 0) {
-                                std::wstring sym = rem.substr(0, endSym);
-                                ImportCandidate c;
-                                c.symbol = sym;
-                                c.moduleSpecifier = relMod;
-                                c.sourceKind = L"Workspace";
-                                c.isDefaultExport = isDef;
-                                c.importStatement = isDef
-                                    ? (L"import " + sym + L" from '" + relMod + L"';")
-                                    : (L"import { " + sym + L" } from '" + relMod + L"';");
-                                pushIfMatch(c);
-                            }
-                            break;
-                        }
-                    }
-                }
-            } else if (isPy) {
-                std::error_code relEc;
-                fs::path rel = p.lexically_relative(root);
-                std::wstring mod = rel.wstring();
-                if (mod.size() > 3 && mod.substr(mod.size() - 3) == L".py") mod.erase(mod.size() - 3);
-                std::replace(mod.begin(), mod.end(), L'\\', L'.');
-                std::replace(mod.begin(), mod.end(), L'/', L'.');
-                if (mod.rfind(L"__", 0) == 0) continue;
-                auto lines = SplitLinesPreserve(fileText);
-                for (const auto& l : lines) {
-                    if (!l.empty() && (l[0] == L' ' || l[0] == L'\t')) continue; // top-level only
-                    for (const wchar_t* pref : { L"def ", L"async def ", L"class " }) {
-                        if (l.rfind(pref, 0) == 0) {
-                            std::wstring rem = l.substr(wcslen(pref));
-                            size_t endSym = 0;
-                            while (endSym < rem.size() && IsIdentCharW(rem[endSym])) ++endSym;
-                            if (endSym > 0) {
-                                std::wstring sym = rem.substr(0, endSym);
-                                ImportCandidate c;
-                                c.symbol = sym;
-                                c.moduleSpecifier = mod;
-                                c.sourceKind = L"Workspace";
-                                c.importStatement = L"from " + mod + L" import " + sym;
-                                pushIfMatch(c);
-                            }
-                            break;
-                        }
-                    }
-                }
-            } else if (isPhp) {
-                std::wstring ns;
-                auto lines = SplitLinesPreserve(fileText);
-                for (const auto& l : lines) {
-                    std::wstring tl = TrimW(l);
-                    if (tl.rfind(L"namespace ", 0) == 0 && tl.back() == L';') {
-                        ns = TrimW(tl.substr(10, tl.size() - 11));
-                    } else if (tl.rfind(L"class ", 0) == 0 || tl.rfind(L"interface ", 0) == 0 || tl.rfind(L"trait ", 0) == 0) {
-                        size_t sp = tl.find(L' ');
-                        std::wstring rem = TrimW(tl.substr(sp + 1));
-                        size_t endSym = 0;
-                        while (endSym < rem.size() && IsIdentCharW(rem[endSym])) ++endSym;
-                        if (endSym > 0) {
-                            std::wstring sym = rem.substr(0, endSym);
-                            std::wstring fqn = ns.empty() ? sym : (ns + L"\\" + sym);
-                            ImportCandidate c;
-                            c.symbol = sym;
-                            c.moduleSpecifier = fqn;
-                            c.sourceKind = L"Workspace";
-                            c.importStatement = L"use " + fqn + L";";
-                            pushIfMatch(c);
-                        }
-                    }
-                }
-            }
+    std::vector<CachedExportItem> snapshotItems;
+    bool needBgRefresh = false;
+    {
+        std::lock_guard<std::mutex> lk(s_autoImpCacheMutex);
+        auto& bucket = s_autoImpCache[cacheKey];
+        snapshotItems = bucket.items;
+        if (!bucket.inFlight && (bucket.lastBuildTick == 0 || (nowTick - bucket.lastBuildTick) > 20000ULL)) {
+            bucket.inFlight = true;
+            needBgRefresh = true;
         }
+    }
+
+    if (needBgRefresh && !root.empty()) {
+        std::thread([root, langTag, cacheKey]() {
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+            std::vector<CachedExportItem> built;
+            std::error_code ec;
+            if (fs::exists(root, ec) && fs::is_directory(root, ec)) {
+                int scanned = 0;
+                int visited = 0;
+                static const std::unordered_set<std::wstring> kSkipDirs = {
+                    L"node_modules", L".git", L".phide", L"build", L"dist", L"out", L"vendor",
+                    L".venv", L"venv", L"__pycache__", L".next", L"appdata", L"coverage", L"tmp", L"temp"
+                };
+                fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec);
+                for (; it != fs::recursive_directory_iterator() && scanned < 250 && visited < 600; it.increment(ec)) {
+                    if (ec) continue;
+                    ++visited;
+                    if (it.depth() > 6) {
+                        it.disable_recursion_pending();
+                        continue;
+                    }
+                    const auto& p = it->path();
+                    if (it->is_directory(ec)) {
+                        std::wstring dName = ToLowerW(p.filename().wstring());
+                        if ((!dName.empty() && dName[0] == L'.') || kSkipDirs.count(dName)) {
+                            it.disable_recursion_pending();
+                        }
+                        continue;
+                    }
+                    if (!it->is_regular_file(ec)) continue;
+                    std::wstring fPath = p.wstring();
+                    std::wstring fExt = GetExtLower(fPath);
+                    if ((langTag == 1 && !IsJsTsExt(fExt)) || (langTag == 2 && fExt != L".py") || (langTag == 3 && fExt != L".php")) continue;
+
+                    ++scanned;
+                    std::wstring fileText;
+                    if (!ReadUtf8FileBounded(p, fileText, 128 * 1024)) continue;
+
+                    if (langTag == 1) {
+                        auto lines = SplitLinesPreserve(fileText);
+                        for (const auto& l : lines) {
+                            std::wstring tl = TrimW(l);
+                            if (tl.rfind(L"export ", 0) != 0) continue;
+                            bool isDef = (tl.find(L"export default ") == 0);
+                            static const wchar_t* kPrefixes[] = {
+                                L"export default function ", L"export default class ", L"export default ",
+                                L"export async function ", L"export function ", L"export class ",
+                                L"export const ", L"export let ", L"export interface ", L"export type ", L"export enum "
+                            };
+                            for (const wchar_t* pref : kPrefixes) {
+                                if (tl.rfind(pref, 0) == 0) {
+                                    std::wstring rem = TrimW(tl.substr(wcslen(pref)));
+                                    size_t endSym = 0;
+                                    while (endSym < rem.size() && IsIdentCharW(rem[endSym])) ++endSym;
+                                    if (endSym > 0) {
+                                        built.push_back({ rem.substr(0, endSym), fPath, fExt, L"", isDef });
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                    } else if (langTag == 2) {
+                        fs::path rel = p.lexically_relative(root);
+                        std::wstring mod = rel.wstring();
+                        if (mod.size() > 3 && mod.substr(mod.size() - 3) == L".py") mod.erase(mod.size() - 3);
+                        std::replace(mod.begin(), mod.end(), L'\\', L'.');
+                        std::replace(mod.begin(), mod.end(), L'/', L'.');
+                        if (mod.rfind(L"__", 0) == 0) continue;
+                        auto lines = SplitLinesPreserve(fileText);
+                        for (const auto& l : lines) {
+                            if (!l.empty() && (l[0] == L' ' || l[0] == L'\t')) continue;
+                            for (const wchar_t* pref : { L"def ", L"async def ", L"class " }) {
+                                if (l.rfind(pref, 0) == 0) {
+                                    std::wstring rem = l.substr(wcslen(pref));
+                                    size_t endSym = 0;
+                                    while (endSym < rem.size() && IsIdentCharW(rem[endSym])) ++endSym;
+                                    if (endSym > 0) {
+                                        built.push_back({ rem.substr(0, endSym), fPath, fExt, mod, false });
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                    } else if (langTag == 3) {
+                        std::wstring ns;
+                        auto lines = SplitLinesPreserve(fileText);
+                        for (const auto& l : lines) {
+                            std::wstring tl = TrimW(l);
+                            if (tl.rfind(L"namespace ", 0) == 0 && tl.back() == L';') {
+                                ns = TrimW(tl.substr(10, tl.size() - 11));
+                            } else if (tl.rfind(L"class ", 0) == 0 || tl.rfind(L"interface ", 0) == 0 || tl.rfind(L"trait ", 0) == 0) {
+                                size_t sp = tl.find(L' ');
+                                std::wstring rem = TrimW(tl.substr(sp + 1));
+                                size_t endSym = 0;
+                                while (endSym < rem.size() && IsIdentCharW(rem[endSym])) ++endSym;
+                                if (endSym > 0) {
+                                    std::wstring sym = rem.substr(0, endSym);
+                                    std::wstring fqn = ns.empty() ? sym : (ns + L"\\" + sym);
+                                    built.push_back({ sym, fPath, fExt, fqn, false });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            std::lock_guard<std::mutex> lk(s_autoImpCacheMutex);
+            auto& bucket = s_autoImpCache[cacheKey];
+            bucket.items = std::move(built);
+            bucket.lastBuildTick = GetTickCount64();
+            bucket.inFlight = false;
+        }).detach();
+    }
+
+    const std::wstring selfPathLower = ToLowerW(filePath);
+    for (const auto& item : snapshotItems) {
+        if (static_cast<int>(results.size()) >= maxResults) break;
+        if (!StartsWithNoCase(item.symbol, query)) continue;
+        if (ToLowerW(item.targetPath) == selfPathLower) continue;
+        ImportCandidate c;
+        c.symbol = item.symbol;
+        c.sourceKind = L"Workspace";
+        c.isDefaultExport = item.isDefault;
+        if (isJs) {
+            c.moduleSpecifier = ComputeRelativeImportPath(filePath, item.targetPath, item.targetExt);
+            c.importStatement = item.isDefault
+                ? (L"import " + c.symbol + L" from '" + c.moduleSpecifier + L"';")
+                : (L"import { " + c.symbol + L" } from '" + c.moduleSpecifier + L"';");
+        } else if (isPy) {
+            c.moduleSpecifier = item.moduleOrFqn;
+            c.importStatement = L"from " + c.moduleSpecifier + L" import " + c.symbol;
+        } else {
+            c.moduleSpecifier = item.moduleOrFqn;
+            c.importStatement = L"use " + c.moduleSpecifier + L";";
+        }
+        pushIfMatch(c);
     }
 
     // Prioritize exact matches first

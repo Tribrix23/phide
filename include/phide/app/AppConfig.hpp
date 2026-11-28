@@ -74,6 +74,10 @@ struct AppConfig {
         bool isZoomed = false;
     } zenPreState;
     bool isGraphColored = false;        ///< True if file network graph nodes are colored by file type (Default false per user prompt).
+    int graphLayoutMode = 0;            ///< 0=Force-Directed, 1=Radial Hubs, 2=Folder Clusters, 3=Dependency Hierarchy
+    bool graphShowArrows = true;        ///< Draw directional dependency arrows on graph edges
+    bool graphHideIsolated = false;     ///< Hide unconnected/isolated files in graph view
+    bool graphHighlightCycles = true;   ///< Highlight circular import edges in graph view
     float fontSize = 15.0f;             ///< Editor font size in points (Default: 15px).
     float lineHeightMultiplier = 1.45f; ///< Line height relative to font size.
     float zoomLevel = 1.0f;             ///< Zoom multiplier (1.0 = 100%).

@@ -2824,9 +2824,37 @@ void DrawerPanel::RenderSearchPane(ID2D1RenderTarget* pRT, Theme& theme, const a
         curY += config.ScaleF(4.0f);
     }
 
-    // 3b. Toggle Search Details (...) Button Row (Images 2, 3, 4)
+    // 3b. Toggle Search Details (...) Button Row (Images 2, 3, 4) + Staged Replace Preview & Workspace Undo Pills (#9)
+    m_rcReplacePreviewBtn = {};
+    m_rcUndoWorkspaceReplaceBtn = {};
     const float detailsBtnW = config.ScaleF(24.0f);
     const float detailsBtnH = config.ScaleF(18.0f);
+    if (m_isReplaceOpen) {
+        float pillX = railW + paddingX;
+        if (!m_searchQuery.empty()) {
+            const float prevPillW = config.ScaleF(92.0f);
+            m_rcReplacePreviewBtn = D2D1::RectF(pillX, curY, pillX + prevPillW, curY + detailsBtnH);
+            D2D1_ROUNDED_RECT rrcPrev = D2D1::RoundedRect(m_rcReplacePreviewBtn, 3.0f, 3.0f);
+            pRT->FillRoundedRectangle(rrcPrev, theme.brushItemHover.Get());
+            pRT->DrawRoundedRectangle(rrcPrev, theme.brushBrandAccent.Get(), 1.0f);
+            if (pBtnFmt) {
+                pRT->DrawText(L"Stage Preview", 13, pBtnFmt, m_rcReplacePreviewBtn, theme.brushTextPrimary.Get());
+            }
+            pillX += prevPillW + config.ScaleF(6.0f);
+        }
+        if (m_hasWorkspaceReplaceUndo) {
+            const float undoPillW = config.ScaleF(82.0f);
+            if (pillX + undoPillW < railW + fullDrawerW - paddingX - detailsBtnW - config.ScaleF(4.0f)) {
+                m_rcUndoWorkspaceReplaceBtn = D2D1::RectF(pillX, curY, pillX + undoPillW, curY + detailsBtnH);
+                D2D1_ROUNDED_RECT rrcUndo = D2D1::RoundedRect(m_rcUndoWorkspaceReplaceBtn, 3.0f, 3.0f);
+                pRT->FillRoundedRectangle(rrcUndo, theme.brushItemHover.Get());
+                pRT->DrawRoundedRectangle(rrcUndo, theme.brushBorderSubtle.Get(), 1.0f);
+                if (pBtnFmt) {
+                    pRT->DrawText(L"Undo Replace", 12, pBtnFmt, m_rcUndoWorkspaceReplaceBtn, theme.brushTextSecondary.Get());
+                }
+            }
+        }
+    }
     m_rcToggleSearchDetailsBtn = D2D1::RectF(
         railW + fullDrawerW - paddingX - detailsBtnW,
         curY,
@@ -3624,7 +3652,21 @@ bool DrawerPanel::HitTestSearch(POINT pt, const app::AppConfig& config, std::wst
         }
     }
 
-    // 8. Replace All button
+    // 8. Replace All button & Staged Replace Preview / Undo Replace buttons (#9)
+    if (m_isReplaceOpen &&
+        m_rcReplacePreviewBtn.right > m_rcReplacePreviewBtn.left &&
+        pt.x >= m_rcReplacePreviewBtn.left && pt.x <= m_rcReplacePreviewBtn.right &&
+        pt.y >= m_rcReplacePreviewBtn.top && pt.y <= m_rcReplacePreviewBtn.bottom) {
+        if (m_onOpenReplaceStagingPreview) m_onOpenReplaceStagingPreview();
+        return true;
+    }
+    if (m_isReplaceOpen &&
+        m_rcUndoWorkspaceReplaceBtn.right > m_rcUndoWorkspaceReplaceBtn.left &&
+        pt.x >= m_rcUndoWorkspaceReplaceBtn.left && pt.x <= m_rcUndoWorkspaceReplaceBtn.right &&
+        pt.y >= m_rcUndoWorkspaceReplaceBtn.top && pt.y <= m_rcUndoWorkspaceReplaceBtn.bottom) {
+        if (m_onUndoWorkspaceReplace) m_onUndoWorkspaceReplace();
+        return true;
+    }
     if (m_isReplaceOpen &&
         pt.x >= m_rcReplaceAllBtn.left && pt.x <= m_rcReplaceAllBtn.right &&
         pt.y >= m_rcReplaceAllBtn.top && pt.y <= m_rcReplaceAllBtn.bottom) {

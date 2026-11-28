@@ -1098,6 +1098,9 @@ public:
     void DismissSearchGroup(size_t groupIdx);
     void SetOnRefreshOpenDocs(std::function<void()> cb) { m_onRefreshOpenDocs = cb; }
     void SetOnFilesReplaced(std::function<void(const std::vector<std::wstring>&)> cb) { m_onFilesReplaced = cb; }
+    void SetOnOpenReplaceStagingPreview(std::function<void()> cb) { m_onOpenReplaceStagingPreview = std::move(cb); }
+    void SetOnUndoWorkspaceReplace(std::function<void()> cb) { m_onUndoWorkspaceReplace = std::move(cb); }
+    void SetHasWorkspaceReplaceUndo(bool hasUndo) noexcept { m_hasWorkspaceReplaceUndo = hasUndo; }
     void SetOpenDocSnapshots(std::vector<phide::editor::OpenDocContentSnapshot> snapshots) {
         m_openDocSnapshots = std::move(snapshots);
     }
@@ -1177,6 +1180,7 @@ public:
         if (inRect(pt, m_rcToggleReplaceChevron) || inRect(pt, m_rcMatchCaseBtn) ||
             inRect(pt, m_rcMatchWholeWordBtn) || inRect(pt, m_rcUseRegexBtn) ||
             inRect(pt, m_rcPreserveCaseBtn) || inRect(pt, m_rcReplaceAllBtn) ||
+            inRect(pt, m_rcReplacePreviewBtn) || inRect(pt, m_rcUndoWorkspaceReplaceBtn) ||
             inRect(pt, m_rcRefreshSearchBtn) || inRect(pt, m_rcToggleSearchDetailsBtn) ||
             inRect(pt, m_rcOpenEditorsOnlyBtn) || inRect(pt, m_rcUseExcludeSettingsBtn) ||
             (m_replaceAllConfirmPending && (inRect(pt, m_rcReplaceConfirmBtn) || inRect(pt, m_rcReplaceCancelBtn)))) {
@@ -1885,6 +1889,11 @@ private:
     D2D1_RECT_F m_rcUseRegexBtn{};
     D2D1_RECT_F m_rcPreserveCaseBtn{};
     D2D1_RECT_F m_rcReplaceAllBtn{};
+    D2D1_RECT_F m_rcReplacePreviewBtn{};
+    D2D1_RECT_F m_rcUndoWorkspaceReplaceBtn{};
+    bool m_hasWorkspaceReplaceUndo = false;
+    std::function<void()> m_onOpenReplaceStagingPreview;
+    std::function<void()> m_onUndoWorkspaceReplace;
     D2D1_RECT_F m_rcRefreshSearchBtn{};
 
     // Search Details / Include Exclude State (Images 2, 3, 4)

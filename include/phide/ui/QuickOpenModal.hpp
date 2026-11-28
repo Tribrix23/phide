@@ -16,6 +16,7 @@
 #include "phide/ui/Theme.hpp"
 #include "phide/ui/LucideIcons.hpp"
 #include "phide/editor/WorkspaceNavigation.hpp"
+#include "phide/editor/IdePolishEngines.hpp"
 
 namespace phide::ui {
 
@@ -158,6 +159,8 @@ private:
     std::wstring m_activeFilePath;
     std::wstring m_activeFileContent;
     std::vector<phide::editor::DocumentSymbol> m_lspActiveSymbols;
+    bool m_routesDiscoveredForSession = false;
+    std::vector<phide::editor::DiscoveredWebRoute> m_cachedRoutes;
     int m_lastSelectedCol = -1;
 
     LucideIcons m_icons;
