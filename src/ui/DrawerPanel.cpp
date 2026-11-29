@@ -13242,7 +13242,77 @@ void DrawerPanel::RenderSourceControlPane(ID2D1RenderTarget* pRT, Theme& theme, 
             m_gitGraphOutgoingBounds = D2D1::RectF(0, 0, 0, 0);
             m_gitGraphOutgoingStageAllBounds = D2D1::RectF(0, 0, 0, 0);
 
+            bool hasUnpushedInGraph = (m_unpushedCommitsCount > 0);
+            if (!hasUnpushedInGraph) {
+                for (const auto& cm : m_gitCommits) {
+                    if (cm.isUnpushed) { hasUnpushedInGraph = true; break; }
+                }
+            }
+
             curY = listTopY - m_gitGraphScrollY;
+
+            // Create dashed stroke style for Outgoing Changes node & connector
+            Microsoft::WRL::ComPtr<ID2D1StrokeStyle> dashedStroke;
+            {
+                Microsoft::WRL::ComPtr<ID2D1Factory> pFactory;
+                pRT->GetFactory(&pFactory);
+                if (pFactory) {
+                    D2D1_STROKE_STYLE_PROPERTIES props = D2D1::StrokeStyleProperties(
+                        D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT,
+                        D2D1_LINE_JOIN_MITER, 10.0f, D2D1_DASH_STYLE_DASH, 0.0f);
+                    pFactory->CreateStrokeStyle(&props, nullptr, 0, &dashedStroke);
+                }
+            }
+
+            const bool showOutgoingRow = hasUnpushedInGraph || !m_gitChanges.empty();
+            if (showOutgoingRow) {
+                if (curY + rowH > listTopY && curY < clientHeight) {
+                    D2D1_RECT_F rcOut = D2D1::RectF(railW, (std::max)(curY, listTopY), railW + currentDrawerW, (std::min)(curY + rowH, clientHeight));
+                    m_gitGraphOutgoingBounds = rcOut;
+                    pRT->PushAxisAlignedClip(rcOut, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+
+                    float outNodeX = originTimelineX;
+                    float outNodeY = curY + rowH * 0.5f;
+                    // Dashed blue line down to HEAD commit
+                    if (!m_gitCommits.empty()) {
+                        pRT->DrawLine(D2D1::Point2F(outNodeX, outNodeY + 4.5f),
+                                      D2D1::Point2F(outNodeX, curY + rowH),
+                                      laneBrushes[0].Get(), 1.6f, dashedStroke.Get());
+                    }
+                    // Dashed hollow blue circle for Outgoing Changes
+                    if (theme.brushDrawerBg) {
+                        pRT->FillEllipse(D2D1::Ellipse(D2D1::Point2F(outNodeX, outNodeY), 5.0f, 5.0f), theme.brushDrawerBg.Get());
+                    }
+                    pRT->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(outNodeX, outNodeY), 4.5f, 4.5f),
+                                     laneBrushes[0].Get(), 1.6f, dashedStroke.Get());
+
+                    float outTextLeft = originTimelineX + (maxLaneVisible + 1) * laneSpacing + config.ScaleF(8.0f);
+                    std::wstring outTitle = L"Outgoing Changes";
+                    std::wstring outBranch = m_gitBranch.empty() ? L"main" : m_gitBranch;
+                    IDWriteTextFormat* pFmt = theme.fontMenuItem.Get() ? theme.fontMenuItem.Get() : theme.fontButtonCenter.Get();
+                    float titleW = config.ScaleF(108.0f);
+                    if (theme.dwriteFactory && pFmt) {
+                        Microsoft::WRL::ComPtr<IDWriteTextLayout> pOutLayout;
+                        if (SUCCEEDED(theme.dwriteFactory->CreateTextLayout(outTitle.c_str(), static_cast<UINT32>(outTitle.length()),
+                                                                            pFmt, 200.0f, rowH, &pOutLayout))) {
+                            DWRITE_TEXT_METRICS tm{};
+                            if (SUCCEEDED(pOutLayout->GetMetrics(&tm))) titleW = tm.widthIncludingTrailingWhitespace;
+                            pRT->DrawTextLayout(D2D1::Point2F(outTextLeft, curY), pOutLayout.Get(), theme.brushTextPrimary.Get());
+                        }
+                    } else {
+                        pRT->DrawText(outTitle.c_str(), static_cast<UINT32>(outTitle.length()), pFmt,
+                                      D2D1::RectF(outTextLeft, curY, outTextLeft + titleW, curY + rowH), theme.brushTextPrimary.Get());
+                    }
+                    float branchX = outTextLeft + titleW + config.ScaleF(8.0f);
+                    float branchRight = railW + currentDrawerW - config.ScaleF(10.0f);
+                    if (branchRight > branchX + config.ScaleF(12.0f)) {
+                        pRT->DrawText(outBranch.c_str(), static_cast<UINT32>(outBranch.length()), pFmt,
+                                      D2D1::RectF(branchX, curY, branchRight, curY + rowH), theme.brushTextMuted.Get());
+                    }
+                    pRT->PopAxisAlignedClip();
+                }
+                curY += rowH;
+            }
             for (size_t i = 0; i < m_gitCommits.size(); ++i) {
                 auto& ci = m_gitCommits[i];
                 const float expandedH = ci.isExpanded
@@ -13278,7 +13348,10 @@ void DrawerPanel::RenderSourceControlPane(ID2D1RenderTarget* pRT, Theme& theme, 
                 float nodeY = curY + rowH / 2.0f;
                 float nodeX = originTimelineX + ci.lane * laneSpacing;
                 timelineX = nodeX;
-                ID2D1SolidColorBrush* pCommitBrush = laneBrushes[ci.colorIdx % 8].Get();
+                const bool isSyncedBelowOutgoing = hasUnpushedInGraph && !ci.isUnpushed && ((ci.colorIdx % 8) == 0);
+                ID2D1SolidColorBrush* pCommitBrush = isSyncedBelowOutgoing
+                    ? laneBrushes[6].Get()
+                    : laneBrushes[ci.colorIdx % 8].Get();
 
                 const bool hasExpandedFiles = ci.isExpanded;
                 const bool hasOwnParentLane = (std::find(ci.parentLanes.begin(), ci.parentLanes.end(), ci.lane) != ci.parentLanes.end());
@@ -13287,10 +13360,13 @@ void DrawerPanel::RenderSourceControlPane(ID2D1RenderTarget* pRT, Theme& theme, 
                     // 1. Pass-through vertical lines for other active lanes
                     for (int passLane : ci.passThroughLanes) {
                         float plx = originTimelineX + passLane * laneSpacing;
+                        ID2D1SolidColorBrush* pPassBrush = (hasUnpushedInGraph && !ci.isUnpushed && passLane == 0)
+                            ? laneBrushes[6].Get()
+                            : laneBrushes[passLane % 8].Get();
                         pRT->DrawLine(
                             D2D1::Point2F(plx, curY),
                             D2D1::Point2F(plx, curY + rowH),
-                            laneBrushes[passLane % 8].Get(), 1.6f
+                            pPassBrush, 1.6f
                         );
                     }
 
@@ -13312,11 +13388,21 @@ void DrawerPanel::RenderSourceControlPane(ID2D1RenderTarget* pRT, Theme& theme, 
                         }
                     }
 
-                    if (hasIncoming) {
+                    if (i == 0 && showOutgoingRow) {
+                        pRT->DrawLine(
+                            D2D1::Point2F(nodeX, curY),
+                            D2D1::Point2F(nodeX, nodeY - 4.5f),
+                            laneBrushes[0].Get(), 1.6f, dashedStroke.Get()
+                        );
+                    } else if (hasIncoming) {
+                        const bool prevWasUnpushed = (i > 0) && m_gitCommits[i - 1].isUnpushed;
+                        ID2D1SolidColorBrush* pIncomingBrush = (hasUnpushedInGraph && prevWasUnpushed && (ci.colorIdx % 8 == 0))
+                            ? laneBrushes[0].Get()
+                            : pCommitBrush;
                         pRT->DrawLine(
                             D2D1::Point2F(nodeX, curY),
                             D2D1::Point2F(nodeX, nodeY),
-                            pCommitBrush, 1.6f
+                            pIncomingBrush, 1.6f
                         );
                     }
 
@@ -13398,9 +13484,8 @@ void DrawerPanel::RenderSourceControlPane(ID2D1RenderTarget* pRT, Theme& theme, 
                 }
 
                 if (ci.isHead) {
-                    // HEAD commit node: crisp outer ring with solid inner dot
-                    pRT->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(nodeX, nodeY), 4.5f, 4.5f), laneBrushes[ci.colorIdx % 8].Get(), 1.8f);
-                    pRT->FillEllipse(D2D1::Ellipse(D2D1::Point2F(nodeX, nodeY), 2.2f, 2.2f), laneBrushes[ci.colorIdx % 8].Get());
+                    // HEAD commit node: crisp hollow outline ring only (matching VS Code Git Graph)
+                    pRT->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(nodeX, nodeY), 4.5f, 4.5f), pCommitBrush, 1.8f);
                 } else if (ci.isUnpushed) {
                     ID2D1Brush* pUnpushedBrush = brushUnpushed ? brushUnpushed.Get() : pCommitBrush;
                     pRT->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(nodeX, nodeY), 4.2f, 4.2f), pUnpushedBrush, 1.8f);
@@ -13442,16 +13527,12 @@ void DrawerPanel::RenderSourceControlPane(ID2D1RenderTarget* pRT, Theme& theme, 
                     } else if (!m_gitBranch.empty()) {
                         branchBadgeText = m_gitBranch;
                     }
-                    if (ci.isUnpushed) {
-                        if (ci.isHead) {
-                            branchBadgeText += L" ↑ Outgoing";
-                        } else {
-                            branchBadgeText = L"↑ Outgoing";
-                        }
+                    if (ci.isUnpushed && !ci.isHead) {
+                        branchBadgeText = L"↑ Outgoing";
                     }
 
                     float maxBadgeW = (std::max)(config.ScaleF(32.0f), (btnLeft - config.ScaleF(30.0f)) - textLeft);
-                    float bW = (std::min)(maxBadgeW, config.ScaleF(24.0f) + branchBadgeText.length() * config.ScaleF(6.4f));
+                    float bW = (std::min)(maxBadgeW, config.ScaleF(28.0f) + branchBadgeText.length() * config.ScaleF(6.8f));
                     float bH = config.ScaleF(17.0f);
                     D2D1_ROUNDED_RECT rrcBadge = D2D1::RoundedRect(
                         D2D1::RectF(textLeft, nodeY - bH / 2.0f, textLeft + bW, nodeY + bH / 2.0f),
