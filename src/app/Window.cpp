@@ -15,6 +15,7 @@
 #include "phide/editor/TailwindHelper.hpp"
 #include "phide/editor/LanguageIntelligence.hpp"
 #include "phide/editor/WorkspaceAuditEngine.hpp"
+#include "phide/editor/IdePolishWave2Engines.hpp"
 #include "phide/editor/HostSqlAnalyzer.hpp"
 #include "phide/db/ErdAndMigrationEngine.hpp"
 #include "phide/ui/PhideLogo.hpp"
@@ -4524,7 +4525,10 @@ void Window::ApplyPendingCommitDiffs() {
                     d.commitAuthor = res.author;
                     d.commitDate = res.dateStr;
                     d.commitMessage = res.commitMsg;
-                    d.fileName = shortHash + L" - " + res.commitMsg + L" (" + std::to_wstring(res.entries.size()) + L" files)";
+                    const bool isTwoCommit = (res.commitHash.find(L"..") != std::wstring::npos);
+                    d.fileName = isTwoCommit
+                        ? (res.commitHash + L" (" + std::to_wstring(res.entries.size()) + L" files)")
+                        : (shortHash + L" - " + res.commitMsg + L" (" + std::to_wstring(res.entries.size()) + L" files)");
                     d.multiFileDiffs = std::move(res.entries);
                     d.isMultiFileDiffLoading = false;
                     anyApplied = true;
@@ -5475,6 +5479,18 @@ void Window::HandleCodeLensClick(const ui::EditorCanvas::CodeLensAction& act) {
         OpenThreeWayMergeDocument(pDoc->filePath);
         return;
     }
+    if (act.kind == ui::EditorCanvas::CodeLensAction::ActionKind::HttpSend) {
+        ExecuteHttpRequestAtLine(act.groupIdx, act.bufferLine, false);
+        return;
+    }
+    if (act.kind == ui::EditorCanvas::CodeLensAction::ActionKind::HttpOpenInTester) {
+        ExecuteHttpRequestAtLine(act.groupIdx, act.bufferLine, true);
+        return;
+    }
+    if (act.kind == ui::EditorCanvas::CodeLensAction::ActionKind::HttpCopyCurl) {
+        CopyHttpRequestAsCurlAtLine(act.groupIdx, act.bufferLine);
+        return;
+    }
     if (act.kind == ui::EditorCanvas::CodeLensAction::ActionKind::References) {
         DoFindReferences(act.symbolName, act.bufferLine);
         return;
@@ -6218,6 +6234,7 @@ void Window::CompleteOpenFolderSideEffects(const std::wstring& path, const std::
     RefreshWorkspaceEnvVars();
     RefreshDatabaseSchemaAsync();
     RefreshWorkspaceCommentAnnotsAsync();
+    RefreshCssCustomPropertiesAsync();
     StartWorkspaceWatcher(path);
     phide::plugin::PluginManager::Instance().LoadWorkspacePlugins(path);
     phide::plugin::PluginManager::Instance().ApplyAppConfigMods(m_config);
@@ -7491,6 +7508,10 @@ void Window::ExecuteQuickOpenAction(const std::wstring& actionCmd) {
     if (actionCmd == L"cmd_emmet_balance_outward") { DoEmmetBalance(true); return; }
     if (actionCmd == L"cmd_emmet_balance_inward") { DoEmmetBalance(false); return; }
     if (actionCmd == L"cmd_toggle_sticky_scroll") { m_config.enableStickyScroll = !m_config.enableStickyScroll; SaveSessionState(); InvalidateRect(m_hwnd, nullptr, FALSE); return; }
+    if (actionCmd == L"cmd_mru_switcher") { OpenMruSwitcher(false); return; }
+    if (actionCmd == L"cmd_split_lock_scroll") { ToggleSplitLockScroll(); return; }
+    if (actionCmd == L"cmd_split_swap_panes") { SwapSplitPanes(); return; }
+    if (actionCmd == L"cmd_regex_quick_test") { OpenRegexQuickTestAtCaret(); return; }
     if (actionCmd == L"cmd_toggle_error_lens") { ToggleErrorLens(); return; }
     if (actionCmd == L"cmd_toggle_gutter_blame") { ToggleGutterBlame(); return; }
     if (actionCmd == L"cmd_toggle_zen_mode") { ToggleZenMode(); return; }
@@ -8883,6 +8904,7 @@ void Window::MarkDocumentModified(editor::OpenDocument* pDoc) {
     pDoc->isDirty = true; // Always mark dirty so changes are never lost
     pDoc->hasExternalDiskConflict = false; // User actively edited; allow auto-save to commit latest changes
     m_lastUserInputTick = GetTickCount64();
+    pDoc->AdjustLineMetadataOnBufferEdit();
     RefreshMergeConflicts(*pDoc);
     SyncDocumentBuffers(pDoc);
 
@@ -11200,6 +11222,9 @@ void Window::FocusAdjacentEditorGroup(bool next) {
 
 void Window::RefreshActiveDocOutlineAndBreadcrumbs() {
     auto* pDoc = GetActiveDoc();
+    if (pDoc && !IsMruSwitcherOpen()) {
+        RecordTabMru(*pDoc);
+    }
     if (!pDoc || pDoc->isFileLoading || pDoc->isLargeBufferFile || pDoc->isSpecialView || pDoc->isImageView || pDoc->isUnsupportedBinary ||
         pDoc->buffer.IsMemoryMappedReadOnly() || pDoc->buffer.GetLineCount() > 15000) {
         if (!m_lastOutlineFileKey.empty()) {
@@ -15435,6 +15460,9 @@ bool Window::Create(HINSTANCE hInstance, int nCmdShow) {
     });
 
     m_quickOpen.SetSymbolIndex(&m_symbolIndex);
+    m_drawer.SetOnCompareTwoCommits([this](const std::wstring& hashA, const std::wstring& hashB) {
+        OpenTwoCommitDiffAsync(hashA, hashB);
+    });
     m_drawer.SetOnOutlineJump([this](size_t line0Based, size_t col0Based) {
         RecordNavCheckpoint();
         JumpToEditorLocation(line0Based, col0Based);
@@ -16841,6 +16869,12 @@ void Window::OnPaint() {
 
     // 7.5. Render Native IDE Polish Overlays & Modals (#3, #4, #7, #9, #10, #11)
     RenderIdePolishOverlays(m_pRenderTarget.Get(), clientW, clientH);
+
+    // 7.6. Render Wave 2 Overlays (Breadcrumbs Dropdown, Ctrl+Tab MRU Switcher Card, Regex Lab)
+    if (m_editor.IsBreadcrumbDropdownOpen()) {
+        m_editor.RenderBreadcrumbDropdown(m_pRenderTarget.Get(), m_theme, m_config, clientH);
+    }
+    RenderWave2Overlays(m_pRenderTarget.Get(), clientW, clientH);
 
     // 8. Render Floating Drag-and-Drop Ghost Pill
     if (m_isDraggingExplorerFile && !m_dragCandidateName.empty()) {
@@ -19731,6 +19765,12 @@ bool Window::UpdateDiffViewSelection(editor::OpenDocument& doc, POINT clientPt, 
 
 void Window::HandleMouseMove(POINT clientPt, WPARAM wParam) {
     if (!m_activeFloatingWindow) {
+        if (HandleWave2MouseMove(clientPt, wParam)) {
+            return;
+        }
+        if (m_editor.HandleBreadcrumbMouseMove(clientPt)) {
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+        }
         if (m_portConflictModal.isOpen) {
             InvalidateRect(m_hwnd, nullptr, FALSE);
             return;
@@ -21793,6 +21833,16 @@ bool Window::HandlePopupMenuClick(POINT clientPt) {
                         }
                         break;
                     }
+                    case ui::MenuActionId::CtxTogglePinTop:
+                        if (!m_contextTargetPath.empty()) {
+                            m_drawer.TogglePinExplorerFile(m_contextTargetPath);
+                            InvalidateRect(m_hwnd, nullptr, FALSE);
+                        }
+                        break;
+                    case ui::MenuActionId::CtxToggleFileNesting:
+                        m_drawer.ToggleFileNesting();
+                        InvalidateRect(m_hwnd, nullptr, FALSE);
+                        break;
                     case ui::MenuActionId::CtxGitStage:
                     case ui::MenuActionId::CtxGitUnstage: {
                         const bool doStage = (action == ui::MenuActionId::CtxGitStage);
@@ -22399,6 +22449,25 @@ bool Window::HandlePopupMenuClick(POINT clientPt) {
                     case ui::MenuActionId::TabTogglePin:
                         ToggleTabPin(m_tabContextGroupIdx, m_tabContextDocIdx);
                         break;
+                    case ui::MenuActionId::TabAccentNone:
+                    case ui::MenuActionId::TabAccentBlue:
+                    case ui::MenuActionId::TabAccentEmerald:
+                    case ui::MenuActionId::TabAccentAmber:
+                    case ui::MenuActionId::TabAccentPurple:
+                        if (m_tabContextGroupIdx >= 0 && m_tabContextGroupIdx < static_cast<int>(m_editorGroups.size())) {
+                            auto& gd = m_editorGroups[m_tabContextGroupIdx].docs;
+                            if (m_tabContextDocIdx >= 0 && m_tabContextDocIdx < static_cast<int>(gd.size())) {
+                                int tag = 0;
+                                if (action == ui::MenuActionId::TabAccentBlue) tag = 1;
+                                else if (action == ui::MenuActionId::TabAccentEmerald) tag = 2;
+                                else if (action == ui::MenuActionId::TabAccentAmber) tag = 3;
+                                else if (action == ui::MenuActionId::TabAccentPurple) tag = 4;
+                                gd[m_tabContextDocIdx].tabColorTag = tag;
+                                SaveSessionState();
+                                InvalidateRect(m_hwnd, nullptr, FALSE);
+                            }
+                        }
+                        break;
                     case ui::MenuActionId::TabSplitRight:
                         SplitTabRight(m_tabContextGroupIdx, m_tabContextDocIdx);
                         break;
@@ -22501,6 +22570,9 @@ void Window::HandleLButtonDown(POINT clientPt) {
     }
 
     if (!m_activeFloatingWindow) {
+        if (HandleWave2MouseDown(clientPt)) {
+            return;
+        }
         if (HandleIdePolishMouseDown(clientPt)) {
             return;
         }
@@ -23273,7 +23345,14 @@ void Window::HandleLButtonDown(POINT clientPt) {
         std::wstring outFile;
         size_t outL = 0, outC = 0;
         bool jumpCurrent = false;
-        if (m_editor.HandleBreadcrumbClick(clientPt, m_config, activePath, wsRoot, outFile, outL, outC, jumpCurrent)) {
+        size_t activeSymLine = 0;
+        if (pBC) {
+            const size_t caretLine = pBC->buffer.GetCursor().line;
+            const size_t visSpan = (pBC->lastMinimapVisibleLines > 0) ? pBC->lastMinimapVisibleLines : 30;
+            activeSymLine = (caretLine >= pBC->scrollLine && caretLine <= pBC->scrollLine + visSpan)
+                ? caretLine : (pBC->scrollLine + 1);
+        }
+        if (m_editor.HandleBreadcrumbClick(clientPt, m_config, activePath, wsRoot, outFile, outL, outC, jumpCurrent, activeSymLine)) {
             if (jumpCurrent) {
                 RecordNavCheckpoint();
                 JumpToEditorLocation(outL, outC);
@@ -23726,6 +23805,21 @@ void Window::HandleLButtonDown(POINT clientPt) {
                 return;
             }
 
+            // 4a3. Split Header Controls: [Sync Scroll] & [Swap Panes] (#4 Wave 2)
+            auto inBtnRc = [&](const D2D1_RECT_F& r) noexcept {
+                return r.right > r.left && r.bottom > r.top &&
+                       static_cast<float>(clientPt.x) >= r.left && static_cast<float>(clientPt.x) <= r.right &&
+                       static_cast<float>(clientPt.y) >= r.top && static_cast<float>(clientPt.y) <= r.bottom;
+            };
+            if (inBtnRc(m_editor.GetSplitLockScrollBtnBounds())) {
+                ToggleSplitLockScroll();
+                return;
+            }
+            if (inBtnRc(m_editor.GetSplitSwapPanesBtnBounds())) {
+                SwapSplitPanes();
+                return;
+            }
+
             // 4b. Tab Close Button Click in this group
             int closeIdx = m_editor.HitTestTabClose(clientPt, group.docs);
             if (closeIdx >= 0) {
@@ -23747,6 +23841,7 @@ void Window::HandleLButtonDown(POINT clientPt) {
                     FlushPendingAutoSaves();
                 }
                 group.activeDocIdx = tabHitIdx;
+                RecordTabMru(group.docs[tabHitIdx]);
                 ClearExplorerSelectionOverride();
                 SyncActiveTabWithDrawer();
                 RefreshActiveDocOutlineAndBreadcrumbs();
@@ -24212,6 +24307,17 @@ void Window::HandleLButtonDown(POINT clientPt) {
                         }
                     }
 
+                    // 3b. Clickable hidden-context expand banners in multi-file diff (#5 Wave 2)
+                    for (size_t bi = 0; bi < doc.multiDiffHiddenBannerHits.size(); ++bi) {
+                        const auto& hb = doc.multiDiffHiddenBannerHits[bi].bounds;
+                        if (hb.right > hb.left &&
+                            static_cast<float>(clientPt.x) >= hb.left && static_cast<float>(clientPt.x) <= hb.right &&
+                            static_cast<float>(clientPt.y) >= hb.top && static_cast<float>(clientPt.y) <= hb.bottom) {
+                            HandleMultiDiffHiddenBannerClick(doc, bi);
+                            return;
+                        }
+                    }
+
                     // 4. Long-press / drag text selection across left (Parent) or right (Commit) code pane
                     const float fx = static_cast<float>(clientPt.x);
                     const float fy = static_cast<float>(clientPt.y);
@@ -24294,7 +24400,11 @@ void Window::HandleLButtonDown(POINT clientPt) {
                         std::wstring outFile;
                         size_t outL = 0, outC = 0;
                         bool jumpCurrent = false;
-                        if (m_editor.HandleBreadcrumbClick(clientPt, m_config, activePath, wsRoot, outFile, outL, outC, jumpCurrent)) {
+                        const size_t caretLine = doc.buffer.GetCursor().line;
+                        const size_t visSpan = (doc.lastMinimapVisibleLines > 0) ? doc.lastMinimapVisibleLines : 30;
+                        const size_t activeSymLine = (caretLine >= doc.scrollLine && caretLine <= doc.scrollLine + visSpan)
+                            ? caretLine : (doc.scrollLine + 1);
+                        if (m_editor.HandleBreadcrumbClick(clientPt, m_config, activePath, wsRoot, outFile, outL, outC, jumpCurrent, activeSymLine)) {
                             if (jumpCurrent) {
                                 RecordNavCheckpoint();
                                 JumpToEditorLocation(outL, outC);
@@ -24490,6 +24600,16 @@ void Window::HandleLButtonDown(POINT clientPt) {
                         float subHeaderH = m_config.ScaleF(24.0f);
                         const float fx = static_cast<float>(clientPt.x);
                         const float fy = static_cast<float>(clientPt.y);
+                        for (const auto& dh : doc.diffDividerHunkHits) {
+                            if (inRectF(dh.stageBtnBounds, fx, fy)) {
+                                StageDiffHunkByIdx(targetGroup, dh.hunkIdx);
+                                return;
+                            }
+                            if (inRectF(dh.revertBtnBounds, fx, fy)) {
+                                RevertDiffHunkByIdx(targetGroup, dh.hunkIdx);
+                                return;
+                            }
+                        }
                         for (const auto& hit : doc.diffHunkActionHits) {
                             if (inRectF(hit.bounds, fx, fy) && hit.hunkIdx < doc.diffHunks.size()) {
                                 if (hit.action == editor::OpenDocument::DiffHunkActionHit::Action::Revert) {
@@ -24944,6 +25064,24 @@ void Window::HandleLButtonDown(POINT clientPt) {
                             doc.targetHighlightLen = 0;
                             // #3 Ctrl+Click Document Links, @/* Aliases, URLs & 1-Click Missing-File Creator
                             if (ctrlClick && !altClick && !shiftClick && !doc.isDiffView) {
+                                // #8 Wave 2: Ctrl+Click var(--token) -> jump to CSS :root / .dark definition
+                                if (line < doc.buffer.GetLineCount()) {
+                                    const auto& ln = doc.buffer.GetLine(line);
+                                    size_t varScan = 0;
+                                    while ((varScan = ln.find(L"--", varScan)) != std::wstring::npos) {
+                                        size_t varEnd = varScan + 2;
+                                        while (varEnd < ln.size() && (iswalnum(ln[varEnd]) || ln[varEnd] == L'-' || ln[varEnd] == L'_')) {
+                                            ++varEnd;
+                                        }
+                                        if (col >= varScan && col <= varEnd && varEnd > varScan + 2) {
+                                            std::wstring cssVar = ln.substr(varScan, varEnd - varScan);
+                                            if (TryJumpToCssCustomPropertyAt(cssVar)) {
+                                                return;
+                                            }
+                                        }
+                                        varScan = varEnd;
+                                    }
+                                }
                                 auto link = editor::DocumentLinkAndAssetEngine::DetectLinkAt(doc.buffer, line, col);
                                 if (!link.valid && doc.hasCtrlHoverLink && doc.ctrlHoverLinkLine == line &&
                                     doc.ctrlHoverLinkEndCol > doc.ctrlHoverLinkStartCol && line < doc.buffer.GetLineCount()) {
@@ -25415,7 +25553,7 @@ void Window::HandleLButtonDown(POINT clientPt) {
                         // File or Folder item clicked: initiate potential drag candidate to move or open/toggle
                         m_dragCandidatePath = pItem->fullPath;
                         m_dragCandidateName = pItem->label;
-                        m_dragCandidateIsFolder = pItem->isFolder;
+                        m_dragCandidateIsFolder = (pItem->isFolder || pItem->isPinnedHeader || pItem->isNestedParent);
                         m_dragCandidateTreeIdx = clickedTree;
                         m_dragStartPt = clientPt;
                         m_dragCurrentPt = clientPt;
@@ -27200,7 +27338,10 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                     }
                 }
 
-                if (m_editor.HitTestLightbulb(pt) || m_editor.HitTestBreadcrumbErrorBadge(pt)) {
+                if (m_editor.HitTestLightbulb(pt) || m_editor.HitTestBreadcrumbErrorBadge(pt) ||
+                    m_editor.HitTestBreadcrumbSegmentOrDropdown(pt) ||
+                    PtInRectF(pt, m_editor.GetSplitLockScrollBtnBounds()) ||
+                    PtInRectF(pt, m_editor.GetSplitSwapPanesBtnBounds())) {
                     SetCursor(LoadCursor(nullptr, IDC_HAND));
                     return TRUE;
                 }
@@ -27217,9 +27358,20 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                     bool overClickable = PtInRectF(pt, m_rcProblemsTabBtn) || PtInRectF(pt, m_rcProblemsTermTabBtn) ||
                         PtInRectF(pt, m_rcProblemsFilterAll) || PtInRectF(pt, m_rcProblemsFilterErr) ||
                         PtInRectF(pt, m_rcProblemsFilterWarn) || PtInRectF(pt, m_rcProblemsFilterInfo) ||
+                        PtInRectF(pt, m_rcProblemsGitChangedBtn) ||
                         PtInRectF(pt, m_rcProblemsCurFileBtn) || PtInRectF(pt, m_rcProblemsGroupBtn) ||
                         PtInRectF(pt, m_rcProblemsSarifBtn) || PtInRectF(pt, m_rcProblemsRefreshBtn) ||
                         PtInRectF(pt, m_rcProblemsUndockBtn) || PtInRectF(pt, m_rcProblemsCloseBtn);
+                    if (!overClickable) {
+                        for (const auto& cb : m_problemsCopyBtnBounds) {
+                            if (PtInRectF(pt, cb)) { overClickable = true; break; }
+                        }
+                    }
+                    if (!overClickable) {
+                        for (const auto& sb : m_problemsSuppressBtnBounds) {
+                            if (PtInRectF(pt, sb)) { overClickable = true; break; }
+                        }
+                    }
                     if (!overClickable) {
                         for (const auto& rb : m_problemsRowBounds) {
                             if (PtInRectF(pt, rb)) { overClickable = true; break; }
@@ -27287,6 +27439,10 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                         SetCursor(LoadCursor(nullptr, pPolishCur));
                         return TRUE;
                     }
+                    if (LPCWSTR pWave2Cur = GetWave2CursorForPoint(pt)) {
+                        SetCursor(LoadCursor(nullptr, pWave2Cur));
+                        return TRUE;
+                    }
                 }
 
                 // Determine the editor pane currently under the cursor (works for both focused and split panes)
@@ -27330,6 +27486,21 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                         pt.y >= static_cast<LONG>(pHoverPaneDoc->assetView->rcToolbar.top)) {
                         SetCursor(LoadCursor(nullptr, IDC_ARROW));
                         return TRUE;
+                    }
+                }
+
+                if (pHoverPaneDoc && pHoverPaneDoc->isDiffView) {
+                    for (const auto& dh : pHoverPaneDoc->diffHunkActionHits) {
+                        if (PtInRectF(pt, dh.bounds)) {
+                            SetCursor(LoadCursor(nullptr, IDC_HAND));
+                            return TRUE;
+                        }
+                    }
+                    for (const auto& hb : pHoverPaneDoc->multiDiffHiddenBannerHits) {
+                        if (PtInRectF(pt, hb.bounds)) {
+                            SetCursor(LoadCursor(nullptr, IDC_HAND));
+                            return TRUE;
+                        }
                     }
                 }
 
@@ -27743,6 +27914,14 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                 InvalidateRect(m_hwnd, nullptr, FALSE);
                 return 0;
             }
+            if (!m_activeFloatingWindow && HandleWave2MouseWheel(pt, delta)) {
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+                return 0;
+            }
+            if (!m_activeFloatingWindow && m_editor.HandleBreadcrumbMouseWheel(pt, delta)) {
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+                return 0;
+            }
 
             bool isTermWheelInactive = (m_terminal.GetDockPosition() == 1 && FindVisibleTerminalEditorGroup() < 0);
             if (!m_activeFloatingWindow && m_terminal.GetDockPosition() != 3 &&
@@ -28081,6 +28260,7 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                     if (IsMarkdownFile(pDoc->filePath)) {
                         SyncMarkdownCompanionScroll(*pDoc, false);
                     }
+                    SyncSplitScrollFromPane(m_focusedGroupIdx);
                     InvalidateRect(m_hwnd, nullptr, FALSE);
                     return 0;
                 }
@@ -28130,6 +28310,14 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
             }
 
             if (!m_activeFloatingWindow) {
+                if (HandleWave2Char(static_cast<wchar_t>(wParam))) {
+                    return 0;
+                }
+                if (m_editor.IsBreadcrumbDropdownOpen() &&
+                    m_editor.HandleBreadcrumbChar(static_cast<wchar_t>(wParam))) {
+                    InvalidateRect(m_hwnd, nullptr, FALSE);
+                    return 0;
+                }
                 if (HandleIdePolishChar(static_cast<wchar_t>(wParam))) {
                     return 0;
                 }
@@ -28246,8 +28434,9 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                     return 0;
                 }
 
-                // 1b. If Git commit message input has focus, typed characters MUST route to Git input
-                if (m_config.activeRailTab == 2 && m_drawerAnimProgress > 0.001f && m_drawer.IsGitCommitBoxFocused()) {
+                // 1b. If Git commit message input or Graph filter input has focus, typed characters MUST route to Git input
+                if (m_config.activeRailTab == 2 && m_drawerAnimProgress > 0.001f &&
+                    (m_drawer.IsGitCommitBoxFocused() || m_drawer.IsGitGraphFilterFocused())) {
                     m_drawer.HandleGitChar(static_cast<wchar_t>(wParam));
                     InvalidateRect(m_hwnd, nullptr, FALSE);
                     return 0;
@@ -28775,6 +28964,9 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
         case WM_KEYUP:
         case WM_SYSKEYUP: {
             if (wParam == VK_CONTROL) {
+                if (IsMruSwitcherOpen()) {
+                    CommitMruSwitcher();
+                }
                 POINT pt{};
                 if (GetCursorPos(&pt) && ScreenToClient(m_hwnd, &pt)) {
                     UpdateCtrlHoverDocumentLink(pt, true);
@@ -29159,14 +29351,23 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                 return 0;
             }
 
-            // Ctrl+Tab / Ctrl+Shift+Tab: Next / Previous Tab
+            // Ctrl+Tab / Ctrl+Shift+Tab: Visual MRU Quick Switcher Card (#2 Wave 2)
             if (wParam == VK_TAB && (GetKeyState(VK_CONTROL) & 0x8000) != 0 && !(GetKeyState(VK_MENU) & 0x8000)) {
                 bool prevTab = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
                 const wchar_t* tabCmd = prevTab ? L"cmd_prev_tab" : L"cmd_next_tab";
                 if (m_editor.GetKeyboardShortcutsView().IsActionDefaultUnchanged(tabCmd)) {
-                    ExecuteQuickOpenAction(tabCmd);
+                    OpenMruSwitcher(prevTab);
                     return 0;
                 }
+            }
+
+            // Alt+R: Inline Regex Quick-Test Lab at Caret (#12 Wave 2)
+            if ((wParam == 'R' || wParam == 'r') &&
+                (GetKeyState(VK_MENU) & 0x8000) != 0 &&
+                !(GetKeyState(VK_CONTROL) & 0x8000) &&
+                !(GetKeyState(VK_SHIFT) & 0x8000)) {
+                OpenRegexQuickTestAtCaret();
+                return 0;
             }
 
             // F5 execution shortcuts (Ctrl+F5 = Run, F5 = Debug/Continue, Shift+F5 = Stop, Ctrl+Shift+F5 = Restart)
@@ -29379,6 +29580,27 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
             } // end if (!m_activeFloatingWindow && dockPosition != 3)
 
             if (!m_activeFloatingWindow) {
+            if (HandleWave2KeyDown(wParam)) {
+                return 0;
+            }
+            if (m_editor.IsBreadcrumbDropdownOpen()) {
+                auto* pBC = GetActiveDoc();
+                std::wstring activePath = pBC ? (pBC->filePath.empty() ? pBC->fileName : pBC->filePath) : L"";
+                std::wstring outFile;
+                size_t outL = 0, outC = 0;
+                bool jumpCurrent = false;
+                if (m_editor.HandleBreadcrumbKeyDown(wParam, activePath, outFile, outL, outC, jumpCurrent)) {
+                    if (jumpCurrent) {
+                        RecordNavCheckpoint();
+                        JumpToEditorLocation(outL, outC);
+                    } else if (!outFile.empty()) {
+                        RecordNavCheckpoint();
+                        OpenFileDocument(outFile, false);
+                    }
+                    InvalidateRect(m_hwnd, nullptr, FALSE);
+                    return 0;
+                }
+            }
             if (HandleIdePolishKeyDown(wParam)) {
                 return 0;
             }
@@ -29770,8 +29992,9 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                     }
                 }
 
-                // 1b. If Git commit message in drawer is focused, navigation keys route to Git input
-                if (m_config.activeRailTab == 2 && m_drawerAnimProgress > 0.001f && m_drawer.IsGitCommitBoxFocused()) {
+                // 1b. If Git commit message or Graph filter in drawer is focused, navigation keys route to Git input
+                if (m_config.activeRailTab == 2 && m_drawerAnimProgress > 0.001f &&
+                    (m_drawer.IsGitCommitBoxFocused() || m_drawer.IsGitGraphFilterFocused())) {
                     if (m_drawer.HandleGitKeyDown(wParam, m_hwnd)) {
                         InvalidateRect(m_hwnd, nullptr, FALSE);
                         return 0;
@@ -32045,13 +32268,14 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                         if (d.isSpecialView || d.isDiffView) continue;
                         std::wstring dPath = d.filePath.empty() ? d.fileName : d.filePath;
                         if (!AreRecentPathsEqual(dPath, res->filePath)) continue;
-                        if (m_config.enableInlayHints) {
-                            d.inlayHints = res->inlayHints;
-                        } else {
-                            d.inlayHints.clear();
-                        }
-                        d.codeLensMap = res->codeLensMap;
                         if (d.buffer.GetVersion() == res->docVersion) {
+                            if (m_config.enableInlayHints) {
+                                d.inlayHints = res->inlayHints;
+                            } else {
+                                d.inlayHints.clear();
+                            }
+                            d.lastHintTrackedLineCount = d.buffer.GetLineCount();
+                            d.codeLensMap = res->codeLensMap;
                             if (res->hasSemanticTokens) {
                                 d.semanticTokensData = res->semanticTokensData;
                                 d.semanticTokensVersion = res->docVersion;
@@ -32584,6 +32808,11 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
             RefreshActiveDocOutlineAndBreadcrumbs();
             SaveSessionState();
             InvalidateRect(m_hwnd, nullptr, FALSE);
+            return 0;
+        }
+
+        case WM_USER + 246: {
+            HandleAsyncHttpBlockComplete(lParam);
             return 0;
         }
 
@@ -34745,6 +34974,8 @@ void Window::OnDocumentDiskSaved(editor::OpenDocument& doc) {
             RefreshWorkspaceEnvVars();
         } else if (ext == L".sql") {
             RefreshDatabaseSchemaAsync();
+        } else if (ext == L".css" || ext == L".scss" || ext == L".less") {
+            RefreshCssCustomPropertiesAsync();
         }
         if (!doc.isSpecialView && !doc.isImageView && !doc.isUnsupportedBinary) {
             m_editor.GetActivityHeatmapView().RecordSave();
@@ -36852,6 +37083,34 @@ void Window::RebuildProblemsCache() {
     }
     m_cachedFilteredProblems = editor::ExternalLinterEngine::FilterProblems(
         all, m_problemsFilter, activePath);
+    if (m_problemsGitChangedOnly) {
+        const auto gitChanges = m_drawer.GetGitChanges();
+        const std::wstring wsRoot = m_drawer.HasOpenFolder() ? m_drawer.GetOpenFolderPath() : L"";
+        auto normGit = [](std::wstring s) {
+            for (wchar_t& c : s) {
+                if (c == L'/') c = L'\\';
+                c = static_cast<wchar_t>(::towlower(c));
+            }
+            return s;
+        };
+        std::vector<std::wstring> changedNorms;
+        changedNorms.reserve(gitChanges.size());
+        for (const auto& ch : gitChanges) {
+            std::wstring full = (!wsRoot.empty() && ch.path.find(L':') == std::wstring::npos)
+                ? (wsRoot + L"\\" + ch.path) : ch.path;
+            changedNorms.push_back(normGit(full));
+        }
+        m_cachedFilteredProblems.erase(
+            std::remove_if(m_cachedFilteredProblems.begin(), m_cachedFilteredProblems.end(),
+                [&](const editor::ProblemEntry& pe) {
+                    std::wstring fp = normGit(pe.filePath);
+                    for (const auto& c : changedNorms) {
+                        if (fp == c || fp.ends_with(L"\\" + c)) return false;
+                    }
+                    return true;
+                }),
+            m_cachedFilteredProblems.end());
+    }
     m_problemsDisplayRows = editor::ExternalLinterEngine::BuildDisplayRows(
         m_cachedFilteredProblems, m_problemsFilter.groupByFile, m_problemsCollapsedFiles);
     if (m_problemsSelectedIdx >= static_cast<int>(m_cachedFilteredProblems.size())) {
@@ -37045,6 +37304,7 @@ void Window::RenderProblemsPanelInRect(ID2D1RenderTarget* pRT, ui::Theme& theme,
     drawFilterPill(L"Warnings (" + std::to_wstring(m_totalProblemWarnings) + L")", m_problemsFilter.severityFilter == 2, m_rcProblemsFilterWarn);
     drawFilterPill(L"Info (" + std::to_wstring(m_totalProblemInfos) + L")", m_problemsFilter.severityFilter == 3, m_rcProblemsFilterInfo);
     drawFilterPill(L"Current File", m_problemsFilter.currentFileOnly, m_rcProblemsCurFileBtn);
+    drawFilterPill(L"Git Changed", m_problemsGitChangedOnly, m_rcProblemsGitChangedBtn);
     drawFilterPill(L"Group by File", m_problemsFilter.groupByFile, m_rcProblemsGroupBtn);
 
     // Right controls: Close X, Undock ↗, Search box, Export SARIF, Run Linters button
@@ -37153,7 +37413,11 @@ void Window::RenderProblemsPanelInRect(ID2D1RenderTarget* pRT, ui::Theme& theme,
             D2D1_RECT_F rcRow = D2D1::RectF(panelLeft + m_config.ScaleF(6.0f), ry, panelRight - m_config.ScaleF(10.0f), ry + rowH);
             while (m_problemsRowBounds.size() <= i) m_problemsRowBounds.push_back({});
             while (m_problemsFixBtnBounds.size() <= i) m_problemsFixBtnBounds.push_back({});
+            while (m_problemsCopyBtnBounds.size() <= i) m_problemsCopyBtnBounds.push_back({});
+            while (m_problemsSuppressBtnBounds.size() <= i) m_problemsSuppressBtnBounds.push_back({});
             m_problemsRowBounds[i] = rcRow;
+            m_problemsCopyBtnBounds[i] = {};
+            m_problemsSuppressBtnBounds[i] = {};
 
             if (drow.isFileHeader) {
                 if (headerBgBrush) pRT->FillRoundedRectangle(D2D1::RoundedRect(rcRow, 3.0f, 3.0f), headerBgBrush.Get());
@@ -37218,7 +37482,26 @@ void Window::RenderProblemsPanelInRect(ID2D1RenderTarget* pRT, ui::Theme& theme,
                 if (uiFmt && accentBrush) {
                     drawClippedSingleLine(L"Fix", uiFmt, rcFix, accentBrush.Get(), DWRITE_TEXT_ALIGNMENT_CENTER);
                 }
-                rightCursor -= (fixW + m_config.ScaleF(10.0f));
+                rightCursor -= (fixW + m_config.ScaleF(6.0f));
+
+                float supW = m_config.ScaleF(62.0f);
+                D2D1_RECT_F rcSup = D2D1::RectF(rightCursor - supW, ry + m_config.ScaleF(3.0f), rightCursor, ry + rowH - m_config.ScaleF(3.0f));
+                m_problemsSuppressBtnBounds[i] = rcSup;
+                if (pillBgBrush) pRT->FillRoundedRectangle(D2D1::RoundedRect(rcSup, 3.0f, 3.0f), pillBgBrush.Get());
+                if (uiFmt && textSec) {
+                    drawClippedSingleLine(L"Suppress", uiFmt, rcSup, textSec, DWRITE_TEXT_ALIGNMENT_CENTER);
+                }
+                rightCursor -= (supW + m_config.ScaleF(6.0f));
+            }
+            {
+                float copyW = m_config.ScaleF(44.0f);
+                D2D1_RECT_F rcCopy = D2D1::RectF(rightCursor - copyW, ry + m_config.ScaleF(3.0f), rightCursor, ry + rowH - m_config.ScaleF(3.0f));
+                m_problemsCopyBtnBounds[i] = rcCopy;
+                if (pillBgBrush) pRT->FillRoundedRectangle(D2D1::RoundedRect(rcCopy, 3.0f, 3.0f), pillBgBrush.Get());
+                if (uiFmt && textSec) {
+                    drawClippedSingleLine(L"Copy", uiFmt, rcCopy, textSec, DWRITE_TEXT_ALIGNMENT_CENTER);
+                }
+                rightCursor -= (copyW + m_config.ScaleF(8.0f));
             }
 
             std::wstring locStr = m_problemsFilter.groupByFile
@@ -37299,6 +37582,12 @@ bool Window::HandleProblemsPanelMouseDown(POINT pt, bool isFloatingOverride) {
         RebuildProblemsCache();
         return true;
     }
+    if (PtInRectF(pt, m_rcProblemsGitChangedBtn)) {
+        m_problemsGitChangedOnly = !m_problemsGitChangedOnly;
+        m_problemsScrollY = 0.0f;
+        RebuildProblemsCache();
+        return true;
+    }
     if (PtInRectF(pt, m_rcProblemsGroupBtn)) {
         m_problemsFilter.groupByFile = !m_problemsFilter.groupByFile;
         m_problemsScrollY = 0.0f;
@@ -37345,6 +37634,31 @@ bool Window::HandleProblemsPanelMouseDown(POINT pt, bool isFloatingOverride) {
             m_problemsSelectedIdx = drow.problemIndex;
             if (i < m_problemsFixBtnBounds.size() && PtInRectF(pt, m_problemsFixBtnBounds[i])) {
                 ApplyQuickFixForProblem(entry);
+                return true;
+            }
+            if (i < m_problemsCopyBtnBounds.size() && PtInRectF(pt, m_problemsCopyBtnBounds[i])) {
+                std::wstring copyStr = (!entry.displayPath.empty() ? entry.displayPath : entry.filePath) +
+                    L":" + std::to_wstring(entry.line + 1) + L":" + std::to_wstring(entry.col + 1) +
+                    L" — " + (entry.code.empty() ? L"" : (L"[" + entry.code + L"] ")) + entry.message;
+                CopyTextToSystemClipboard(copyStr, entry.filePath);
+                return true;
+            }
+            if (i < m_problemsSuppressBtnBounds.size() && PtInRectF(pt, m_problemsSuppressBtnBounds[i]) && !entry.filePath.empty()) {
+                RecordNavCheckpoint();
+                JumpToFileAndLocation(entry.filePath, entry.line, entry.col);
+                if (auto* pDoc = GetActiveDoc(); pDoc && !pDoc->isSpecialView && !pDoc->isDiffView &&
+                    entry.line < pDoc->buffer.GetLineCount()) {
+                    const std::wstring targetLine = pDoc->buffer.GetLine(entry.line);
+                    std::wstring commentLine = editor::DiagnosticSuppressHelper::BuildSuppressLine(
+                        pDoc->filePath.empty() ? entry.filePath : pDoc->filePath,
+                        targetLine, entry.code, entry.message);
+                    pDoc->buffer.PushUndo();
+                    pDoc->buffer.ReplaceLineSlice(entry.line, 0, { commentLine });
+                    pDoc->buffer.SetCursor(entry.line + 1, entry.col);
+                    MarkDocumentModified(pDoc);
+                    RebuildProblemsCache();
+                    ScheduleLangIntelAndLintersAsync(pDoc, m_config.enableExternalLinters);
+                }
                 return true;
             }
             RecordNavCheckpoint();

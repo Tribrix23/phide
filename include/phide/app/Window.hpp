@@ -37,6 +37,7 @@
 #include "phide/ui/DrawerPanel.hpp"
 #include "phide/ui/EditorCanvas.hpp"
 #include "phide/ui/ThemePickerModal.hpp"
+#include "phide/editor/IdePolishWave2Engines.hpp"
 #include "phide/editor/WorkspaceNavigation.hpp"
 #include "phide/ui/ColorPickerModal.hpp"
 #include "phide/ui/QuickOpenModal.hpp"
@@ -1328,6 +1329,8 @@ private:
     D2D1_RECT_F m_rcProblemsFilterWarn{};
     D2D1_RECT_F m_rcProblemsFilterInfo{};
     D2D1_RECT_F m_rcProblemsCurFileBtn{};
+    D2D1_RECT_F m_rcProblemsGitChangedBtn{};
+    bool m_problemsGitChangedOnly = false;
     D2D1_RECT_F m_rcProblemsGroupBtn{};
     D2D1_RECT_F m_rcProblemsSarifBtn{};
     D2D1_RECT_F m_rcProblemsRefreshBtn{};
@@ -1335,6 +1338,8 @@ private:
     D2D1_RECT_F m_rcProblemsCloseBtn{};
     std::vector<D2D1_RECT_F> m_problemsRowBounds;
     std::vector<D2D1_RECT_F> m_problemsFixBtnBounds;
+    std::vector<D2D1_RECT_F> m_problemsCopyBtnBounds;
+    std::vector<D2D1_RECT_F> m_problemsSuppressBtnBounds;
 
     [[nodiscard]] bool IsBottomProblemsVisible() const noexcept {
         if (m_activeFloatingWindow || m_problemsPanelFloated) return false;
@@ -1842,6 +1847,43 @@ public:
 
     [[nodiscard]] editor::ClipboardRingEngine& GetClipboardRingForTest() noexcept { return m_clipboardRing; }
 
+    // =========================================================================
+    // Wave 2 Craftsmanship (#2 MRU, #4 Sync Scroll/Swap, #5 Diff Actions,
+    // #6 Two-Commit Diff, #8 CSS Var Index, #9 .http API Bridge, #12 Regex Lab)
+    // =========================================================================
+    void RecordTabMru(const editor::OpenDocument& doc);
+    void OpenMruSwitcher(bool reverse);
+    void CommitMruSwitcher();
+    [[nodiscard]] bool IsMruSwitcherOpen() const noexcept { return m_showMruSwitcher; }
+
+    void ToggleSplitLockScroll();
+    void SwapSplitPanes();
+    void SyncSplitScrollFromPane(int srcGroupIdx);
+    [[nodiscard]] bool IsSplitLockScrollEnabled() const noexcept { return m_splitLockScroll; }
+
+    void StageDiffHunkByIdx(int groupIdx, size_t hunkIdx);
+    void RevertDiffHunkByIdx(int groupIdx, size_t hunkIdx);
+    void HandleMultiDiffHiddenBannerClick(editor::OpenDocument& doc, size_t hitIdx);
+    void OpenTwoCommitDiffAsync(const std::wstring& hashA, const std::wstring& hashB);
+
+    void RefreshCssCustomPropertiesAsync();
+    [[nodiscard]] bool TryJumpToCssCustomPropertyAt(const std::wstring& varName);
+
+    void ExecuteHttpRequestAtLine(int groupIdx, size_t bufferLine, bool openInTester);
+    void CopyHttpRequestAsCurlAtLine(int groupIdx, size_t bufferLine);
+    void HandleAsyncHttpBlockComplete(LPARAM lParam);
+
+    void OpenRegexQuickTestAtCaret(const std::wstring& initialPattern = L"", const std::wstring& initialFlags = L"");
+
+    [[nodiscard]] bool IsAnyWave2ModalOpen() const noexcept;
+    [[nodiscard]] LPCWSTR GetWave2CursorForPoint(POINT clientPt) const noexcept;
+    void RenderWave2Overlays(ID2D1RenderTarget* pRT, float clientW, float clientH);
+    bool HandleWave2MouseDown(POINT clientPt);
+    bool HandleWave2MouseMove(POINT clientPt, WPARAM wParam);
+    bool HandleWave2MouseWheel(POINT clientPt, short delta);
+    bool HandleWave2KeyDown(WPARAM wParam);
+    bool HandleWave2Char(wchar_t ch);
+
 private:
     // #3 Missing-file "Create <path>" quick prompt card
     bool m_showCreateLinkFilePrompt = false;
@@ -1921,6 +1963,43 @@ private:
     D2D1_RECT_F m_rcSelHistoryRestoreBtn{};
     D2D1_RECT_F m_rcSelHistoryCloseBtn{};
     std::vector<D2D1_RECT_F> m_selHistoryNodeHits;
+
+    // Wave 2 State (#2 MRU Switcher, #4 Split Scroll Lock, #8 CSS Var Index, #12 Regex Quick Test)
+    struct MruSwitcherEntry {
+        bool isSpecialView = false;
+        int groupIdx = 0;
+        int docIdx = 0;
+        std::wstring filePath;
+        std::wstring specialViewType;
+        std::wstring title;
+        std::wstring subtitle;
+        D2D1_RECT_F bounds{};
+    };
+    std::vector<std::wstring> m_mruTabOrder;
+    bool m_showMruSwitcher = false;
+    std::vector<MruSwitcherEntry> m_mruLeftItems;
+    std::vector<MruSwitcherEntry> m_mruRightItems;
+    bool m_mruFocusRightCol = false;
+    size_t m_mruLeftIdx = 0;
+    size_t m_mruRightIdx = 0;
+    D2D1_RECT_F m_rcMruCard{};
+
+    bool m_splitLockScroll = false;
+    bool m_isSyncingSplitScroll = false;
+    std::atomic<uint64_t> m_cssIndexGen{ 0 };
+
+    bool m_showRegexTestPopover = false;
+    std::wstring m_regexPattern;
+    std::wstring m_regexFlags;
+    std::wstring m_regexSampleText = L"hello@example.com  user_42  2026-11-29";
+    int m_regexFocusField = 2; // 0=pattern, 1=flags, 2=sample
+    editor::RegexEvalResult m_regexEvalResult;
+    D2D1_RECT_F m_rcRegexCard{};
+    D2D1_RECT_F m_rcRegexPatternBox{};
+    D2D1_RECT_F m_rcRegexFlagsBox{};
+    D2D1_RECT_F m_rcRegexSampleBox{};
+    D2D1_RECT_F m_rcRegexCloseBtn{};
+    D2D1_RECT_F m_rcRegexCopyBtn{};
 };
 
 } // namespace phide::app

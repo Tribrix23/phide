@@ -331,6 +331,7 @@ void DrawerPanel::OpenFolder(const std::wstring& folderPath, const std::set<std:
     m_isProjectLoading = false;
     m_extraWorkspaceRoots.clear();
     m_gitHubRepoUrlCached = false;
+    LoadPinnedExplorerFiles();
     m_cachedGitHubRepoUrl.clear();
     m_publishRepoName.clear();
     m_publishRepoSelectedChoice = 0;
@@ -355,6 +356,7 @@ void DrawerPanel::OpenFolder(const std::wstring& folderPath, const std::set<std:
     }
 
     m_ignoreEngine.LoadWorkspaceIgnoreFiles(m_openFolderPath);
+    LoadPinnedExplorerFiles();
     DetectProjectLanguages();
     RebuildVisibleItems();
 }
@@ -373,6 +375,7 @@ void DrawerPanel::BeginAsyncOpenFolder(const std::wstring& folderPath) {
     m_projectLoadSpinnerAngle = 0.0f;
     m_extraWorkspaceRoots.clear();
     m_gitHubRepoUrlCached = false;
+    LoadPinnedExplorerFiles();
     m_cachedGitHubRepoUrl.clear();
     m_publishRepoName.clear();
     m_publishRepoSelectedChoice = 0;
@@ -512,6 +515,20 @@ void DrawerPanel::ToggleFolder(int index) {
     if (m_isProjectLoading) return;
     if (index >= 0 && index < static_cast<int>(m_visibleItems.size())) {
         auto& item = m_visibleItems[index];
+        if (item.isPinnedHeader) {
+            m_pinnedSectionExpanded = !m_pinnedSectionExpanded;
+            RebuildVisibleItems();
+            return;
+        }
+        if (item.isNestedParent) {
+            if (m_expandedNestedParents.count(item.fullPath) > 0) {
+                m_expandedNestedParents.erase(item.fullPath);
+            } else {
+                m_expandedNestedParents.insert(item.fullPath);
+            }
+            RebuildVisibleItems();
+            return;
+        }
         if (item.isFolder) {
             if (m_expandedDirs.count(item.fullPath) > 0) {
                 m_expandedDirs.erase(item.fullPath);
@@ -521,6 +538,97 @@ void DrawerPanel::ToggleFolder(int index) {
             RebuildVisibleItems();
         }
     }
+}
+
+void DrawerPanel::ToggleFileNesting() {
+    m_enableFileNesting = !m_enableFileNesting;
+    RebuildVisibleItems();
+}
+
+bool DrawerPanel::IsExplorerFilePinned(const std::wstring& filePath) const {
+    for (const auto& p : m_pinnedExplorerFiles) {
+        if (_wcsicmp(p.c_str(), filePath.c_str()) == 0) return true;
+    }
+    return false;
+}
+
+void DrawerPanel::TogglePinExplorerFile(const std::wstring& filePath) {
+    if (filePath.empty()) return;
+    for (size_t i = 0; i < m_pinnedExplorerFiles.size(); ++i) {
+        if (_wcsicmp(m_pinnedExplorerFiles[i].c_str(), filePath.c_str()) == 0) {
+            m_pinnedExplorerFiles.erase(m_pinnedExplorerFiles.begin() + i);
+            SavePinnedExplorerFiles();
+            RebuildVisibleItems();
+            return;
+        }
+    }
+    if (m_pinnedExplorerFiles.size() < 12) {
+        m_pinnedExplorerFiles.push_back(filePath);
+        m_pinnedSectionExpanded = true;
+        SavePinnedExplorerFiles();
+        RebuildVisibleItems();
+    }
+}
+
+void DrawerPanel::LoadPinnedExplorerFiles() {
+    m_pinnedExplorerFiles.clear();
+    if (m_openFolderPath.empty()) return;
+    std::error_code ec;
+    std::filesystem::path pinFile = std::filesystem::path(m_openFolderPath) / L".phide" / L"pinned_files.json";
+    if (!std::filesystem::exists(pinFile, ec)) return;
+    std::ifstream ifs(pinFile);
+    if (!ifs) return;
+    std::string content((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    size_t pos = 0;
+    while ((pos = content.find('"', pos)) != std::string::npos) {
+        size_t endQ = content.find('"', pos + 1);
+        if (endQ == std::string::npos) break;
+        std::string utf8 = content.substr(pos + 1, endQ - pos - 1);
+        pos = endQ + 1;
+        // Unescape double backslashes
+        std::string clean;
+        for (size_t i = 0; i < utf8.size(); ++i) {
+            if (utf8[i] == '\\' && i + 1 < utf8.size() && utf8[i + 1] == '\\') {
+                clean.push_back('\\');
+                ++i;
+            } else {
+                clean.push_back(utf8[i]);
+            }
+        }
+        int wn = MultiByteToWideChar(CP_UTF8, 0, clean.data(), static_cast<int>(clean.size()), nullptr, 0);
+        if (wn > 0) {
+            std::wstring wp(static_cast<size_t>(wn), L'\0');
+            MultiByteToWideChar(CP_UTF8, 0, clean.data(), static_cast<int>(clean.size()), wp.data(), wn);
+            if (std::filesystem::exists(wp, ec)) {
+                m_pinnedExplorerFiles.push_back(std::move(wp));
+            }
+        }
+    }
+}
+
+void DrawerPanel::SavePinnedExplorerFiles() const {
+    if (m_openFolderPath.empty()) return;
+    std::error_code ec;
+    std::filesystem::path phideDir = std::filesystem::path(m_openFolderPath) / L".phide";
+    std::filesystem::create_directories(phideDir, ec);
+    std::filesystem::path pinFile = phideDir / L"pinned_files.json";
+    std::ofstream ofs(pinFile, std::ios::trunc);
+    if (!ofs) return;
+    ofs << "[\n";
+    for (size_t i = 0; i < m_pinnedExplorerFiles.size(); ++i) {
+        const auto& wp = m_pinnedExplorerFiles[i];
+        int un = WideCharToMultiByte(CP_UTF8, 0, wp.data(), static_cast<int>(wp.size()), nullptr, 0, nullptr, nullptr);
+        std::string u8(un > 0 ? static_cast<size_t>(un) : 0, '\0');
+        if (un > 0) WideCharToMultiByte(CP_UTF8, 0, wp.data(), static_cast<int>(wp.size()), u8.data(), un, nullptr, nullptr);
+        ofs << "  \"";
+        for (char c : u8) {
+            if (c == '\\') ofs << "\\\\";
+            else if (c == '"') ofs << "\\\"";
+            else ofs << c;
+        }
+        ofs << "\"" << (i + 1 < m_pinnedExplorerFiles.size() ? "," : "") << "\n";
+    }
+    ofs << "]\n";
 }
 
 std::wstring DrawerPanel::GetIconForFile(const std::wstring& filename, bool isDir, bool isExpanded) {
@@ -876,7 +984,8 @@ void DrawerPanel::RebuildVisibleItems() {
     if (!m_hasOpenFolder || m_openFolderPath.empty()) return;
     PopulateTreeItemsInto(m_openFolderPath, m_extraWorkspaceRoots, m_expandedDirs,
                           m_hasPythonFiles, m_hasPhpFiles, m_hasNodeFiles, m_hideDotfiles,
-                          m_visibleItems);
+                          m_visibleItems, m_enableFileNesting, &m_expandedNestedParents,
+                          &m_pinnedExplorerFiles, m_pinnedSectionExpanded);
 
     // Re-sync inline rename item index if the tree rebuilt while renaming
     if (m_isRenaming && !m_renameOriginalPath.empty()) {
@@ -894,12 +1003,43 @@ void DrawerPanel::PopulateTreeItemsInto(
     const std::vector<workspace::WorkspaceFolderEntry>& extraRoots,
     const std::set<std::wstring>& expandedDirs,
     bool hasPy, bool hasPhp, bool hasNode, bool hideDotfiles,
-    std::vector<DrawerTreeItem>& outItems) {
+    std::vector<DrawerTreeItem>& outItems,
+    bool enableFileNesting,
+    const std::set<std::wstring>* expandedNestedParents,
+    const std::vector<std::wstring>* pinnedFiles,
+    bool pinnedSectionExpanded) {
     outItems.clear();
     if (openFolderPath.empty()) return;
 
+    // Pinned Favorites strip at top of Explorer (#3)
+    if (pinnedFiles && !pinnedFiles->empty()) {
+        DrawerTreeItem hdr;
+        hdr.label = L"PINNED (" + std::to_wstring(pinnedFiles->size()) + L")";
+        hdr.fullPath = L"__PINNED_HEADER__";
+        hdr.depth = 0;
+        hdr.isFolder = false;
+        hdr.isPinnedHeader = true;
+        hdr.isExpanded = pinnedSectionExpanded;
+        outItems.push_back(std::move(hdr));
+        if (pinnedSectionExpanded) {
+            std::error_code pec;
+            for (const auto& pf : *pinnedFiles) {
+                if (!std::filesystem::exists(pf, pec)) continue;
+                DrawerTreeItem pItem;
+                pItem.label = std::filesystem::path(pf).filename().wstring();
+                pItem.fullPath = pf;
+                pItem.depth = 1;
+                pItem.isFolder = false;
+                pItem.isPinnedFavorite = true;
+                pItem.iconGlyph = GetIconForFile(pItem.label, false, false);
+                outItems.push_back(std::move(pItem));
+            }
+        }
+    }
+
     // Directly populate root directory contents at depth 0
-    AddDirectoryChildrenInto(openFolderPath, 0, expandedDirs, hasPy, hasPhp, hasNode, hideDotfiles, outItems);
+    AddDirectoryChildrenInto(openFolderPath, 0, expandedDirs, hasPy, hasPhp, hasNode, hideDotfiles, outItems,
+                             enableFileNesting, expandedNestedParents);
 
     // Additional Multi-Root Workspace folders (.phide-workspace) rendered as collapsible top-level roots
     for (const auto& root : extraRoots) {
@@ -912,7 +1052,8 @@ void DrawerPanel::PopulateTreeItemsInto(
         rootItem.iconGlyph = rootItem.isExpanded ? L"\u25BE" : L"\u25B8";
         outItems.push_back(rootItem);
         if (rootItem.isExpanded) {
-            AddDirectoryChildrenInto(root.path, 1, expandedDirs, hasPy, hasPhp, hasNode, hideDotfiles, outItems);
+            AddDirectoryChildrenInto(root.path, 1, expandedDirs, hasPy, hasPhp, hasNode, hideDotfiles, outItems,
+                                     enableFileNesting, expandedNestedParents);
         }
     }
 
@@ -1153,7 +1294,9 @@ void DrawerPanel::AddDirectoryChildrenInto(
     const std::wstring& dirPath, int depth,
     const std::set<std::wstring>& expandedDirs,
     bool hasPy, bool hasPhp, bool hasNode, bool hideDotfiles,
-    std::vector<DrawerTreeItem>& outItems) {
+    std::vector<DrawerTreeItem>& outItems,
+    bool enableFileNesting,
+    const std::set<std::wstring>* expandedNestedParents) {
     std::error_code ec;
     std::filesystem::path fsPath(dirPath);
     if (!std::filesystem::exists(fsPath, ec) || !std::filesystem::is_directory(fsPath, ec)) {
@@ -1217,21 +1360,103 @@ void DrawerPanel::AddDirectoryChildrenInto(
 
         if (item.isExpanded) {
             if (depth < 12) {
-                AddDirectoryChildrenInto(f.fullPath, depth + 1, expandedDirs, hasPy, hasPhp, hasNode, hideDotfiles, outItems);
+                AddDirectoryChildrenInto(f.fullPath, depth + 1, expandedDirs, hasPy, hasPhp, hasNode, hideDotfiles, outItems,
+                                         enableFileNesting, expandedNestedParents);
             }
         }
     }
 
-    // Add files next
-    for (const auto& f : files) {
-        DrawerTreeItem item;
-        item.label = f.name;
-        item.fullPath = f.fullPath;
-        item.depth = depth;
-        item.isFolder = false;
-        item.isExpanded = false;
-        item.iconGlyph = GetIconForFile(f.name, false, false);
-        outItems.push_back(item);
+    // Add files next (with optional Smart File Nesting #3)
+    if (!enableFileNesting || files.size() < 2) {
+        for (const auto& f : files) {
+            DrawerTreeItem item;
+            item.label = f.name;
+            item.fullPath = f.fullPath;
+            item.depth = depth;
+            item.isFolder = false;
+            item.isExpanded = false;
+            item.iconGlyph = GetIconForFile(f.name, false, false);
+            outItems.push_back(item);
+        }
+    } else {
+        auto toLow = [](std::wstring s) {
+            for (wchar_t& c : s) c = static_cast<wchar_t>(::towlower(c));
+            return s;
+        };
+        std::unordered_map<std::wstring, size_t> nameToIdx;
+        for (size_t i = 0; i < files.size(); ++i) nameToIdx[toLow(files[i].name)] = i;
+
+        std::vector<std::vector<size_t>> nestedChildren(files.size());
+        std::vector<bool> isChildClaimed(files.size(), false);
+
+        auto attachToParent = [&](size_t childIdx, const std::wstring& parentNameLow) -> bool {
+            auto itP = nameToIdx.find(parentNameLow);
+            if (itP != nameToIdx.end() && itP->second != childIdx && !isChildClaimed[itP->second]) {
+                nestedChildren[itP->second].push_back(childIdx);
+                isChildClaimed[childIdx] = true;
+                return true;
+            }
+            return false;
+        };
+
+        for (size_t i = 0; i < files.size(); ++i) {
+            std::wstring low = toLow(files[i].name);
+            if (low == L"package-lock.json" || low == L"yarn.lock" || low == L"pnpm-lock.yaml" ||
+                low == L"npm-shrinkwrap.json" || low == L".npmrc") {
+                if (attachToParent(i, L"package.json")) continue;
+            }
+            if ((low.rfind(L"tsconfig.", 0) == 0 && low != L"tsconfig.json") || low == L"next-env.d.ts") {
+                if (attachToParent(i, L"tsconfig.json")) continue;
+            }
+            if (low == L"composer.lock" && attachToParent(i, L"composer.json")) continue;
+            if (low == L".gitignore" && attachToParent(i, L"readme.md")) continue;
+
+            // Co-located sibling nesting: Foo.module.css / Foo.test.tsx / Foo.spec.ts / Foo.d.ts -> Foo.tsx / Foo.ts / Foo.jsx / Foo.js
+            static const wchar_t* const kNestedSuffixes[] = {
+                L".module.css", L".module.scss", L".test.tsx", L".test.ts", L".test.jsx", L".test.js",
+                L".spec.tsx", L".spec.ts", L".spec.jsx", L".spec.js", L".stories.tsx", L".stories.ts",
+                L".d.ts", L".js.map", L".css"
+            };
+            for (const wchar_t* suf : kNestedSuffixes) {
+                size_t slen = wcslen(suf);
+                if (low.size() > slen && low.compare(low.size() - slen, slen, suf) == 0) {
+                    std::wstring stem = low.substr(0, low.size() - slen);
+                    static const wchar_t* const kParentExts[] = { L".tsx", L".ts", L".jsx", L".js", L".cpp", L".hpp" };
+                    for (const wchar_t* pe : kParentExts) {
+                        if (attachToParent(i, stem + pe)) break;
+                    }
+                    break;
+                }
+            }
+        }
+
+        for (size_t i = 0; i < files.size(); ++i) {
+            if (isChildClaimed[i]) continue;
+            DrawerTreeItem item;
+            item.label = files[i].name;
+            item.fullPath = files[i].fullPath;
+            item.depth = depth;
+            item.isFolder = false;
+            item.isNestedParent = !nestedChildren[i].empty();
+            item.nestedCount = static_cast<int>(nestedChildren[i].size());
+            item.isExpanded = item.isNestedParent && expandedNestedParents &&
+                              (expandedNestedParents->count(files[i].fullPath) > 0);
+            item.iconGlyph = GetIconForFile(files[i].name, false, false);
+            outItems.push_back(item);
+
+            if (item.isNestedParent && item.isExpanded) {
+                for (size_t ci : nestedChildren[i]) {
+                    DrawerTreeItem chItem;
+                    chItem.label = files[ci].name;
+                    chItem.fullPath = files[ci].fullPath;
+                    chItem.depth = depth + 1;
+                    chItem.isFolder = false;
+                    chItem.isNestedChild = true;
+                    chItem.iconGlyph = GetIconForFile(files[ci].name, false, false);
+                    outItems.push_back(std::move(chItem));
+                }
+            }
+        }
     }
 }
 
@@ -2062,8 +2287,8 @@ void DrawerPanel::RenderExplorerPane(ID2D1RenderTarget* pRT, Theme& theme, const
                 float cy = curY + itemH / 2.0f;
                 float chevronX = railW + config.ScaleF(14.0f) + indent;
 
-                // 2. Folder expand/collapse chevron
-                if (item.isFolder) {
+                // 2. Folder, Pinned Header, or Smart-Nested File expand/collapse chevron
+                if (item.isFolder || item.isPinnedHeader || item.isNestedParent) {
                     if (item.isExpanded) {
                         // Down chevron (v)
                         pRT->DrawLine(
@@ -2371,12 +2596,18 @@ void DrawerPanel::RenderExplorerPane(ID2D1RenderTarget* pRT, Theme& theme, const
                                         (isHovered ? theme.brushTextWhite.Get() : (item.isFolder ? theme.brushTextWhite.Get() : theme.brushTextPrimary.Get())) :
                                         theme.brushTextPrimary.Get()))));
                     pRT->PushAxisAlignedClip(rcLabel, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                    std::wstring dispLabel = item.label;
+                    if (item.isNestedParent && item.nestedCount > 0) {
+                        dispLabel += L"  (" + std::to_wstring(item.nestedCount) + L")";
+                    } else if (item.isPinnedFavorite) {
+                        dispLabel = L"\u2605 " + dispLabel;
+                    }
                     pRT->DrawText(
-                        item.label.c_str(),
-                        static_cast<UINT32>(item.label.length()),
-                        theme.fontBody.Get(),
+                        dispLabel.c_str(),
+                        static_cast<UINT32>(dispLabel.length()),
+                        item.isPinnedHeader && theme.fontSectionHeader ? theme.fontSectionHeader.Get() : theme.fontBody.Get(),
                         rcLabel,
-                        pTextBrush
+                        item.isPinnedHeader && theme.brushBrandAccent ? theme.brushBrandAccent.Get() : pTextBrush
                     );
                     pRT->PopAxisAlignedClip();
 
@@ -10610,6 +10841,23 @@ bool DrawerPanel::HitTestGit(POINT pt, const app::AppConfig& config,
             RefreshGitState(true, true);
             return true;
         }
+        if (m_gitGraphFilterOpen && m_gitGraphFilterInputBounds.right > m_gitGraphFilterInputBounds.left &&
+            pt.x >= m_gitGraphFilterInputBounds.left && pt.x <= m_gitGraphFilterInputBounds.right &&
+            pt.y >= m_gitGraphFilterInputBounds.top && pt.y <= m_gitGraphFilterInputBounds.bottom) {
+            m_gitGraphFilterFocused = true;
+            m_focusedGitInput = 0;
+            return true;
+        }
+        m_gitGraphFilterFocused = false;
+        if (m_gitGraphFilterToggleBounds.right > m_gitGraphFilterToggleBounds.left &&
+            pt.x >= m_gitGraphFilterToggleBounds.left && pt.x <= m_gitGraphFilterToggleBounds.right &&
+            pt.y >= m_gitGraphFilterToggleBounds.top && pt.y <= m_gitGraphFilterToggleBounds.bottom) {
+            m_gitGraphFilterOpen = !m_gitGraphFilterOpen;
+            m_gitGraphFilterFocused = m_gitGraphFilterOpen;
+            if (!m_gitGraphFilterOpen) m_gitGraphFilterQuery.clear();
+            m_gitGraphScrollY = 0.0f;
+            return true;
+        }
         if (pt.x >= m_gitGraphMoreBounds.left && pt.x <= m_gitGraphMoreBounds.right &&
             pt.y >= m_gitGraphMoreBounds.top && pt.y <= m_gitGraphMoreBounds.bottom) {
             m_activeGitMenu = (m_activeGitMenu == GitMenuType::GraphMore) ? GitMenuType::None : GitMenuType::GraphMore;
@@ -10637,8 +10885,29 @@ bool DrawerPanel::HitTestGit(POINT pt, const app::AppConfig& config,
 
         // Commit Rows & Expanded File Details (Image 2 & 3)
         if (m_graphExpanded) {
+            std::wstring lowGraphFilter = m_gitGraphFilterQuery;
+            for (auto& c : lowGraphFilter) c = static_cast<wchar_t>(::towlower(c));
+            auto matchesGraphFilter = [&](const GitCommitItem& cm) -> bool {
+                if (lowGraphFilter.empty()) return true;
+                auto containsLow = [&](const std::wstring& s, const std::wstring& needle) {
+                    if (s.empty() || needle.empty()) return false;
+                    std::wstring ls = s;
+                    for (auto& c : ls) c = static_cast<wchar_t>(::towlower(c));
+                    return ls.find(needle) != std::wstring::npos;
+                };
+                if (!lowGraphFilter.empty() && lowGraphFilter[0] == L'@') {
+                    return containsLow(cm.author, lowGraphFilter.substr(1));
+                }
+                return containsLow(cm.message, lowGraphFilter) || containsLow(cm.author, lowGraphFilter) ||
+                       containsLow(cm.hash, lowGraphFilter) || containsLow(cm.refNames, lowGraphFilter);
+            };
+
             for (size_t i = 0; i < m_gitCommits.size(); ++i) {
                 auto& ci = m_gitCommits[i];
+                if (!matchesGraphFilter(ci)) {
+                    ci.bounds = D2D1::RectF(0, 0, 0, 0);
+                    continue;
+                }
                 // Check if Open Changes icon on the commit row was clicked (Image 3)
                 if (ci.openChangesBtnBounds.right > ci.openChangesBtnBounds.left &&
                     pt.x >= ci.openChangesBtnBounds.left && pt.x <= ci.openChangesBtnBounds.right &&
@@ -10663,9 +10932,20 @@ bool DrawerPanel::HitTestGit(POINT pt, const app::AppConfig& config,
                 // Clicking commit row selects it to show card & toggles expansion
                 if (pt.x >= ci.bounds.left && pt.x <= ci.bounds.right &&
                     pt.y >= ci.bounds.top && pt.y <= ci.bounds.bottom) {
+                    const std::wstring prevSelectedHash =
+                        (m_selectedCommitIdx >= 0 && m_selectedCommitIdx < static_cast<int>(m_gitCommits.size()))
+                            ? m_gitCommits[m_selectedCommitIdx].hash
+                            : m_gitHeadHash;
+                    if ((GetKeyState(VK_CONTROL) & 0x8000) != 0 && m_onCompareTwoCommits &&
+                        !prevSelectedHash.empty() && _wcsicmp(prevSelectedHash.c_str(), ci.hash.c_str()) != 0) {
+                        m_onCompareTwoCommits(ci.hash, prevSelectedHash);
+                        m_selectedCommitIdx = static_cast<int>(i);
+                        return true;
+                    }
                     m_selectedCommitIdx = static_cast<int>(i);
                     m_hoveredCommitIdx = static_cast<int>(i);
                     m_commitCardHash = ci.hash;
+                    // Also support Ctrl+Click comparing last selected commit vs clicked commit
                     ci.isExpanded = !ci.isExpanded;
                     if (ci.isExpanded) {
                         m_expandedCommitHashes.insert(ci.hash);
@@ -11055,6 +11335,11 @@ bool DrawerPanel::HandleGitMouseUp(POINT pt) {
 
 void DrawerPanel::HandleGitChar(wchar_t ch) {
     if (m_isCommitEditMsgOpen) return;
+    if (m_gitGraphFilterFocused && ch >= 32 && ch != 127) {
+        m_gitGraphFilterQuery.push_back(ch);
+        m_gitGraphScrollY = 0.0f;
+        return;
+    }
     if (m_focusedGitInput != 1) return;
     if (ch >= 32) {
         if (HasGitSelection()) {
@@ -11088,6 +11373,26 @@ static size_t GitFindNextWordPos(const std::wstring& str, size_t pos) {
 
 bool DrawerPanel::HandleGitKeyDown(WPARAM wParam, HWND hwnd) {
     if (m_isCommitEditMsgOpen) return false;
+    if (m_gitGraphFilterFocused) {
+        if (wParam == VK_ESCAPE) {
+            m_gitGraphFilterFocused = false;
+            m_gitGraphFilterQuery.clear();
+            m_gitGraphFilterOpen = false;
+            return true;
+        }
+        if (wParam == VK_BACK) {
+            if (!m_gitGraphFilterQuery.empty()) {
+                m_gitGraphFilterQuery.pop_back();
+                m_gitGraphScrollY = 0.0f;
+            }
+            return true;
+        }
+        if (wParam == VK_RETURN) {
+            m_gitGraphFilterFocused = false;
+            return true;
+        }
+        return true;
+    }
     if (m_focusedGitInput != 1) return false;
 
     bool isCtrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
@@ -13160,9 +13465,39 @@ void DrawerPanel::RenderSourceControlPane(ID2D1RenderTarget* pRT, Theme& theme, 
                       theme.fontButtonCenter.Get() ? theme.fontButtonCenter.Get() : theme.fontMenuItem.Get(),
                       m_gitGraphAutoBounds,
                       m_gitAutoRefresh ? theme.brushBrandAccent.Get() : theme.brushTextMuted.Get());
+        rightX -= (autoW + tbGap);
+
+        // Search/Filter toggle icon (🔍) for Live Commit Graph Filter (#6)
+        m_gitGraphFilterToggleBounds = D2D1::RectF(rightX - tbW, curY + 2.0f, rightX, curY + secH - 2.0f);
+        {
+            float gfx = (m_gitGraphFilterToggleBounds.left + m_gitGraphFilterToggleBounds.right) * 0.5f - 1.0f;
+            float gfy = (m_gitGraphFilterToggleBounds.top + m_gitGraphFilterToggleBounds.bottom) * 0.5f - 1.0f;
+            ID2D1Brush* fBrush = (m_gitGraphFilterOpen || !m_gitGraphFilterQuery.empty()) ? theme.brushBrandAccent.Get() : theme.brushTextMuted.Get();
+            pRT->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(gfx, gfy), 3.6f, 3.6f), fBrush, 1.25f);
+            pRT->DrawLine(D2D1::Point2F(gfx + 2.5f, gfy + 2.5f), D2D1::Point2F(gfx + 5.2f, gfy + 5.2f), fBrush, 1.35f);
+        }
 
         curY += secH + config.ScaleF(4.0f);
         m_gitGraphLoadMoreBounds = {};
+        m_gitGraphFilterInputBounds = D2D1::RectF(0, 0, 0, 0);
+
+        if (m_graphExpanded && m_gitGraphFilterOpen) {
+            float fBarH = config.ScaleF(22.0f);
+            m_gitGraphFilterInputBounds = D2D1::RectF(railW + config.ScaleF(10.0f), curY, railW + currentDrawerW - config.ScaleF(10.0f), curY + fBarH);
+            if (theme.brushItemHover) pRT->FillRoundedRectangle(D2D1::RoundedRect(m_gitGraphFilterInputBounds, 3.5f, 3.5f), theme.brushItemHover.Get());
+            ID2D1Brush* bdr = m_gitGraphFilterFocused ? theme.brushBrandAccent.Get() : theme.brushBorderSubtle.Get();
+            if (bdr) pRT->DrawRoundedRectangle(D2D1::RoundedRect(m_gitGraphFilterInputBounds, 3.5f, 3.5f), bdr, 1.0f);
+            std::wstring fDisp = m_gitGraphFilterQuery.empty() ? L"Filter commits (msg, @author, hash)..." : m_gitGraphFilterQuery;
+            IDWriteTextFormat* fFmt = theme.fontMenuItem.Get() ? theme.fontMenuItem.Get() : theme.fontBody.Get();
+            if (fFmt) {
+                D2D1_RECT_F rcFT = D2D1::RectF(m_gitGraphFilterInputBounds.left + config.ScaleF(6.0f), curY + config.ScaleF(2.0f),
+                                               m_gitGraphFilterInputBounds.right - config.ScaleF(6.0f), curY + fBarH);
+                pRT->DrawText(fDisp.c_str(), static_cast<UINT32>(fDisp.length()), fFmt, rcFT,
+                              m_gitGraphFilterQuery.empty() ? theme.brushTextMuted.Get() : theme.brushTextPrimary.Get(),
+                              D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+            curY += fBarH + config.ScaleF(4.0f);
+        }
 
         if (m_graphExpanded) {
             // Clear offscreen hit rectangles before laying out visible Graph rows
@@ -13327,8 +13662,29 @@ void DrawerPanel::RenderSourceControlPane(ID2D1RenderTarget* pRT, Theme& theme, 
                 }
                 curY += rowH;
             }
+            std::wstring lowGraphFilter = m_gitGraphFilterQuery;
+            for (auto& c : lowGraphFilter) c = static_cast<wchar_t>(::towlower(c));
+            auto matchesGraphFilter = [&](const GitCommitItem& cm) -> bool {
+                if (lowGraphFilter.empty()) return true;
+                auto containsLow = [&](const std::wstring& s, const std::wstring& needle) {
+                    if (s.empty() || needle.empty()) return false;
+                    std::wstring ls = s;
+                    for (auto& c : ls) c = static_cast<wchar_t>(::towlower(c));
+                    return ls.find(needle) != std::wstring::npos;
+                };
+                if (!lowGraphFilter.empty() && lowGraphFilter[0] == L'@') {
+                    return containsLow(cm.author, lowGraphFilter.substr(1));
+                }
+                return containsLow(cm.message, lowGraphFilter) || containsLow(cm.author, lowGraphFilter) ||
+                       containsLow(cm.hash, lowGraphFilter) || containsLow(cm.refNames, lowGraphFilter);
+            };
+
             for (size_t i = 0; i < m_gitCommits.size(); ++i) {
                 auto& ci = m_gitCommits[i];
+                if (!matchesGraphFilter(ci)) {
+                    ci.bounds = D2D1::RectF(0, 0, 0, 0);
+                    continue;
+                }
                 const float expandedH = ci.isExpanded
                     ? ((ci.files.empty() ? 1.0f : static_cast<float>(ci.files.size())) * fileRowH)
                     : 0.0f;

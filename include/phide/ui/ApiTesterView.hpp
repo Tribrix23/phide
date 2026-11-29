@@ -13,6 +13,7 @@
 #include <wrl/client.h>
 #include <vector>
 #include <string>
+#include <unordered_map>
 #include <mutex>
 #include <chrono>
 #include <memory>
@@ -343,6 +344,68 @@ public:
         s.urlCaret = fullUrl.length();
         s.name = methodStr + L" " + fullUrl;
         SyncUrlToParams(s);
+        m_focusedField = ApiFocusField::Url;
+    }
+    [[nodiscard]] std::unordered_map<std::wstring, std::wstring> BuildEnvironmentVariableMap() const {
+        std::unordered_map<std::wstring, std::wstring> out;
+        if (m_activeEnvIdx < m_environments.size()) {
+            for (const auto& kv : m_environments[m_activeEnvIdx].vars) {
+                if (kv.enabled && !kv.key.empty()) {
+                    out[kv.key] = kv.value;
+                }
+            }
+        }
+        return out;
+    }
+    [[nodiscard]] ApiRequestSession BuildSessionFromHttpBlock(
+        const std::wstring& methodStr,
+        const std::wstring& resolvedUrl,
+        const std::vector<std::pair<std::wstring, std::wstring>>& headers,
+        const std::wstring& body) {
+        ApiRequestSession s;
+        if (methodStr == L"POST") s.method = HttpMethod::Post;
+        else if (methodStr == L"PUT") s.method = HttpMethod::Put;
+        else if (methodStr == L"PATCH") s.method = HttpMethod::Patch;
+        else if (methodStr == L"DELETE") s.method = HttpMethod::Delete;
+        else if (methodStr == L"HEAD") s.method = HttpMethod::Head;
+        else if (methodStr == L"OPTIONS") s.method = HttpMethod::Options;
+        else s.method = HttpMethod::Get;
+        s.url = resolvedUrl;
+        s.urlCaret = resolvedUrl.length();
+        s.name = methodStr + L" " + resolvedUrl;
+        EnsureDefaultData(s);
+        s.headers.clear();
+        for (const auto& h : headers) {
+            ApiKeyValueItem kv;
+            kv.enabled = true;
+            kv.key = h.first;
+            kv.value = h.second;
+            s.headers.push_back(std::move(kv));
+        }
+        s.headers.push_back({});
+        if (!body.empty()) {
+            s.bodyType = ApiBodyType::RawJson;
+            s.bodyText = body;
+            s.activeReqTab = ApiRequestTab::Body;
+        }
+        SyncUrlToParams(s);
+        return s;
+    }
+    ApiResponseData ExecuteExternalSessionBlocking(const ApiRequestSession& s) {
+        return ExecuteNetworkRequest(s, nullptr);
+    }
+    void OpenFromHttpBlock(const std::wstring& methodStr,
+                           const std::wstring& resolvedUrl,
+                           const std::vector<std::pair<std::wstring, std::wstring>>& headers,
+                           const std::wstring& body,
+                           const ApiResponseData* pPrecomputedResponse = nullptr) {
+        AddNewSession();
+        if (m_sessions.empty()) return;
+        ApiRequestSession s = BuildSessionFromHttpBlock(methodStr, resolvedUrl, headers, body);
+        if (pPrecomputedResponse && pPrecomputedResponse->hasResponse) {
+            s.response = *pPrecomputedResponse;
+        }
+        m_sessions[m_activeSessionIdx] = std::move(s);
         m_focusedField = ApiFocusField::Url;
     }
     void ExtractPhpOrNginxErrorLocation(const std::wstring& responseBody, int statusCode,

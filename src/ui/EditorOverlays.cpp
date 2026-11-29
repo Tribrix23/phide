@@ -83,7 +83,7 @@ void PopulateDirDropdownItems(
     std::sort(files.begin(), files.end(), cmpLabel);
     for (auto& d : dirs) outItems.push_back(std::move(d));
     for (auto& f : files) outItems.push_back(std::move(f));
-    if (outItems.size() > 40) outItems.resize(40);
+    if (outItems.size() > 120) outItems.resize(120);
 }
 
 } // namespace
@@ -100,17 +100,38 @@ bool EditorCanvas::HandleBreadcrumbClick(
     std::wstring& outOpenFile,
     size_t& outJumpLine,
     size_t& outJumpCol,
-    bool& outJumpInCurrentFile) {
+    bool& outJumpInCurrentFile,
+    size_t currentCaretLine) {
     (void)config;
     outOpenFile.clear();
     outJumpLine = 0;
     outJumpCol = 0;
     outJumpInCurrentFile = false;
 
+    auto rebuildFiltered = [&]() {
+        m_breadcrumbDropdownItems.clear();
+        std::wstring lowF = m_breadcrumbFilter;
+        for (auto& c : lowF) c = static_cast<wchar_t>(::towlower(c));
+        for (const auto& it : m_breadcrumbAllItems) {
+            if (!lowF.empty()) {
+                std::wstring lowL = it.label;
+                for (auto& c : lowL) c = static_cast<wchar_t>(::towlower(c));
+                if (lowL.find(lowF) == std::wstring::npos) continue;
+            }
+            m_breadcrumbDropdownItems.push_back(it);
+            if (m_breadcrumbDropdownItems.size() >= 120) break;
+        }
+        if (m_breadcrumbDropdownSelIdx >= static_cast<int>(m_breadcrumbDropdownItems.size())) {
+            m_breadcrumbDropdownSelIdx = m_breadcrumbDropdownItems.empty() ? -1 : 0;
+        }
+    };
+
     if (m_breadcrumbDropdownOpen) {
         if (PtInRectF(pt, m_rcBreadcrumbDropdown)) {
-            for (const auto& item : m_breadcrumbDropdownItems) {
+            for (size_t idx = 0; idx < m_breadcrumbDropdownItems.size(); ++idx) {
+                const auto& item = m_breadcrumbDropdownItems[idx];
                 if (PtInRectF(pt, item.bounds)) {
+                    m_breadcrumbDropdownSelIdx = static_cast<int>(idx);
                     if (item.isSymbol) {
                         outJumpLine = item.line;
                         outJumpCol = item.col;
@@ -124,7 +145,11 @@ bool EditorCanvas::HandleBreadcrumbClick(
                         return true;
                     }
                     if (item.isFolder && !item.fullPath.empty()) {
-                        PopulateDirDropdownItems(item.fullPath, m_breadcrumbDropdownItems);
+                        m_breadcrumbFilter.clear();
+                        PopulateDirDropdownItems(item.fullPath, m_breadcrumbAllItems);
+                        m_breadcrumbDropdownSelIdx = 0;
+                        m_breadcrumbDropdownHoverIdx = -1;
+                        rebuildFiltered();
                         return true;
                     }
                 }
@@ -142,19 +167,28 @@ bool EditorCanvas::HandleBreadcrumbClick(
             }
             m_breadcrumbDropdownSegIdx = hit.segmentIndex;
             m_breadcrumbDropdownForSymbols = hit.isSymbolTail;
+            m_breadcrumbFilter.clear();
+            m_breadcrumbDropdownHoverIdx = -1;
+            m_breadcrumbDropdownSelIdx = 0;
+            m_breadcrumbDropdownScroll = 0;
+            m_breadcrumbAllItems.clear();
             m_breadcrumbDropdownItems.clear();
 
             if (hit.isSymbolTail) {
-                for (const auto& sym : m_activeDocSymbols) {
+                int bestSymIdx = 0;
+                for (size_t si = 0; si < m_activeDocSymbols.size(); ++si) {
+                    const auto& sym = m_activeDocSymbols[si];
                     BreadcrumbDropdownItem item;
                     item.label = std::wstring(L"[") + editor::GetSymbolKindTag(sym.kind) + L"] " + sym.name + L"  :" + std::to_wstring(sym.line + 1);
                     item.fullPath = activeFilePath;
                     item.line = sym.line;
                     item.col = sym.col;
                     item.isSymbol = true;
-                    m_breadcrumbDropdownItems.push_back(std::move(item));
-                    if (m_breadcrumbDropdownItems.size() >= 40) break;
+                    if (sym.line <= currentCaretLine) bestSymIdx = static_cast<int>(m_breadcrumbAllItems.size());
+                    m_breadcrumbAllItems.push_back(std::move(item));
+                    if (m_breadcrumbAllItems.size() >= 120) break;
                 }
+                m_breadcrumbDropdownSelIdx = bestSymIdx;
             } else {
                 std::filesystem::path targetPath(hit.resolvedPath.empty() ? activeFilePath : hit.resolvedPath);
                 std::error_code ec;
@@ -166,10 +200,22 @@ bool EditorCanvas::HandleBreadcrumbClick(
                 } else if (!workspaceRoot.empty()) {
                     folderToList = workspaceRoot;
                 }
-                PopulateDirDropdownItems(folderToList, m_breadcrumbDropdownItems);
+                PopulateDirDropdownItems(folderToList, m_breadcrumbAllItems);
+                for (size_t di = 0; di < m_breadcrumbAllItems.size(); ++di) {
+                    if (!m_breadcrumbAllItems[di].isFolder &&
+                        _wcsicmp(m_breadcrumbAllItems[di].fullPath.c_str(), activeFilePath.c_str()) == 0) {
+                        m_breadcrumbDropdownSelIdx = static_cast<int>(di);
+                        break;
+                    }
+                }
             }
 
-            m_breadcrumbDropdownOpen = !m_breadcrumbDropdownItems.empty();
+            rebuildFiltered();
+            if (m_breadcrumbDropdownSelIdx >= 12) {
+                const int maxScr = (std::max)(0, static_cast<int>(m_breadcrumbDropdownItems.size()) - 12);
+                m_breadcrumbDropdownScroll = (std::clamp)(m_breadcrumbDropdownSelIdx - 5, 0, maxScr);
+            }
+            m_breadcrumbDropdownOpen = !m_breadcrumbAllItems.empty();
             return true;
         }
     }
@@ -180,12 +226,159 @@ bool EditorCanvas::HandleBreadcrumbClick(
     return false;
 }
 
+bool EditorCanvas::HandleBreadcrumbMouseMove(POINT pt) {
+    if (!m_breadcrumbDropdownOpen) return false;
+    int prevHover = m_breadcrumbDropdownHoverIdx;
+    m_breadcrumbDropdownHoverIdx = -1;
+    if (PtInRectF(pt, m_rcBreadcrumbDropdown)) {
+        for (size_t i = 0; i < m_breadcrumbDropdownItems.size(); ++i) {
+            if (PtInRectF(pt, m_breadcrumbDropdownItems[i].bounds)) {
+                m_breadcrumbDropdownHoverIdx = static_cast<int>(i);
+                break;
+            }
+        }
+    }
+    return m_breadcrumbDropdownHoverIdx != prevHover;
+}
+
+bool EditorCanvas::HitTestBreadcrumbSegmentOrDropdown(POINT pt) const noexcept {
+    if (m_breadcrumbDropdownOpen && PtInRectF(pt, m_rcBreadcrumbDropdown)) {
+        for (const auto& it : m_breadcrumbDropdownItems) {
+            if (PtInRectF(pt, it.bounds)) return true;
+        }
+        return false;
+    }
+    for (const auto& h : m_breadcrumbHits) {
+        if (PtInRectF(pt, h.bounds)) return true;
+    }
+    return false;
+}
+
+bool EditorCanvas::HandleBreadcrumbMouseWheel(POINT pt, short delta) {
+    if (!m_breadcrumbDropdownOpen || !PtInRectF(pt, m_rcBreadcrumbDropdown)) return false;
+    const int n = static_cast<int>(m_breadcrumbDropdownItems.size());
+    const int maxRows = 12;
+    const int maxScroll = (std::max)(0, n - maxRows);
+    if (maxScroll == 0) return true;
+    const int step = (delta > 0) ? -2 : 2;
+    m_breadcrumbDropdownScroll = (std::clamp)(m_breadcrumbDropdownScroll + step, 0, maxScroll);
+    return true;
+}
+
+bool EditorCanvas::HandleBreadcrumbKeyDown(
+    WPARAM vk,
+    const std::wstring& activeFilePath,
+    std::wstring& outOpenFile,
+    size_t& outJumpLine,
+    size_t& outJumpCol,
+    bool& outJumpInCurrentFile) {
+    (void)activeFilePath;
+    outOpenFile.clear();
+    outJumpLine = 0;
+    outJumpCol = 0;
+    outJumpInCurrentFile = false;
+    if (!m_breadcrumbDropdownOpen) return false;
+
+    auto refilter = [&]() {
+        m_breadcrumbDropdownItems.clear();
+        std::wstring lowF = m_breadcrumbFilter;
+        for (auto& c : lowF) c = static_cast<wchar_t>(::towlower(c));
+        for (const auto& it : m_breadcrumbAllItems) {
+            if (!lowF.empty()) {
+                std::wstring lowL = it.label;
+                for (auto& c : lowL) c = static_cast<wchar_t>(::towlower(c));
+                if (lowL.find(lowF) == std::wstring::npos) continue;
+            }
+            m_breadcrumbDropdownItems.push_back(it);
+            if (m_breadcrumbDropdownItems.size() >= 120) break;
+        }
+        m_breadcrumbDropdownSelIdx = m_breadcrumbDropdownItems.empty() ? -1 : 0;
+        m_breadcrumbDropdownScroll = 0;
+    };
+
+    if (vk == VK_ESCAPE) {
+        DismissBreadcrumbDropdown();
+        return true;
+    }
+    if (vk == VK_DOWN) {
+        if (!m_breadcrumbDropdownItems.empty()) {
+            const int n = static_cast<int>(m_breadcrumbDropdownItems.size());
+            m_breadcrumbDropdownSelIdx = (m_breadcrumbDropdownSelIdx + 1) % n;
+            if (m_breadcrumbDropdownSelIdx < m_breadcrumbDropdownScroll) m_breadcrumbDropdownScroll = m_breadcrumbDropdownSelIdx;
+            if (m_breadcrumbDropdownSelIdx >= m_breadcrumbDropdownScroll + 12) m_breadcrumbDropdownScroll = m_breadcrumbDropdownSelIdx - 11;
+        }
+        return true;
+    }
+    if (vk == VK_UP) {
+        if (!m_breadcrumbDropdownItems.empty()) {
+            const int n = static_cast<int>(m_breadcrumbDropdownItems.size());
+            m_breadcrumbDropdownSelIdx = (m_breadcrumbDropdownSelIdx <= 0) ? (n - 1) : (m_breadcrumbDropdownSelIdx - 1);
+            if (m_breadcrumbDropdownSelIdx < m_breadcrumbDropdownScroll) m_breadcrumbDropdownScroll = m_breadcrumbDropdownSelIdx;
+            if (m_breadcrumbDropdownSelIdx >= m_breadcrumbDropdownScroll + 12) m_breadcrumbDropdownScroll = (std::max)(0, m_breadcrumbDropdownSelIdx - 11);
+        }
+        return true;
+    }
+    if (vk == VK_BACK) {
+        if (!m_breadcrumbFilter.empty()) {
+            m_breadcrumbFilter.pop_back();
+            refilter();
+        }
+        return true;
+    }
+    if (vk == VK_RETURN) {
+        if (m_breadcrumbDropdownSelIdx >= 0 && m_breadcrumbDropdownSelIdx < static_cast<int>(m_breadcrumbDropdownItems.size())) {
+            const auto& item = m_breadcrumbDropdownItems[m_breadcrumbDropdownSelIdx];
+            if (item.isSymbol) {
+                outJumpLine = item.line;
+                outJumpCol = item.col;
+                outJumpInCurrentFile = true;
+                DismissBreadcrumbDropdown();
+                return true;
+            }
+            if (item.isFolder && !item.fullPath.empty()) {
+                m_breadcrumbFilter.clear();
+                PopulateDirDropdownItems(item.fullPath, m_breadcrumbAllItems);
+                refilter();
+                return true;
+            }
+            if (!item.fullPath.empty()) {
+                outOpenFile = item.fullPath;
+                DismissBreadcrumbDropdown();
+                return true;
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
+bool EditorCanvas::HandleBreadcrumbChar(wchar_t ch) {
+    if (!m_breadcrumbDropdownOpen) return false;
+    if (ch >= 32 && ch != 127) {
+        m_breadcrumbFilter.push_back(ch);
+        m_breadcrumbDropdownItems.clear();
+        std::wstring lowF = m_breadcrumbFilter;
+        for (auto& c : lowF) c = static_cast<wchar_t>(::towlower(c));
+        for (const auto& it : m_breadcrumbAllItems) {
+            std::wstring lowL = it.label;
+            for (auto& c : lowL) c = static_cast<wchar_t>(::towlower(c));
+            if (lowL.find(lowF) == std::wstring::npos) continue;
+            m_breadcrumbDropdownItems.push_back(it);
+            if (m_breadcrumbDropdownItems.size() >= 120) break;
+        }
+        m_breadcrumbDropdownSelIdx = m_breadcrumbDropdownItems.empty() ? -1 : 0;
+        m_breadcrumbDropdownScroll = 0;
+        return true;
+    }
+    return false;
+}
+
 void EditorCanvas::RenderBreadcrumbDropdown(
     ID2D1RenderTarget* pRT,
     Theme& theme,
     const app::AppConfig& config,
     float clientHeight) {
-    if (!pRT || !m_breadcrumbDropdownOpen || m_breadcrumbDropdownItems.empty()) return;
+    if (!pRT || !m_breadcrumbDropdownOpen) return;
 
     float anchorX = m_lastActivePaneBounds.left + config.ScaleF(14.0f);
     float anchorY = m_lastActivePaneBounds.top;
@@ -197,10 +390,14 @@ void EditorCanvas::RenderBreadcrumbDropdown(
         }
     }
 
-    const float rowH = config.ScaleF(22.0f);
-    const float dropW = config.ScaleF(260.0f);
-    const size_t maxRows = (std::min)(m_breadcrumbDropdownItems.size(), size_t(12));
-    const float dropH = static_cast<float>(maxRows) * rowH + config.ScaleF(8.0f);
+    const float filterBarH = config.ScaleF(26.0f);
+    const float rowH = config.ScaleF(24.0f);
+    const float dropW = config.ScaleF(300.0f);
+    const int totalItems = static_cast<int>(m_breadcrumbDropdownItems.size());
+    const int maxRows = (std::max)(1, (std::min)(totalItems, 12));
+    const int maxScroll = (std::max)(0, totalItems - maxRows);
+    m_breadcrumbDropdownScroll = (std::clamp)(m_breadcrumbDropdownScroll, 0, maxScroll);
+    const float dropH = filterBarH + static_cast<float>(maxRows) * rowH + config.ScaleF(12.0f);
 
     if (anchorX + dropW > m_lastActivePaneBounds.right - config.ScaleF(8.0f)) {
         anchorX = (std::max)(m_lastActivePaneBounds.left + config.ScaleF(8.0f),
@@ -211,30 +408,104 @@ void EditorCanvas::RenderBreadcrumbDropdown(
     }
 
     m_rcBreadcrumbDropdown = D2D1::RectF(anchorX, anchorY, anchorX + dropW, anchorY + dropH);
-    D2D1_ROUNDED_RECT rrcDrop = D2D1::RoundedRect(m_rcBreadcrumbDropdown, 5.0f, 5.0f);
+    D2D1_ROUNDED_RECT rrcDrop = D2D1::RoundedRect(m_rcBreadcrumbDropdown, 6.0f, 6.0f);
+    const bool dark = theme.IsDarkMode();
 
-    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> bgBrush;
-    pRT->CreateSolidColorBrush(
-        theme.IsDarkMode() ? D2D1::ColorF(0.13f, 0.14f, 0.17f, 0.98f) : D2D1::ColorF(0.98f, 0.98f, 0.99f, 0.98f),
-        &bgBrush
-    );
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> bgBrush, borderBrush, filterBgBrush, selBgBrush, hovBgBrush, txtWhiteBrush, txtNormalBrush, txtSymTagBrush, mutBrush;
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.10f, 0.11f, 0.14f, 1.0f) : D2D1::ColorF(0.99f, 0.99f, 1.0f, 1.0f), &bgBrush);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.26f, 0.30f, 0.38f, 1.0f) : D2D1::ColorF(0.76f, 0.80f, 0.88f, 1.0f), &borderBrush);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.14f, 0.16f, 0.21f, 1.0f) : D2D1::ColorF(0.93f, 0.95f, 0.98f, 1.0f), &filterBgBrush);
+    pRT->CreateSolidColorBrush(D2D1::ColorF(0.11f, 0.44f, 0.84f, 1.0f), &selBgBrush);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.19f, 0.22f, 0.28f, 1.0f) : D2D1::ColorF(0.89f, 0.92f, 0.97f, 1.0f), &hovBgBrush);
+    pRT->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), &txtWhiteBrush);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.92f, 0.94f, 0.97f, 1.0f) : D2D1::ColorF(0.10f, 0.12f, 0.16f, 1.0f), &txtNormalBrush);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.45f, 0.78f, 1.0f, 1.0f) : D2D1::ColorF(0.12f, 0.42f, 0.82f, 1.0f), &txtSymTagBrush);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.62f, 0.67f, 0.75f, 1.0f) : D2D1::ColorF(0.42f, 0.47f, 0.55f, 1.0f), &mutBrush);
+
     if (bgBrush) pRT->FillRoundedRectangle(&rrcDrop, bgBrush.Get());
-    if (theme.brushBorderSubtle) pRT->DrawRoundedRectangle(&rrcDrop, theme.brushBorderSubtle.Get(), 1.0f);
+    if (borderBrush) pRT->DrawRoundedRectangle(&rrcDrop, borderBrush.Get(), 1.1f);
 
     pRT->PushAxisAlignedClip(m_rcBreadcrumbDropdown, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-    float curY = anchorY + config.ScaleF(4.0f);
-    for (size_t i = 0; i < m_breadcrumbDropdownItems.size(); ++i) {
-        if (i >= maxRows) {
-            m_breadcrumbDropdownItems[i].bounds = D2D1::RectF(0, 0, 0, 0);
-            continue;
+
+    // Filter bar inside Breadcrumb dropdown
+    D2D1_RECT_F rcFilter = D2D1::RectF(anchorX + config.ScaleF(6.0f), anchorY + config.ScaleF(6.0f),
+                                       anchorX + dropW - config.ScaleF(6.0f), anchorY + filterBarH);
+    if (filterBgBrush) pRT->FillRoundedRectangle(D2D1::RoundedRect(rcFilter, 4.0f, 4.0f), filterBgBrush.Get());
+    if (theme.brushBrandAccent) pRT->DrawRoundedRectangle(D2D1::RoundedRect(rcFilter, 4.0f, 4.0f), theme.brushBrandAccent.Get(), 1.0f);
+    std::wstring filterDisp = m_breadcrumbFilter.empty() ? L"Type to filter (↑/↓ · Enter)..." : m_breadcrumbFilter;
+    IDWriteTextFormat* fFmt = theme.fontMenuShortcut ? theme.fontMenuShortcut.Get() : theme.fontBody.Get();
+    if (fFmt) {
+        D2D1_RECT_F rcFT = D2D1::RectF(rcFilter.left + config.ScaleF(8.0f), rcFilter.top,
+                                       rcFilter.right - config.ScaleF(8.0f), rcFilter.bottom);
+        DWRITE_PARAGRAPH_ALIGNMENT prevPa = fFmt->GetParagraphAlignment();
+        fFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        pRT->DrawText(filterDisp.c_str(), static_cast<UINT32>(filterDisp.length()), fFmt, rcFT,
+                      m_breadcrumbFilter.empty() ? mutBrush.Get() : txtNormalBrush.Get(),
+                      D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        fFmt->SetParagraphAlignment(prevPa);
+    }
+
+    float curY = anchorY + filterBarH + config.ScaleF(6.0f);
+    IDWriteTextFormat* rowFmt = theme.fontMenuItem ? theme.fontMenuItem.Get() : theme.fontBody.Get();
+    for (auto& item : m_breadcrumbDropdownItems) {
+        item.bounds = D2D1::RectF(0, 0, 0, 0);
+    }
+    if (m_breadcrumbDropdownItems.empty()) {
+        D2D1_RECT_F rcEmpty = D2D1::RectF(anchorX + config.ScaleF(12.0f), curY, anchorX + dropW - config.ScaleF(8.0f), curY + rowH);
+        if (rowFmt && mutBrush) pRT->DrawText(L"No matching items", 17, rowFmt, rcEmpty, mutBrush.Get());
+    } else {
+        const float scrollReserve = (maxScroll > 0) ? config.ScaleF(8.0f) : 0.0f;
+        const int endIdx = (std::min)(totalItems, m_breadcrumbDropdownScroll + maxRows);
+        for (int i = m_breadcrumbDropdownScroll; i < endIdx; ++i) {
+            auto& item = m_breadcrumbDropdownItems[static_cast<size_t>(i)];
+            item.bounds = D2D1::RectF(anchorX + config.ScaleF(5.0f), curY,
+                                      anchorX + dropW - config.ScaleF(5.0f) - scrollReserve, curY + rowH);
+            const bool isSel = (i == m_breadcrumbDropdownSelIdx);
+            const bool isHov = (i == m_breadcrumbDropdownHoverIdx);
+            if (isSel && selBgBrush) {
+                pRT->FillRoundedRectangle(D2D1::RoundedRect(item.bounds, 4.0f, 4.0f), selBgBrush.Get());
+            } else if (isHov && hovBgBrush) {
+                pRT->FillRoundedRectangle(D2D1::RoundedRect(item.bounds, 4.0f, 4.0f), hovBgBrush.Get());
+            }
+
+            D2D1_RECT_F rcText = D2D1::RectF(item.bounds.left + config.ScaleF(8.0f), curY,
+                                             item.bounds.right - config.ScaleF(6.0f), curY + rowH);
+            std::wstring text = (item.isFolder ? L"[Dir] " : L"") + item.label;
+            ID2D1Brush* br = isSel
+                ? txtWhiteBrush.Get()
+                : (item.isSymbol ? txtSymTagBrush.Get() : txtNormalBrush.Get());
+            if (rowFmt && br) {
+                const float tw = (std::max)(1.0f, rcText.right - rcText.left);
+                if (theme.dwriteFactory) {
+                    Microsoft::WRL::ComPtr<IDWriteTextLayout> pLayout;
+                    if (SUCCEEDED(theme.dwriteFactory->CreateTextLayout(
+                            text.c_str(), static_cast<UINT32>(text.size()), rowFmt, tw, rowH, &pLayout)) && pLayout) {
+                        pLayout->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                        pLayout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                        DWRITE_TRIMMING trim{ DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0 };
+                        Microsoft::WRL::ComPtr<IDWriteInlineObject> ellip;
+                        if (SUCCEEDED(theme.dwriteFactory->CreateEllipsisTrimmingSign(rowFmt, &ellip))) {
+                            pLayout->SetTrimming(&trim, ellip.Get());
+                        }
+                        pRT->DrawTextLayout(D2D1::Point2F(rcText.left, rcText.top), pLayout.Get(), br, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    } else {
+                        pRT->DrawText(text.c_str(), static_cast<UINT32>(text.length()), rowFmt, rcText, br, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    }
+                } else {
+                    pRT->DrawText(text.c_str(), static_cast<UINT32>(text.length()), rowFmt, rcText, br, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                }
+            }
+            curY += rowH;
         }
-        auto& item = m_breadcrumbDropdownItems[i];
-        item.bounds = D2D1::RectF(anchorX + config.ScaleF(4.0f), curY, anchorX + dropW - config.ScaleF(4.0f), curY + rowH);
-        D2D1_RECT_F rcText = D2D1::RectF(item.bounds.left + config.ScaleF(8.0f), curY, item.bounds.right - config.ScaleF(6.0f), curY + rowH);
-        std::wstring text = (item.isFolder ? L"[Dir] " : L"") + item.label;
-        ID2D1Brush* br = item.isSymbol ? theme.brushBrandAccent.Get() : theme.brushTextPrimary.Get();
-        pRT->DrawText(text.c_str(), static_cast<UINT32>(text.length()), theme.fontBody.Get(), rcText, br);
-        curY += rowH;
+        if (maxScroll > 0 && mutBrush) {
+            const float listTop = anchorY + filterBarH + config.ScaleF(6.0f);
+            const float trackH = static_cast<float>(maxRows) * rowH;
+            const float thumbH = (std::max)(config.ScaleF(16.0f), trackH * (static_cast<float>(maxRows) / static_cast<float>(totalItems)));
+            const float thumbY = listTop + (trackH - thumbH) * (static_cast<float>(m_breadcrumbDropdownScroll) / static_cast<float>(maxScroll));
+            D2D1_RECT_F rcThumb = D2D1::RectF(anchorX + dropW - config.ScaleF(7.0f), thumbY,
+                                              anchorX + dropW - config.ScaleF(3.5f), thumbY + thumbH);
+            pRT->FillRoundedRectangle(D2D1::RoundedRect(rcThumb, 2.0f, 2.0f), mutBrush.Get());
+        }
     }
     pRT->PopAxisAlignedClip();
 }

@@ -50,6 +50,7 @@ struct StructuredViewerState {
     D2D1_RECT_F rcBtnAction2{};
     D2D1_RECT_F rcBtnAction3{};
     D2D1_RECT_F rcBtnAction4{};
+    D2D1_RECT_F rcBtnAction5{};
     D2D1_RECT_F rcFilterBox{};
     D2D1_RECT_F rcViewport{};
     D2D1_RECT_F rcScrollbarThumb{};
@@ -61,6 +62,7 @@ struct StructuredViewerState {
     uint64_t hexWindowOffset = 0;
     std::vector<uint8_t> hexWindowBytes;
     int64_t hexSelectedOffset = -1;
+    bool hexBigEndian = false;
     struct HexRowHit {
         uint64_t rowIndex = 0;
         D2D1_RECT_F bounds{};
@@ -126,11 +128,17 @@ struct StructuredViewerState {
     bool ParseCsvText(const std::wstring& text, wchar_t forcedDelimiter = L'\0');
     void SortCsvColumn(int colIdx);
     void RebuildCsvFilter();
+    [[nodiscard]] std::wstring ComputeCsvColumnStats(int colIdx) const;
+    [[nodiscard]] std::wstring BuildCsvSqlInsertExport() const;
+    [[nodiscard]] std::wstring BuildCsvMarkdownExport() const;
 
     bool ParseJsonText(const std::wstring& text);
     void ToggleJsonNode(uint32_t nodeIdx);
     void SetJsonExpandAll(bool expand);
     void RebuildJsonVisible();
+    [[nodiscard]] std::wstring BuildSelectedJsonPath() const;
+    [[nodiscard]] std::wstring BuildSelectedJsonTsInterface() const;
+    [[nodiscard]] std::wstring BuildHexInspectorLine() const;
 
     bool ReloadLogTailFromFile(const std::wstring& path, bool forceFullTail = false);
     bool PollLogTail(const std::wstring& path, uint64_t nowTick);

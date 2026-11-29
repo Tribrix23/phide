@@ -38,6 +38,7 @@ struct OpenDocument {
     bool isDirty = false;        ///< True if document has unsaved edits
     bool isPreview = false;      ///< True if single-clicked and not yet edited/pinned (VS Code preview tab)
     bool isPinned = false;       ///< True if tab is pinned to the left strip and protected from bulk close
+    int tabColorTag = 0;         ///< 0=None, 1=Blue, 2=Emerald, 3=Amber, 4=Purple accent stripe on tab
     bool isSpecialView = false;  ///< True for Keyboard Shortcuts, settings, etc.
     bool isRemoteFile = false;   ///< True if opened via Remote Explorer (SSH/SCP/Container) and synced on save
     bool isRemoteContainerFile = false; ///< True if opened inside a Docker Dev Container
@@ -139,6 +140,16 @@ struct OpenDocument {
     bool gitBlameLoaded = false;
     std::wstring lastSyncedGitHeadHash;
     wchar_t lastSyncedGitStatus = L'\0';
+
+    // Inline .http Request Execution Result Badge (#9 Wave 2)
+    struct HttpInlineResultBadge {
+        int statusCode = 0;
+        double timeMs = 0.0;
+        bool isError = false;
+        bool inFlight = false;
+        std::wstring summary; // e.g. "200 OK · 38ms"
+    };
+    std::unordered_map<size_t, HttpInlineResultBadge> httpInlineResults;
 
     // Text Selection State (Images 2, 3, 4)
     bool hasSelection = false;          ///< True if text is selected
@@ -1325,6 +1336,104 @@ struct OpenDocument {
         bool isDebugValue = false;     ///< True for debug inline variable value overlays
     };
     std::vector<InlayHint> inlayHints;
+    size_t lastHintTrackedLineCount = 0;
+
+    void AdjustLineMetadataOnBufferEdit() {
+        const size_t newCnt = buffer.GetLineCount();
+        if (lastHintTrackedLineCount == 0 || newCnt == 0) {
+            lastHintTrackedLineCount = newCnt;
+            return;
+        }
+        const ptrdiff_t delta = static_cast<ptrdiff_t>(newCnt) - static_cast<ptrdiff_t>(lastHintTrackedLineCount);
+        lastHintTrackedLineCount = newCnt;
+        if (delta == 0) {
+            // Single-line edit: drop ghost/inlay hints on the active caret line beyond caret if line shrank
+            const auto cur = buffer.GetCursor();
+            if (cur.line < newCnt) {
+                const size_t lineLen = buffer.GetLine(cur.line).length();
+                inlayHints.erase(
+                    std::remove_if(inlayHints.begin(), inlayHints.end(), [&](const InlayHint& h) {
+                        return h.line == cur.line && !h.isDebugValue && (h.isGhostText || h.col > lineLen);
+                    }),
+                    inlayHints.end());
+            }
+            return;
+        }
+
+        const auto cur = buffer.GetCursor();
+        const size_t caretLine = cur.line;
+
+        if (delta > 0) {
+            const size_t d = static_cast<size_t>(delta);
+            const size_t origin = (caretLine >= d) ? (caretLine - d) : caretLine;
+            const std::wstring originLineText = (origin < newCnt) ? buffer.GetLine(origin) : L"";
+            const std::wstring caretLineText = (caretLine < newCnt) ? buffer.GetLine(caretLine) : L"";
+            bool originBlank = true;
+            for (wchar_t ch : originLineText) {
+                if (ch != L' ' && ch != L'\t') { originBlank = false; break; }
+            }
+
+            std::vector<InlayHint> updated;
+            updated.reserve(inlayHints.size());
+            for (auto h : inlayHints) {
+                if (h.line > origin) {
+                    h.line += d;
+                    updated.push_back(std::move(h));
+                } else if (h.line == origin) {
+                    if (originBlank || originLineText.length() < h.col ||
+                        (originLineText.find(L'=') == std::wstring::npos && caretLineText.find(L'=') != std::wstring::npos)) {
+                        h.line += d;
+                        if (originBlank && caretLineText.length() >= originLineText.length()) {
+                            // Keep same col on moved line
+                        }
+                        updated.push_back(std::move(h));
+                    }
+                } else {
+                    updated.push_back(std::move(h));
+                }
+            }
+            inlayHints = std::move(updated);
+
+            if (!codeLensMap.empty()) {
+                std::unordered_map<size_t, CodeLensMeta> nextLens;
+                for (const auto& [ln, meta] : codeLensMap) {
+                    if (ln > origin || (ln == origin && originBlank)) {
+                        nextLens[ln + d] = meta;
+                    } else {
+                        nextLens[ln] = meta;
+                    }
+                }
+                codeLensMap = std::move(nextLens);
+            }
+            for (auto& diag : diagnostics) {
+                if (diag.line > origin || (diag.line == origin && originBlank)) {
+                    diag.line += d;
+                }
+            }
+        } else {
+            const size_t d = static_cast<size_t>(-delta);
+            inlayHints.erase(
+                std::remove_if(inlayHints.begin(), inlayHints.end(), [&](InlayHint& h) {
+                    if (h.line >= caretLine + d) {
+                        h.line -= d;
+                        return false;
+                    }
+                    return h.line > caretLine;
+                }),
+                inlayHints.end());
+            if (!codeLensMap.empty()) {
+                std::unordered_map<size_t, CodeLensMeta> nextLens;
+                for (const auto& [ln, meta] : codeLensMap) {
+                    if (ln >= caretLine + d) nextLens[ln - d] = meta;
+                    else if (ln <= caretLine) nextLens[ln] = meta;
+                }
+                codeLensMap = std::move(nextLens);
+            }
+            for (auto& diag : diagnostics) {
+                if (diag.line >= caretLine + d) diag.line -= d;
+            }
+        }
+    }
 
     struct CodeLensMeta {
         std::wstring symbolName;
@@ -1689,6 +1798,21 @@ struct OpenDocument {
     mutable float diffRightCodeEndX = 0.0f;
     mutable float diffCodeTopY = 0.0f;
     mutable float diffMaxScrollX = 0.0f;
+
+    // Wave 2 #5: Center-divider hunk controls & expandable hidden-lines banners
+    struct DiffDividerHunkHit {
+        size_t hunkIdx = 0;
+        D2D1_RECT_F stageBtnBounds{};
+        D2D1_RECT_F revertBtnBounds{};
+    };
+    mutable std::vector<DiffDividerHunkHit> diffDividerHunkHits;
+
+    struct MultiDiffHiddenBannerHit {
+        std::wstring key;
+        D2D1_RECT_F bounds{};
+    };
+    mutable std::vector<MultiDiffHiddenBannerHit> multiDiffHiddenBannerHits;
+    std::set<std::wstring> expandedMultiDiffHiddenKeys;
 
     /**
      * @brief Extracts selected text from the active pane inside side-by-side DiffView (Left=HEAD or Right=Working).

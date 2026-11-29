@@ -840,6 +840,10 @@ void KeyboardShortcutsView::PopulateDefaultIdsAndBackups() {
             { L"layout: apply review diff preset", L"cmd_layout_review_diff" },
             { L"layout: save current layout preset", L"cmd_layout_save_custom" },
             { L"layout: load saved layout preset", L"cmd_layout_load_custom" },
+            { L"view: mru quick tab switcher", L"cmd_mru_switcher" },
+            { L"view: toggle split synchronized scroll", L"cmd_split_lock_scroll" },
+            { L"view: swap split editor panes", L"cmd_split_swap_panes" },
+            { L"regex: open inline quick-test lab", L"cmd_regex_quick_test" },
             { L"window: close window", L"cmd_close_window" },
         };
 
@@ -896,6 +900,23 @@ void KeyboardShortcutsView::PopulateDefaultIdsAndBackups() {
         s.source = L"Default";
         m_shortcuts.push_back(std::move(s));
     }
+    auto ensureCmd = [&](const wchar_t* id, const wchar_t* cmd, std::vector<std::wstring> pills, const wchar_t* whenScope) {
+        for (const auto& ex : m_shortcuts) {
+            if (ex.id == id) return;
+        }
+        ShortcutItem s;
+        s.id = id;
+        s.command = cmd;
+        s.keyPills = pills;
+        s.defaultKeyPills = std::move(pills);
+        s.when = whenScope;
+        s.source = L"Default";
+        m_shortcuts.push_back(std::move(s));
+    };
+    ensureCmd(L"cmd_mru_switcher", L"View: MRU Quick Tab Switcher", { L"Ctrl", L"Tab" }, L"global");
+    ensureCmd(L"cmd_split_lock_scroll", L"View: Toggle Split Synchronized Scroll", {}, L"editorTextFocus");
+    ensureCmd(L"cmd_split_swap_panes", L"View: Swap Split Editor Panes", {}, L"editorTextFocus");
+    ensureCmd(L"cmd_regex_quick_test", L"Regex: Open Inline Quick-Test Lab", { L"Alt", L"R" }, L"editorTextFocus");
 }
 
 void KeyboardShortcutsView::RecomputeConflicts() {

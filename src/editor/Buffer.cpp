@@ -5,6 +5,7 @@
 
 #include "phide/editor/Buffer.hpp"
 #include "phide/editor/EmmetEngine.hpp"
+#include "phide/editor/IdePolishWave2Engines.hpp"
 #include "phide/plugin/PluginManager.hpp"
 #include <windows.h>
 #include <cstring>
@@ -392,6 +393,136 @@ static std::vector<SyntaxToken> TokenizeSqlLine(const std::wstring& line) {
     return tokens;
 }
 
+static std::vector<SyntaxToken> TokenizeHttpLine(const std::wstring& line) {
+    std::vector<SyntaxToken> tokens;
+    const size_t len = line.length();
+    if (len == 0) return tokens;
+
+    size_t i = 0;
+    while (i < len && iswspace(line[i])) ++i;
+    if (i >= len) return tokens;
+
+    // 1. ### Request separator or # / // comments
+    if (line[i] == L'#' || (i + 1 < len && line[i] == L'/' && line[i + 1] == L'/')) {
+        tokens.push_back({ TokenType::Comment, i, len - i });
+        return tokens;
+    }
+
+    // 2. @var = value variable definition
+    if (line[i] == L'@') {
+        size_t eqPos = line.find(L'=', i);
+        if (eqPos != std::wstring::npos) {
+            tokens.push_back({ TokenType::Attribute, i, eqPos - i });
+            tokens.push_back({ TokenType::Operator, eqPos, 1 });
+            if (eqPos + 1 < len) {
+                tokens.push_back({ TokenType::String, eqPos + 1, len - (eqPos + 1) });
+            }
+            return tokens;
+        }
+    }
+
+    // 3. Request line: GET / POST / PUT / PATCH / DELETE / HEAD / OPTIONS
+    static const wchar_t* const kMethods[] = {
+        L"GET", L"POST", L"PUT", L"PATCH", L"DELETE", L"HEAD", L"OPTIONS"
+    };
+    for (const wchar_t* m : kMethods) {
+        size_t mLen = wcslen(m);
+        if (i + mLen < len && line.compare(i, mLen, m) == 0 && iswspace(line[i + mLen])) {
+            tokens.push_back({ TokenType::Keyword, i, mLen });
+            size_t u = i + mLen;
+            while (u < len && iswspace(line[u])) ++u;
+            size_t seg = u;
+            while (u < len) {
+                if (u + 1 < len && line[u] == L'{' && line[u + 1] == L'{') {
+                    if (u > seg) tokens.push_back({ TokenType::Type, seg, u - seg });
+                    size_t closeV = line.find(L"}}", u + 2);
+                    size_t endV = (closeV == std::wstring::npos) ? len : (closeV + 2);
+                    tokens.push_back({ TokenType::Tag, u, endV - u });
+                    u = endV;
+                    seg = u;
+                    continue;
+                }
+                if (iswspace(line[u])) {
+                    if (u > seg) tokens.push_back({ TokenType::Type, seg, u - seg });
+                    size_t rest = u;
+                    while (rest < len && iswspace(line[rest])) ++rest;
+                    if (rest < len) tokens.push_back({ TokenType::Keyword, rest, len - rest });
+                    return tokens;
+                }
+                ++u;
+            }
+            if (u > seg) tokens.push_back({ TokenType::Type, seg, u - seg });
+            return tokens;
+        }
+    }
+
+    // 4. Header line: Key: Value
+    if (line[i] != L'{' && line[i] != L'[' && line[i] != L'"' && line[i] != L'}' && line[i] != L']') {
+        size_t colon = line.find(L':', i);
+        if (colon != std::wstring::npos && colon > i) {
+            bool validHeaderKey = true;
+            for (size_t k = i; k < colon; ++k) {
+                wchar_t ch = line[k];
+                if (!iswalnum(ch) && ch != L'-' && ch != L'_') {
+                    validHeaderKey = false;
+                    break;
+                }
+            }
+            if (validHeaderKey) {
+                tokens.push_back({ TokenType::Attribute, i, colon - i });
+                tokens.push_back({ TokenType::Operator, colon, 1 });
+                size_t v = colon + 1;
+                size_t seg = v;
+                while (v < len) {
+                    if (v + 1 < len && line[v] == L'{' && line[v + 1] == L'{') {
+                        if (v > seg) tokens.push_back({ TokenType::String, seg, v - seg });
+                        size_t closeV = line.find(L"}}", v + 2);
+                        size_t endV = (closeV == std::wstring::npos) ? len : (closeV + 2);
+                        tokens.push_back({ TokenType::Tag, v, endV - v });
+                        v = endV;
+                        seg = v;
+                        continue;
+                    }
+                    ++v;
+                }
+                if (v > seg) tokens.push_back({ TokenType::String, seg, v - seg });
+                return tokens;
+            }
+        }
+    }
+
+    // 5. Fallback (e.g. JSON body lines): highlight {{vars}}, strings, numbers, punctuation
+    while (i < len) {
+        if (iswspace(line[i])) { ++i; continue; }
+        if (i + 1 < len && line[i] == L'{' && line[i + 1] == L'{') {
+            size_t closeV = line.find(L"}}", i + 2);
+            size_t endV = (closeV == std::wstring::npos) ? len : (closeV + 2);
+            tokens.push_back({ TokenType::Tag, i, endV - i });
+            i = endV;
+            continue;
+        }
+        if (line[i] == L'"') {
+            size_t st = i++;
+            while (i < len && line[i] != L'"') {
+                if (line[i] == L'\\' && i + 1 < len) i += 2;
+                else ++i;
+            }
+            if (i < len) ++i;
+            tokens.push_back({ TokenType::String, st, i - st });
+            continue;
+        }
+        if (iswdigit(line[i]) || (line[i] == L'-' && i + 1 < len && iswdigit(line[i + 1]))) {
+            size_t st = i++;
+            while (i < len && (iswdigit(line[i]) || line[i] == L'.')) ++i;
+            tokens.push_back({ TokenType::Number, st, i - st });
+            continue;
+        }
+        tokens.push_back({ TokenType::Operator, i, 1 });
+        ++i;
+    }
+    return tokens;
+}
+
 std::vector<SyntaxToken> SyntaxLexer::TokenizeLine(const std::wstring& line, const std::wstring& ext) const {
     std::wstring lowerExt = phide::plugin::PluginManager::Instance().ResolveLanguageAlias(ext);
     for (auto& c : lowerExt) c = towlower(c);
@@ -402,6 +533,10 @@ std::vector<SyntaxToken> SyntaxLexer::TokenizeLine(const std::wstring& line, con
     }
     if (lowerExt == L".sql" || lowerExt == L"sql") {
         return TokenizeSqlLine(line);
+    }
+    if (lowerExt == L".http" || lowerExt == L"http" ||
+        lowerExt == L".rest" || lowerExt == L"rest") {
+        return TokenizeHttpLine(line);
     }
 
     std::vector<SyntaxToken> tokens;
@@ -592,6 +727,34 @@ std::vector<SyntaxToken> SyntaxLexer::TokenizeLine(const std::wstring& line, con
         }
 
         // 9. Numeric Literals
+        // 8b. Inline Regex Literal Sub-Token Colorizer (#12 Wave 2)
+        if (line[i] == L'/' &&
+            (lowerExt == L".js" || lowerExt == L"js" || lowerExt == L".jsx" || lowerExt == L"jsx" ||
+             lowerExt == L".ts" || lowerExt == L"ts" || lowerExt == L".tsx" || lowerExt == L"tsx" ||
+             lowerExt == L".mjs" || lowerExt == L".cjs" || lowerExt == L".mts")) {
+            size_t probe = (i + 1 < len) ? (i + 1) : i;
+            auto det = RegexLabEngine::DetectAt(line, 0, probe);
+            if (det.valid && det.startCol == i && det.endCol > det.startCol) {
+                auto subSpans = RegexLabEngine::TokenizeRegexSubSpans(line, det.startCol, det.endCol - det.startCol);
+                for (const auto& sp : subSpans) {
+                    TokenType tt = TokenType::String;
+                    switch (sp.kind) {
+                        case RegexSubTokenKind::Delimiter:   tt = TokenType::Operator; break;
+                        case RegexSubTokenKind::CharClass:   tt = TokenType::Tag; break;
+                        case RegexSubTokenKind::Quantifier:  tt = TokenType::Number; break;
+                        case RegexSubTokenKind::Anchor:      tt = TokenType::Keyword; break;
+                        case RegexSubTokenKind::GroupParen:  tt = TokenType::Operator; break;
+                        case RegexSubTokenKind::EscapeSeq:   tt = TokenType::Attribute; break;
+                        case RegexSubTokenKind::PatternText:
+                        default:                             tt = TokenType::String; break;
+                    }
+                    tokens.push_back({ tt, sp.startCol, sp.length });
+                }
+                i = det.endCol;
+                continue;
+            }
+        }
+
         if (iswdigit(line[i])) {
             size_t start = i++;
             while (i < len && (iswalnum(line[i]) || line[i] == L'.')) ++i;

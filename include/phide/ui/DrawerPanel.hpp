@@ -48,6 +48,11 @@ struct DrawerTreeItem {
     int depth = 0;
     bool isFolder = false;
     bool isExpanded = true;
+    bool isNestedParent = false;
+    bool isNestedChild = false;
+    int nestedCount = 0;
+    bool isPinnedHeader = false;
+    bool isPinnedFavorite = false;
     D2D1_RECT_F bounds{};
 };
 
@@ -468,6 +473,12 @@ public:
     void ClearGitLoading() noexcept { m_isGitLoading.store(false); m_isCommitting.store(false); m_isSyncing.store(false); m_isDiffLoading.store(false); }
     void SetDiffLoading(bool loading) noexcept { m_isDiffLoading.store(loading); }
     [[nodiscard]] bool IsDiffLoading() const noexcept { return m_isDiffLoading.load(); }
+
+    void SetOnCompareTwoCommits(std::function<void(const std::wstring&, const std::wstring&)> cb) {
+        m_onCompareTwoCommits = std::move(cb);
+    }
+    [[nodiscard]] bool IsGitGraphFilterFocused() const noexcept { return m_gitGraphFilterFocused; }
+    void ClearGitGraphFilterFocus() noexcept { m_gitGraphFilterFocused = false; }
     static std::string GenerateContextAwareGitignore(const std::wstring& rootDir);
     static void EnsureContextAwareGitignore(const std::wstring& rootDir);
     [[nodiscard]] bool IsGitRefreshing() const noexcept { return m_isGitRefreshing.load(); }
@@ -876,6 +887,13 @@ public:
      * @brief Refreshes the tree contents from disk.
      */
     void RefreshTree();
+
+    void ToggleFileNesting();
+    [[nodiscard]] bool IsFileNestingEnabled() const noexcept { return m_enableFileNesting; }
+    void TogglePinExplorerFile(const std::wstring& filePath);
+    [[nodiscard]] bool IsExplorerFilePinned(const std::wstring& filePath) const;
+    void LoadPinnedExplorerFiles();
+    void SavePinnedExplorerFiles() const;
 
     /**
      * @brief Handles mouse wheel scrolling across directory tree entries or search results.
@@ -1713,6 +1731,14 @@ private:
     int m_hoveredGitChangeIdx = -1;
     int m_hoveredGitCommitIdx = -1;
 
+    // #6 Git Graph Live Filter Bar & Two-Commit Compare
+    bool m_gitGraphFilterOpen = false;
+    bool m_gitGraphFilterFocused = false;
+    std::wstring m_gitGraphFilterQuery;
+    D2D1_RECT_F m_gitGraphFilterToggleBounds{};
+    D2D1_RECT_F m_gitGraphFilterInputBounds{};
+    std::function<void(const std::wstring&, const std::wstring&)> m_onCompareTwoCommits;
+
     void DetectProjectLanguages();
     void RebuildVisibleItems();
     void AddDirectoryChildren(const std::wstring& dirPath, int depth);
@@ -1721,13 +1747,19 @@ private:
         const std::wstring& dirPath, int depth,
         const std::set<std::wstring>& expandedDirs,
         bool hasPy, bool hasPhp, bool hasNode, bool hideDotfiles,
-        std::vector<DrawerTreeItem>& outItems);
+        std::vector<DrawerTreeItem>& outItems,
+        bool enableFileNesting = true,
+        const std::set<std::wstring>* expandedNestedParents = nullptr);
     static void PopulateTreeItemsInto(
         const std::wstring& openFolderPath,
         const std::vector<workspace::WorkspaceFolderEntry>& extraRoots,
         const std::set<std::wstring>& expandedDirs,
         bool hasPy, bool hasPhp, bool hasNode, bool hideDotfiles,
-        std::vector<DrawerTreeItem>& outItems);
+        std::vector<DrawerTreeItem>& outItems,
+        bool enableFileNesting = true,
+        const std::set<std::wstring>* expandedNestedParents = nullptr,
+        const std::vector<std::wstring>* pinnedFiles = nullptr,
+        bool pinnedSectionExpanded = true);
     static std::wstring GetIconForFile(const std::wstring& filename, bool isDir, bool isExpanded);
 
     bool m_hasOpenFolder = false;
@@ -1755,6 +1787,10 @@ private:
     void InitializeCourseCurriculum(const std::wstring& courseId, const std::wstring& courseTitle);
 
     std::set<std::wstring> m_expandedDirs;
+    bool m_enableFileNesting = true;
+    bool m_pinnedSectionExpanded = true;
+    std::set<std::wstring> m_expandedNestedParents;
+    std::vector<std::wstring> m_pinnedExplorerFiles;
     std::vector<DrawerTreeItem> m_visibleItems;
     size_t m_scrollIndex = 0;           ///< Vertical scroll index for tree items
     size_t m_lastExplorerVisibleSlots = 0; ///< Last rendered Explorer tree slot capacity

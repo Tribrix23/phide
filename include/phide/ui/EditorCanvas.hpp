@@ -63,6 +63,9 @@ struct LineColorSpan {
     D2D1_COLOR_F color{ 0.0f, 0.0f, 0.0f, 1.0f };
     ColorFormat format{ ColorFormat::Hex };
     bool hasAlpha = false;
+    bool hasSecondaryColor = false;
+    D2D1_COLOR_F secondaryColor{ 0.0f, 0.0f, 0.0f, 1.0f };
+    std::wstring cssVarName;
 };
 
 /**
@@ -1104,7 +1107,7 @@ public:
     D2D1_RECT_F m_lastExtUninstallBtn{};
 
     struct CodeLensAction {
-        enum class ActionKind { Run, Debug, References, RunTest, DebugTest, AcceptCurrent, AcceptIncoming, AcceptBoth, OpenThreeWayMerge };
+        enum class ActionKind { Run, Debug, References, RunTest, DebugTest, AcceptCurrent, AcceptIncoming, AcceptBoth, OpenThreeWayMerge, HttpSend, HttpOpenInTester, HttpCopyCurl };
         ActionKind kind = ActionKind::Run;
         std::wstring symbolName;
         size_t conflictIdx = 0;
@@ -1115,6 +1118,29 @@ public:
     };
     std::vector<CodeLensAction> m_activeCodeLensActions;
     int m_hoveredCodeLensIdx = -1;
+
+    struct WorkspaceCssVarEntry {
+        D2D1_COLOR_F lightColor{};
+        D2D1_COLOR_F darkColor{};
+        bool hasDark = false;
+        std::wstring rawLight;
+        std::wstring rawDark;
+        std::wstring defFilePath;
+        size_t defLine0 = 0;
+    };
+    static void SetWorkspaceCssTokens(std::unordered_map<std::wstring, WorkspaceCssVarEntry> tokens);
+    static bool TryLookupWorkspaceCssToken(const std::wstring& varName, WorkspaceCssVarEntry& outEntry);
+    [[nodiscard]] const D2D1_RECT_F& GetRegexTestPillBounds() const noexcept { return m_regexTestPillBounds; }
+    [[nodiscard]] size_t GetRegexTestLine() const noexcept { return m_regexTestLine; }
+    [[nodiscard]] size_t GetRegexTestCol() const noexcept { return m_regexTestCol; }
+    [[nodiscard]] const std::wstring& GetRegexTestPattern() const noexcept { return m_regexTestPattern; }
+    [[nodiscard]] const std::wstring& GetRegexTestFlags() const noexcept { return m_regexTestFlags; }
+    D2D1_RECT_F m_regexTestPillBounds{};
+    size_t m_regexTestLine = 0;
+    size_t m_regexTestCol = 0;
+    std::wstring m_regexTestPattern;
+    std::wstring m_regexTestFlags;
+    uint64_t m_lastCssTokenEpoch = 0;
 
     [[nodiscard]] int HitTestCodeLens(POINT pt) const noexcept;
     [[nodiscard]] bool HasHoveredCodeLens() const noexcept { return m_hoveredCodeLensIdx >= 0; }
@@ -1524,12 +1550,29 @@ public:
     [[nodiscard]] bool IsBreadcrumbDropdownOpen() const noexcept { return m_breadcrumbDropdownOpen; }
     void DismissBreadcrumbDropdown() noexcept {
         m_breadcrumbDropdownOpen = false;
+        m_breadcrumbFilter.clear();
+        m_breadcrumbDropdownSelIdx = 0;
+        m_breadcrumbDropdownHoverIdx = -1;
+        m_breadcrumbDropdownScroll = 0;
+        m_breadcrumbAllItems.clear();
         m_breadcrumbDropdownItems.clear();
     }
     bool HandleBreadcrumbClick(POINT pt, const app::AppConfig& config,
                                const std::wstring& activeFilePath, const std::wstring& workspaceRoot,
                                std::wstring& outOpenFile, size_t& outJumpLine, size_t& outJumpCol,
-                               bool& outJumpInCurrentFile);
+                               bool& outJumpInCurrentFile, size_t currentCaretLine = 0);
+    bool HandleBreadcrumbMouseMove(POINT pt);
+    bool HandleBreadcrumbMouseWheel(POINT pt, short delta);
+    [[nodiscard]] bool HitTestBreadcrumbSegmentOrDropdown(POINT pt) const noexcept;
+    bool HandleBreadcrumbKeyDown(WPARAM vk, const std::wstring& activeFilePath,
+                                 std::wstring& outOpenFile, size_t& outJumpLine, size_t& outJumpCol,
+                                 bool& outJumpInCurrentFile);
+    bool HandleBreadcrumbChar(wchar_t ch);
+
+    void SetSplitLockScroll(bool locked) noexcept { m_splitLockScroll = locked; }
+    [[nodiscard]] bool GetSplitLockScroll() const noexcept { return m_splitLockScroll; }
+    [[nodiscard]] const D2D1_RECT_F& GetSplitLockScrollBtnBounds() const noexcept { return m_rcSplitLockScrollBtn; }
+    [[nodiscard]] const D2D1_RECT_F& GetSplitSwapPanesBtnBounds() const noexcept { return m_rcSplitSwapPanesBtn; }
 
     InlineFindBarState& GetFindBar() noexcept { return m_findBar; }
     const InlineFindBarState& GetFindBar() const noexcept { return m_findBar; }
@@ -1570,13 +1613,13 @@ public:
     RenameAction HandleRenameClick(POINT pt);
     RenameAction HandleRenameKeyDown(WPARAM vk);
     bool HandleRenameChar(wchar_t ch);
+    void RenderBreadcrumbDropdown(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfig& config, float clientHeight);
 
 private:
     /// Shared tab/drag-pill icon renderer covering special views, folders, Python bitmaps, and Seti/Lucide file icons.
     void DrawTabDocumentIcon(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfig& config,
                              const D2D1_RECT_F& iconBounds, const editor::OpenDocument& doc,
                              const std::wstring& title, bool isActive);
-    void RenderBreadcrumbDropdown(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfig& config, float clientHeight);
     void RenderInlineFindBar(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfig& config);
     void RenderInlinePeekPanel(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfig& config, float clientHeight);
     void RenderInlineRenameWidget(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfig& config, float clientHeight);
@@ -1672,7 +1715,12 @@ private:
     bool m_breadcrumbDropdownOpen = false;
     int m_breadcrumbDropdownSegIdx = -1;
     bool m_breadcrumbDropdownForSymbols = false;
+    int m_breadcrumbDropdownSelIdx = 0;
+    int m_breadcrumbDropdownHoverIdx = -1;
+    int m_breadcrumbDropdownScroll = 0;
+    std::wstring m_breadcrumbFilter;
     D2D1_RECT_F m_rcBreadcrumbDropdown{};
+    std::vector<BreadcrumbDropdownItem> m_breadcrumbAllItems;
     std::vector<BreadcrumbDropdownItem> m_breadcrumbDropdownItems;
 
     InlineFindBarState m_findBar;
@@ -1682,6 +1730,9 @@ private:
     SignatureHelpPopupState m_sigHelpPopup;
     CodeActionMenuState m_codeActionMenu;
     bool m_inMultiPaneRender = false;
+    bool m_splitLockScroll = false;
+    D2D1_RECT_F m_rcSplitLockScrollBtn{};
+    D2D1_RECT_F m_rcSplitSwapPanesBtn{};
 
     // #28 Test Explorer state
     std::vector<phide::dev::TestItem> m_testItems;

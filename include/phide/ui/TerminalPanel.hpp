@@ -233,6 +233,22 @@ struct TerminalSelection {
 };
 
 /**
+ * @brief Represents a tracked command execution block for Command Decorations (#10).
+ */
+struct TerminalCommandBlock {
+    size_t startLine = 0;
+    size_t endLine = 0;
+    uint64_t startTick = 0;
+    uint64_t endTick = 0;
+    int exitCode = 0;
+    bool completed = false;
+    std::wstring commandText;
+    D2D1_RECT_F rowBounds{};
+    D2D1_RECT_F copyBtnBounds{};
+    D2D1_RECT_F rerunBtnBounds{};
+};
+
+/**
  * @brief Represents an interactive terminal tab session.
  */
 struct TerminalTab {
@@ -299,6 +315,10 @@ struct TerminalTab {
     std::thread exitWatcherThread;
 
     std::vector<TerminalLine> lines;
+    std::vector<TerminalCommandBlock> commandBlocks;
+    void BeginCommandBlock(const std::wstring& cmd);
+    void UpdateCommandBlockTracking();
+    void UpdateCommandBlockTrackingLocked();
     std::wstring currentInputLine;
     int inputCursorCol = 0;
     float scrollOffsetY = 0.0f;
@@ -782,6 +802,9 @@ private:
     bool m_hoverClearConsole = false;
     mutable std::vector<TerminalUrlHit> m_visibleUrls;
     mutable std::vector<TerminalProblemHit> m_visibleProblemLinks;
+    mutable int m_hoveredCmdBlockIdx = -1;
+    int m_cmdBlockNavIdx = -1;
+    POINT m_lastMousePt{ -1, -1 };
     std::function<void(const phide::dev::ProblemMatch&)> m_onProblemMatched;
     std::function<void(const std::wstring& filePath, int line1, int col1)> m_onOpenProblemLink;
 

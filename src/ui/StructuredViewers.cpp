@@ -486,6 +486,183 @@ void StructuredViewerState::SortCsvColumn(int colIdx) {
         csvSortAsc = true;
     }
     RebuildCsvFilter();
+    std::wstring stats = ComputeCsvColumnStats(colIdx);
+    if (!stats.empty()) statusMessage = stats;
+}
+
+std::wstring StructuredViewerState::ComputeCsvColumnStats(int colIdx) const {
+    if (colIdx < 0 || static_cast<size_t>(colIdx) >= csvHeaders.size()) return {};
+    const size_t col = static_cast<size_t>(colIdx);
+    size_t nonEmpty = 0, numCount = 0;
+    double sum = 0.0, mn = 0.0, mx = 0.0;
+    std::vector<std::wstring> uniqSample;
+    for (uint32_t rIdx : csvViewIndices) {
+        if (rIdx >= csvRows.size() || col >= csvRows[rIdx].size()) continue;
+        const std::wstring& cell = csvRows[rIdx][col];
+        if (cell.empty()) continue;
+        ++nonEmpty;
+        double v = 0.0;
+        if (TryParseNumber(cell, v)) {
+            if (numCount == 0) { mn = mx = v; }
+            else { mn = (std::min)(mn, v); mx = (std::max)(mx, v); }
+            sum += v;
+            ++numCount;
+        }
+        if (uniqSample.size() < 256 && std::find(uniqSample.begin(), uniqSample.end(), cell) == uniqSample.end()) {
+            uniqSample.push_back(cell);
+        }
+    }
+    wchar_t buf[256]{};
+    if (numCount > 0 && numCount == nonEmpty) {
+        swprintf_s(buf, L"%s: n=%zu | Sum=%.4g | Avg=%.4g | Min=%.4g | Max=%.4g",
+                   csvHeaders[col].c_str(), numCount, sum, sum / static_cast<double>(numCount), mn, mx);
+    } else {
+        swprintf_s(buf, L"%s: %zu rows | %zu%s unique",
+                   csvHeaders[col].c_str(), nonEmpty, uniqSample.size(), uniqSample.size() >= 256 ? L"+" : L"");
+    }
+    return buf;
+}
+
+std::wstring StructuredViewerState::BuildCsvSqlInsertExport() const {
+    if (csvHeaders.empty()) return {};
+    std::wstring table = std::filesystem::path(filePath).stem().wstring();
+    if (table.empty()) table = L"imported_table";
+    for (wchar_t& c : table) if (!::iswalnum(c)) c = L'_';
+
+    std::wstring cols;
+    for (size_t c = 0; c < csvHeaders.size(); ++c) {
+        if (c > 0) cols += L", ";
+        cols += csvHeaders[c];
+    }
+    std::wstring out;
+    const size_t cap = (std::min)(csvViewIndices.size(), size_t(500));
+    for (size_t r = 0; r < cap; ++r) {
+        const auto& row = csvRows[csvViewIndices[r]];
+        out += L"INSERT INTO " + table + L" (" + cols + L") VALUES (";
+        for (size_t c = 0; c < csvHeaders.size(); ++c) {
+            if (c > 0) out += L", ";
+            std::wstring val = (c < row.size()) ? row[c] : L"";
+            double num = 0.0;
+            if (val.empty()) {
+                out += L"NULL";
+            } else if (TryParseNumber(val, num)) {
+                out += val;
+            } else {
+                std::wstring esc;
+                for (wchar_t ch : val) {
+                    if (ch == L'\'') esc += L"''";
+                    else esc.push_back(ch);
+                }
+                out += L"'" + esc + L"'";
+            }
+        }
+        out += L");\n";
+    }
+    return out;
+}
+
+std::wstring StructuredViewerState::BuildCsvMarkdownExport() const {
+    if (csvHeaders.empty()) return {};
+    std::wstring out = L"| ";
+    std::wstring sep = L"| ";
+    for (size_t c = 0; c < csvHeaders.size(); ++c) {
+        out += csvHeaders[c] + L" | ";
+        sep += L"--- | ";
+    }
+    out += L"\n" + sep + L"\n";
+    const size_t cap = (std::min)(csvViewIndices.size(), size_t(250));
+    for (size_t r = 0; r < cap; ++r) {
+        const auto& row = csvRows[csvViewIndices[r]];
+        out += L"| ";
+        for (size_t c = 0; c < csvHeaders.size(); ++c) {
+            std::wstring v = (c < row.size()) ? row[c] : L"";
+            for (wchar_t& ch : v) if (ch == L'|' || ch == L'\n' || ch == L'\r') ch = L' ';
+            out += v + L" | ";
+        }
+        out += L"\n";
+    }
+    return out;
+}
+
+std::wstring StructuredViewerState::BuildSelectedJsonPath() const {
+    if (jsonSelectedVisIdx < 0 || static_cast<size_t>(jsonSelectedVisIdx) >= jsonVisibleIndices.size()) {
+        return L"$";
+    }
+    uint32_t cur = jsonVisibleIndices[static_cast<size_t>(jsonSelectedVisIdx)];
+    std::vector<std::wstring> parts;
+    while (cur < jsonNodes.size()) {
+        const auto& nd = jsonNodes[cur];
+        if (nd.parentIdx < 0) break;
+        if (!nd.key.empty() && nd.key[0] == L'[') parts.push_back(nd.key);
+        else parts.push_back(L"." + nd.key);
+        cur = static_cast<uint32_t>(nd.parentIdx);
+    }
+    std::wstring path = L"$";
+    for (auto it = parts.rbegin(); it != parts.rend(); ++it) path += *it;
+    return path;
+}
+
+std::wstring StructuredViewerState::BuildSelectedJsonTsInterface() const {
+    if (jsonNodes.empty()) return {};
+    uint32_t rootIdx = 0;
+    if (jsonSelectedVisIdx >= 0 && static_cast<size_t>(jsonSelectedVisIdx) < jsonVisibleIndices.size()) {
+        rootIdx = jsonVisibleIndices[static_cast<size_t>(jsonSelectedVisIdx)];
+    }
+    std::wstring ifaceName = L"RootObject";
+    if (rootIdx < jsonNodes.size() && !jsonNodes[rootIdx].key.empty() && jsonNodes[rootIdx].key[0] != L'[') {
+        ifaceName = jsonNodes[rootIdx].key;
+        if (!ifaceName.empty()) ifaceName[0] = static_cast<wchar_t>(::towupper(ifaceName[0]));
+    }
+    std::wstring ts = L"export interface " + ifaceName + L" {\n";
+    for (size_t i = rootIdx + 1; i < jsonNodes.size(); ++i) {
+        if (jsonNodes[i].parentIdx != static_cast<int>(rootIdx)) continue;
+        std::wstring tsType = L"unknown";
+        switch (jsonNodes[i].kind) {
+            case 0: tsType = L"Record<string, unknown>"; break;
+            case 1: tsType = L"unknown[]"; break;
+            case 2: tsType = L"string"; break;
+            case 3: tsType = L"number"; break;
+            case 4: tsType = L"boolean"; break;
+            case 5: tsType = L"null"; break;
+        }
+        ts += L"  " + jsonNodes[i].key + L": " + tsType + L";\n";
+    }
+    ts += L"}\n";
+    return ts;
+}
+
+std::wstring StructuredViewerState::BuildHexInspectorLine() const {
+    if (hexSelectedOffset < 0) {
+        return L"Click any hex row to inspect multi-type values (int8/16/32/64, float32/64, UTC Epoch)";
+    }
+    uint64_t off = static_cast<uint64_t>(hexSelectedOffset);
+    if (off < hexWindowOffset || off >= hexWindowOffset + hexWindowBytes.size()) {
+        return L"Offset out of loaded 32 KB window";
+    }
+    size_t idx = static_cast<size_t>(off - hexWindowOffset);
+    size_t avail = hexWindowBytes.size() - idx;
+    auto readBytes = [&](size_t n, uint8_t* dst) {
+        for (size_t k = 0; k < n; ++k) {
+            dst[k] = hexBigEndian ? hexWindowBytes[idx + (n - 1 - k)] : hexWindowBytes[idx + k];
+        }
+    };
+    wchar_t buf[360]{};
+    uint8_t u8 = hexWindowBytes[idx];
+    int8_t i8 = static_cast<int8_t>(u8);
+    int16_t i16 = 0;
+    int32_t i32 = 0;
+    float f32 = 0.0f;
+    uint64_t u64 = 0;
+    if (avail >= 2) { uint8_t b[2]{}; readBytes(2, b); std::memcpy(&i16, b, 2); }
+    if (avail >= 4) { uint8_t b[4]{}; readBytes(4, b); std::memcpy(&i32, b, 4); std::memcpy(&f32, b, 4); }
+    if (avail >= 8) { uint8_t b[8]{}; readBytes(8, b); std::memcpy(&u64, b, 8); }
+    swprintf_s(buf, L"@0x%llX (%s)  u8:%u  i8:%d  i16:%d  i32:%d  f32:%.4g  u64:%llu",
+               static_cast<unsigned long long>(off),
+               hexBigEndian ? L"BE" : L"LE",
+               static_cast<unsigned>(u8), static_cast<int>(i8),
+               static_cast<int>(i16), i32, f32,
+               static_cast<unsigned long long>(u64));
+    return buf;
 }
 
 bool StructuredViewerState::ParseJsonText(const std::wstring& text) {
@@ -1041,16 +1218,27 @@ void StructuredViewRenderer::Render(ID2D1RenderTarget* pRT, Theme& theme, const 
         leftX += w + config.ScaleF(6.0f);
     };
 
+    state.rcBtnAction1 = {};
+    state.rcBtnAction2 = {};
+    state.rcBtnAction3 = {};
+    state.rcBtnAction4 = {};
+    state.rcBtnAction5 = {};
+
     if (state.mode == StructuredViewMode::HexBinary) {
         pushActionBtn(state.rcBtnAction1, L"Find Next", config.ScaleF(74.0f), false);
         pushActionBtn(state.rcBtnAction2, L"Go Offset", config.ScaleF(74.0f), false);
         pushActionBtn(state.rcBtnAction3, L"< Page", config.ScaleF(58.0f), false);
         pushActionBtn(state.rcBtnAction4, L"Page >", config.ScaleF(58.0f), false);
+        pushActionBtn(state.rcBtnAction5, state.hexBigEndian ? L"BE" : L"LE", config.ScaleF(36.0f), state.hexBigEndian);
     } else if (state.mode == StructuredViewMode::CsvTable) {
         pushActionBtn(state.rcBtnAction1, L"Reset Sort", config.ScaleF(78.0f), state.csvSortCol >= 0);
+        pushActionBtn(state.rcBtnAction2, L"SQL INSERT", config.ScaleF(84.0f), false);
+        pushActionBtn(state.rcBtnAction3, L"Markdown", config.ScaleF(74.0f), false);
     } else if (state.mode == StructuredViewMode::JsonTree) {
         pushActionBtn(state.rcBtnAction1, L"Expand All", config.ScaleF(78.0f), false);
         pushActionBtn(state.rcBtnAction2, L"Collapse", config.ScaleF(68.0f), false);
+        pushActionBtn(state.rcBtnAction3, L"Copy $.Path", config.ScaleF(84.0f), false);
+        pushActionBtn(state.rcBtnAction4, L"Copy TS Type", config.ScaleF(92.0f), false);
     } else if (state.mode == StructuredViewMode::LogTail) {
         pushActionBtn(state.rcBtnAction1, state.logFollow ? L"Follow: ON" : L"Follow: OFF", config.ScaleF(86.0f), state.logFollow);
         pushActionBtn(state.rcBtnAction2, state.logRegex ? L"Regex: ON" : L"Regex", config.ScaleF(68.0f), state.logRegex);
@@ -1103,7 +1291,9 @@ void StructuredViewRenderer::RenderHexBinary(ID2D1RenderTarget* pRT, Theme& them
     }
 
     float curY = rcHdr.bottom + config.ScaleF(2.0f);
-    size_t visibleCap = static_cast<size_t>((std::max)(1.0f, (vp.bottom - curY) / rowH)) + 1;
+    const float inspectorH = config.ScaleF(24.0f);
+    const float listBottom = (std::max)(curY + rowH, vp.bottom - inspectorH);
+    size_t visibleCap = static_cast<size_t>((std::max)(1.0f, (listBottom - curY) / rowH)) + 1;
     wchar_t lineBuf[128]{};
     const wchar_t hexDigits[] = L"0123456789ABCDEF";
 
@@ -1150,6 +1340,18 @@ void StructuredViewRenderer::RenderHexBinary(ID2D1RenderTarget* pRT, Theme& them
                           theme.brushTextPrimary.Get());
         }
         curY += rowH;
+        if (curY + rowH > listBottom) break;
+    }
+
+    // Bottom Hex Data Inspector Strip (#11)
+    D2D1_RECT_F rcInsp = D2D1::RectF(vp.left, listBottom, vp.right, vp.bottom);
+    if (m_pHeaderBgBrush) pRT->FillRectangle(rcInsp, m_pHeaderBgBrush.Get());
+    if (m_pGridLineBrush) pRT->DrawLine(D2D1::Point2F(rcInsp.left, rcInsp.top), D2D1::Point2F(rcInsp.right, rcInsp.top), m_pGridLineBrush.Get(), 1.0f);
+    std::wstring inspTxt = state.BuildHexInspectorLine();
+    if (pCode && theme.brushBrandAccent) {
+        pRT->DrawText(inspTxt.c_str(), static_cast<UINT32>(inspTxt.size()), pCode,
+                      D2D1::RectF(rcInsp.left + padX, rcInsp.top + config.ScaleF(3.0f), rcInsp.right - padX, rcInsp.bottom),
+                      theme.brushBrandAccent.Get());
     }
 }
 
@@ -1291,6 +1493,18 @@ void StructuredViewRenderer::RenderJsonTree(ID2D1RenderTarget* pRT, Theme& theme
                           vBrush);
         }
         curY += rowH;
+        if (curY + rowH > vp.bottom - config.ScaleF(24.0f)) break;
+    }
+
+    // Bottom JSONPath Breadcrumb Strip (#11)
+    D2D1_RECT_F rcJp = D2D1::RectF(vp.left, vp.bottom - config.ScaleF(24.0f), vp.right, vp.bottom);
+    if (m_pHeaderBgBrush) pRT->FillRectangle(rcJp, m_pHeaderBgBrush.Get());
+    if (m_pGridLineBrush) pRT->DrawLine(D2D1::Point2F(rcJp.left, rcJp.top), D2D1::Point2F(rcJp.right, rcJp.top), m_pGridLineBrush.Get(), 1.0f);
+    std::wstring jpStr = L"Path: " + state.BuildSelectedJsonPath();
+    if (pCode && theme.brushBrandAccent) {
+        pRT->DrawText(jpStr.c_str(), static_cast<UINT32>(jpStr.size()), pCode,
+                      D2D1::RectF(rcJp.left + padX, rcJp.top + config.ScaleF(3.0f), rcJp.right - padX, rcJp.bottom),
+                      theme.brushBrandAccent.Get());
     }
 }
 
@@ -1344,6 +1558,24 @@ bool StructuredViewRenderer::HandleLButtonDown(POINT clientPt, StructuredViewerS
     }
     state.filterFocused = false;
 
+    auto copyToClip = [](const std::wstring& txt) {
+        if (txt.empty() || !OpenClipboard(nullptr)) return;
+        EmptyClipboard();
+        const size_t bytes = (txt.size() + 1) * sizeof(wchar_t);
+        HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if (hg) {
+            void* ptr = GlobalLock(hg);
+            if (ptr) {
+                std::memcpy(ptr, txt.c_str(), bytes);
+                GlobalUnlock(hg);
+                SetClipboardData(CF_UNICODETEXT, hg);
+            } else {
+                GlobalFree(hg);
+            }
+        }
+        CloseClipboard();
+    };
+
     if (PtInRectF(clientPt, state.rcBtnAction1)) {
         if (state.mode == StructuredViewMode::HexBinary) {
             state.SearchHexPattern(state.filterText);
@@ -1363,6 +1595,12 @@ bool StructuredViewRenderer::HandleLButtonDown(POINT clientPt, StructuredViewerS
     if (PtInRectF(clientPt, state.rcBtnAction2)) {
         if (state.mode == StructuredViewMode::HexBinary) {
             state.JumpToHexOffsetInput(state.filterText);
+        } else if (state.mode == StructuredViewMode::CsvTable) {
+            std::wstring sql = state.BuildCsvSqlInsertExport();
+            if (!sql.empty()) {
+                copyToClip(sql);
+                state.statusMessage = L"Copied SQL INSERT statements to clipboard";
+            }
         } else if (state.mode == StructuredViewMode::JsonTree) {
             state.SetJsonExpandAll(false);
         } else if (state.mode == StructuredViewMode::LogTail) {
@@ -1377,18 +1615,41 @@ bool StructuredViewRenderer::HandleLButtonDown(POINT clientPt, StructuredViewerS
                           ? (state.hexWindowOffset - StructuredViewerState::kHexPageBytes) : 0;
             state.LoadHexPage(state.filePath, back);
             state.scrollRow = static_cast<size_t>(state.hexWindowOffset / StructuredViewerState::kHexBytesPerRow);
+        } else if (state.mode == StructuredViewMode::CsvTable) {
+            std::wstring md = state.BuildCsvMarkdownExport();
+            if (!md.empty()) {
+                copyToClip(md);
+                state.statusMessage = L"Copied Markdown table to clipboard";
+            }
+        } else if (state.mode == StructuredViewMode::JsonTree) {
+            std::wstring jp = state.BuildSelectedJsonPath();
+            copyToClip(jp);
+            state.statusMessage = L"Copied " + jp;
         } else if (state.mode == StructuredViewMode::LogTail) {
             state.logLevelFilter = (state.logLevelFilter + 1) % 4;
             state.RebuildLogFilter();
         }
         return true;
     }
-    if (PtInRectF(clientPt, state.rcBtnAction4) && state.mode == StructuredViewMode::HexBinary) {
-        uint64_t next = state.hexWindowOffset + StructuredViewerState::kHexPageBytes;
-        if (next < state.hexTotalSize) {
-            state.LoadHexPage(state.filePath, next);
-            state.scrollRow = static_cast<size_t>(state.hexWindowOffset / StructuredViewerState::kHexBytesPerRow);
+    if (PtInRectF(clientPt, state.rcBtnAction4)) {
+        if (state.mode == StructuredViewMode::HexBinary) {
+            uint64_t next = state.hexWindowOffset + StructuredViewerState::kHexPageBytes;
+            if (next < state.hexTotalSize) {
+                state.LoadHexPage(state.filePath, next);
+                state.scrollRow = static_cast<size_t>(state.hexWindowOffset / StructuredViewerState::kHexBytesPerRow);
+            }
+            return true;
+        } else if (state.mode == StructuredViewMode::JsonTree) {
+            std::wstring ts = state.BuildSelectedJsonTsInterface();
+            if (!ts.empty()) {
+                copyToClip(ts);
+                state.statusMessage = L"Copied TypeScript interface to clipboard";
+            }
+            return true;
         }
+    }
+    if (PtInRectF(clientPt, state.rcBtnAction5) && state.mode == StructuredViewMode::HexBinary) {
+        state.hexBigEndian = !state.hexBigEndian;
         return true;
     }
 
@@ -1507,7 +1768,8 @@ LPCWSTR StructuredViewRenderer::GetCursorForPoint(POINT clientPt, const Structur
         PtInRectF(clientPt, state.rcBtnAction1) ||
         PtInRectF(clientPt, state.rcBtnAction2) ||
         PtInRectF(clientPt, state.rcBtnAction3) ||
-        PtInRectF(clientPt, state.rcBtnAction4)) {
+        PtInRectF(clientPt, state.rcBtnAction4) ||
+        PtInRectF(clientPt, state.rcBtnAction5)) {
         return IDC_HAND;
     }
     if (state.mode == StructuredViewMode::CsvTable) {

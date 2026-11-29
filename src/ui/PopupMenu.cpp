@@ -910,6 +910,11 @@ void PopupMenu::BuildContextMenuItems(bool isFolder, const std::wstring& targetP
         m_items.push_back({ MenuActionId::None,                 L"",                                     L"",                    true,  false, false, false, {}, {} });
         m_items.push_back({ MenuActionId::CtxGitStage,          L"Stage Changes (Git)" + multiSuffix,    L"",                    false, false, false, hasTarget, {}, {} });
         m_items.push_back({ MenuActionId::CtxGitUnstage,        L"Unstage Changes (Git)" + multiSuffix,  L"",                    false, false, false, hasTarget, {}, {} });
+        m_items.push_back({ MenuActionId::None,                 L"",                                     L"",                    true,  false, false, false, {}, {} });
+        if (!isFolder && hasTarget && !isMulti) {
+            m_items.push_back({ MenuActionId::CtxTogglePinTop,  L"Pin / Unpin in Favorites Strip",       L"",                    false, false, false, true, {}, {} });
+        }
+        m_items.push_back({ MenuActionId::CtxToggleFileNesting, L"Toggle Smart File Nesting",            L"",                    false, false, false, true, {}, {} });
     };
 
     // 0. Undo and Redo actions (Image 1: Explorer Undo/Redo)
@@ -1408,6 +1413,16 @@ void PopupMenu::OpenTabContextMenu(float x, float y, const app::AppConfig& confi
     m_items.push_back({ MenuActionId::TabCloseSaved,       L"Close Saved",               L"",       false, false, false, canCloseSaved, {}, {} });
     m_items.push_back({ MenuActionId::None,                L"",                          L"",       true,  false, false, false, {}, {} });
     m_items.push_back({ MenuActionId::TabTogglePin,        isPinned ? L"Unpin Tab" : L"Pin Tab", L"", false, isPinned, false, true, {}, {} });
+    PopupMenuItem tabColorItem;
+    tabColorItem.actionId = MenuActionId::TabAccentCascade;
+    tabColorItem.label = L"Tab Color Accent";
+    tabColorItem.hasSubmenu = true;
+    tabColorItem.submenuItems.push_back({ MenuActionId::TabAccentNone,    L"None (Default)", L"", false, false, false, true, {}, {} });
+    tabColorItem.submenuItems.push_back({ MenuActionId::TabAccentBlue,    L"Blue",           L"", false, false, false, true, {}, {} });
+    tabColorItem.submenuItems.push_back({ MenuActionId::TabAccentEmerald, L"Emerald Green",  L"", false, false, false, true, {}, {} });
+    tabColorItem.submenuItems.push_back({ MenuActionId::TabAccentAmber,   L"Amber Gold",     L"", false, false, false, true, {}, {} });
+    tabColorItem.submenuItems.push_back({ MenuActionId::TabAccentPurple,  L"Purple",         L"", false, false, false, true, {}, {} });
+    m_items.push_back(std::move(tabColorItem));
     if (canToggleStructured) {
         m_items.push_back({ MenuActionId::ViewToggleStructured, L"Toggle Structured / Hex Viewer", L"", false, false, false, true, {}, {} });
     }

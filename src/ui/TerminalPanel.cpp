@@ -1502,8 +1502,96 @@ void TerminalTab::AppendOutput(const char* data, size_t length, bool isError, bo
         lastScannedLineIdx = lines.size() > 0 ? lines.size() - 1 : 0;
     }
 
+    UpdateCommandBlockTrackingLocked();
+
     if (onOutput) {
         onOutput();
+    }
+}
+
+void TerminalTab::BeginCommandBlock(const std::wstring& cmd) {
+    std::wstring trimmed = cmd;
+    while (!trimmed.empty() && (trimmed.front() == L' ' || trimmed.front() == L'\t' || trimmed.front() == L'\r' || trimmed.front() == L'\n')) {
+        trimmed.erase(trimmed.begin());
+    }
+    while (!trimmed.empty() && (trimmed.back() == L' ' || trimmed.back() == L'\t' || trimmed.back() == L'\r' || trimmed.back() == L'\n')) {
+        trimmed.pop_back();
+    }
+    std::lock_guard<std::mutex> lock(bufferMutex);
+    const uint64_t now = GetTickCount64();
+    if (!commandBlocks.empty() && !commandBlocks.back().completed) {
+        commandBlocks.back().completed = true;
+        commandBlocks.back().endTick = now;
+        commandBlocks.back().endLine = lines.empty() ? 0 : (lines.size() - 1);
+        if (hadExecutionErrorInCurrentCommand) {
+            commandBlocks.back().exitCode = 1;
+        }
+    }
+    if (trimmed.empty()) return;
+    TerminalCommandBlock blk;
+    blk.startLine = isConPty ? conPtyCursorLine : (lines.empty() ? 0 : (lines.size() - 1));
+    blk.endLine = blk.startLine;
+    blk.startTick = now;
+    blk.endTick = now;
+    blk.exitCode = 0;
+    blk.completed = false;
+    blk.commandText = std::move(trimmed);
+    commandBlocks.push_back(std::move(blk));
+    if (commandBlocks.size() > 120) {
+        commandBlocks.erase(commandBlocks.begin(), commandBlocks.begin() + (commandBlocks.size() - 120));
+    }
+}
+
+void TerminalTab::UpdateCommandBlockTracking() {
+    std::lock_guard<std::mutex> lock(bufferMutex);
+    UpdateCommandBlockTrackingLocked();
+}
+
+void TerminalTab::UpdateCommandBlockTrackingLocked() {
+    if (commandBlocks.empty() || lines.empty()) return;
+    auto& blk = commandBlocks.back();
+    blk.endLine = lines.size() - 1;
+    if (hadExecutionErrorInCurrentCommand && blk.exitCode == 0) {
+        blk.exitCode = 1;
+    }
+    for (size_t li = blk.startLine; li < lines.size(); ++li) {
+        const std::wstring& r = lines[li].rawText;
+        if (lines[li].hasProblemMatch) {
+            blk.exitCode = 1;
+        } else {
+            size_t posExit = r.find(L"Exit Code:");
+            if (posExit == std::wstring::npos) posExit = r.find(L"exit code ");
+            if (posExit == std::wstring::npos) posExit = r.find(L"exited with code ");
+            if (posExit != std::wstring::npos) {
+                size_t p = posExit;
+                while (p < r.size() && !iswdigit(r[p]) && r[p] != L'-') ++p;
+                if (p < r.size()) {
+                    try {
+                        int code = std::stoi(r.substr(p));
+                        if (code != 0) blk.exitCode = code;
+                    } catch (...) {}
+                }
+            }
+        }
+    }
+    if (!blk.completed && blk.endLine > blk.startLine) {
+        const std::wstring& tail = lines.back().rawText;
+        auto isPromptLine = [](const std::wstring& s) -> bool {
+            if (s.empty()) return false;
+            size_t len = s.size();
+            while (len > 0 && s[len - 1] == L' ') --len;
+            if (len == 0) return false;
+            std::wstring sub = s.substr(0, len);
+            if (sub.rfind(L"PS ", 0) == 0 && sub.back() == L'>') return true;
+            if (sub.size() >= 4 && iswalpha(sub[0]) && sub[1] == L':' && (sub[2] == L'\\' || sub[2] == L'/') && sub.back() == L'>') return true;
+            if ((sub.back() == L'$' || sub.back() == L'#') && sub.size() < 90 && sub.find(L'@') != std::wstring::npos) return true;
+            return false;
+        };
+        if (isPromptLine(tail) && (lines.back().rawText.back() == L' ' || lines.back().rawText.back() == L'>')) {
+            blk.completed = true;
+            blk.endTick = GetTickCount64();
+            if (blk.endLine > blk.startLine) blk.endLine -= 1;
+        }
     }
 }
 
@@ -4135,6 +4223,94 @@ void TerminalPanel::RenderSinglePane(ID2D1RenderTarget* pRT, Theme& theme, const
             }
         }
 
+        // Command Block gutter decoration + duration badge + hover Copy / Re-run actions (#10)
+        for (size_t bi = 0; bi < tab->commandBlocks.size(); ++bi) {
+            auto& blk = const_cast<TerminalCommandBlock&>(tab->commandBlocks[bi]);
+            if (blk.startLine != actualLineIdx) continue;
+            blk.rowBounds = D2D1::RectF(bounds.left, curY, bounds.right, curY + lineH);
+            blk.copyBtnBounds = {};
+            blk.rerunBtnBounds = {};
+
+            const float dotR = config.ScaleF(3.2f);
+            const float dotCx = bounds.left + (std::max)(config.ScaleF(5.5f), padX * 0.45f);
+            const float dotCy = curY + lineH * 0.5f;
+            D2D1_COLOR_F dotCol = !blk.completed
+                ? D2D1::ColorF(0.28f, 0.65f, 0.98f, 0.95f)
+                : (blk.exitCode == 0
+                    ? D2D1::ColorF(0.18f, 0.80f, 0.45f, 0.95f)
+                    : D2D1::ColorF(0.95f, 0.34f, 0.36f, 0.95f));
+            Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> dotBr;
+            pRT->CreateSolidColorBrush(dotCol, &dotBr);
+            if (dotBr) {
+                pRT->FillEllipse(D2D1::Ellipse(D2D1::Point2F(dotCx, dotCy), dotR, dotR), dotBr.Get());
+            }
+
+            const bool isHoveredBlk = (static_cast<int>(bi) == m_hoveredCmdBlockIdx) ||
+                (m_lastMousePt.x >= bounds.left && m_lastMousePt.x <= bounds.right &&
+                 m_lastMousePt.y >= curY && m_lastMousePt.y <= curY + lineH);
+
+            uint64_t elapsedMs = blk.completed
+                ? (blk.endTick >= blk.startTick ? (blk.endTick - blk.startTick) : 0)
+                : (GetTickCount64() >= blk.startTick ? (GetTickCount64() - blk.startTick) : 0);
+
+            float rightCursor = bounds.right - config.ScaleF(10.0f);
+            if (isHoveredBlk && termFmt) {
+                const float btnH = (std::max)(14.0f, lineH - config.ScaleF(2.0f));
+                const float btnY = curY + (lineH - btnH) * 0.5f;
+                const float rerunW = config.ScaleF(54.0f);
+                const float copyW = config.ScaleF(44.0f);
+                blk.rerunBtnBounds = D2D1::RectF(rightCursor - rerunW, btnY, rightCursor, btnY + btnH);
+                rightCursor -= (rerunW + config.ScaleF(4.0f));
+                blk.copyBtnBounds = D2D1::RectF(rightCursor - copyW, btnY, rightCursor, btnY + btnH);
+                rightCursor -= (copyW + config.ScaleF(6.0f));
+
+                Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> pillBg, pillRim;
+                pRT->CreateSolidColorBrush(theme.IsDarkMode() ? D2D1::ColorF(0.18f, 0.21f, 0.27f, 0.92f) : D2D1::ColorF(0.90f, 0.92f, 0.96f, 0.95f), &pillBg);
+                pRT->CreateSolidColorBrush(theme.IsDarkMode() ? D2D1::ColorF(0.35f, 0.42f, 0.55f, 0.70f) : D2D1::ColorF(0.62f, 0.68f, 0.78f, 0.75f), &pillRim);
+                if (pillBg) {
+                    pRT->FillRoundedRectangle(D2D1::RoundedRect(blk.copyBtnBounds, config.ScaleF(3.0f), config.ScaleF(3.0f)), pillBg.Get());
+                    pRT->FillRoundedRectangle(D2D1::RoundedRect(blk.rerunBtnBounds, config.ScaleF(3.0f), config.ScaleF(3.0f)), pillBg.Get());
+                }
+                if (pillRim) {
+                    pRT->DrawRoundedRectangle(D2D1::RoundedRect(blk.copyBtnBounds, config.ScaleF(3.0f), config.ScaleF(3.0f)), pillRim.Get(), 1.0f);
+                    pRT->DrawRoundedRectangle(D2D1::RoundedRect(blk.rerunBtnBounds, config.ScaleF(3.0f), config.ScaleF(3.0f)), pillRim.Get(), 1.0f);
+                }
+                if (theme.brushTextPrimary) {
+                    IDWriteTextFormat* badgeFmt = theme.fontBadge.Get() ? theme.fontBadge.Get() : termFmt;
+                    pRT->DrawText(L"Copy", 4, badgeFmt,
+                                  D2D1::RectF(blk.copyBtnBounds.left + config.ScaleF(6.0f), blk.copyBtnBounds.top, blk.copyBtnBounds.right, blk.copyBtnBounds.bottom),
+                                  theme.brushTextPrimary.Get());
+                    pRT->DrawText(L"Re-run", 6, badgeFmt,
+                                  D2D1::RectF(blk.rerunBtnBounds.left + config.ScaleF(6.0f), blk.rerunBtnBounds.top, blk.rerunBtnBounds.right, blk.rerunBtnBounds.bottom),
+                                  theme.brushTextPrimary.Get());
+                }
+            }
+
+            if (elapsedMs >= 50 || blk.exitCode != 0) {
+                wchar_t durBuf[64]{};
+                if (elapsedMs >= 1000) {
+                    swprintf_s(durBuf, L"%.1fs", static_cast<double>(elapsedMs) / 1000.0);
+                } else {
+                    swprintf_s(durBuf, L"%llums", static_cast<unsigned long long>(elapsedMs));
+                }
+                std::wstring badge = durBuf;
+                if (blk.completed && blk.exitCode != 0) {
+                    badge += L" [";
+                    badge += std::to_wstring(blk.exitCode);
+                    badge += L"]";
+                }
+                const float badgeW = config.ScaleF(6.5f) * static_cast<float>(badge.size()) + config.ScaleF(8.0f);
+                D2D1_RECT_F rcBadge = D2D1::RectF(rightCursor - badgeW, curY + config.ScaleF(1.0f), rightCursor, curY + lineH - config.ScaleF(1.0f));
+                Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> badgeFg;
+                pRT->CreateSolidColorBrush(blk.exitCode == 0 ? D2D1::ColorF(0.56f, 0.76f, 0.62f, 0.90f) : D2D1::ColorF(0.95f, 0.45f, 0.45f, 0.95f), &badgeFg);
+                if (badgeFg && (theme.fontBadge || termFmt)) {
+                    pRT->DrawText(badge.c_str(), static_cast<UINT32>(badge.size()),
+                                  theme.fontBadge.Get() ? theme.fontBadge.Get() : termFmt, rcBadge, badgeFg.Get());
+                }
+            }
+            break;
+        }
+
         curY += lineH;
     }
 
@@ -5242,6 +5418,7 @@ void TerminalPanel::ExecuteCommandForFile(const std::wstring& command, const std
         }
 
         tab->SendInput(utf8);
+        tab->BeginCommandBlock(command);
 
         std::shared_ptr<FileRunTrackerState> tracker = m_runTracker;
         std::thread([tracker, runId, shellPid]() {
@@ -7165,10 +7342,35 @@ bool TerminalPanel::OnMouseDown(POINT pt, const app::AppConfig& config, const st
         }
     }
 
-    // 13. Focus Terminal Content Area & Initiate Selection
+    // 13. Focus Terminal Content Area & Initiate Selection (check Command Block Copy / Re-run buttons first)
     if (HitTestTextArea(pt)) {
         TerminalTab* tab = GetActiveTab();
         if (tab) {
+            for (const auto& blk : tab->commandBlocks) {
+                if (inRect(pt, blk.copyBtnBounds)) {
+                    std::wstring outText;
+                    std::lock_guard<std::mutex> lock(tab->bufferMutex);
+                    const size_t endL = (std::min)(blk.endLine + 1, tab->lines.size());
+                    for (size_t li = blk.startLine; li < endL; ++li) {
+                        if (li > blk.startLine) outText += L"\r\n";
+                        outText += tab->lines[li].rawText;
+                    }
+                    if (!outText.empty()) CopyTextToClipboardHelper(outText);
+                    return true;
+                }
+                if (inRect(pt, blk.rerunBtnBounds) && !blk.commandText.empty()) {
+                    int utf8Len = WideCharToMultiByte(CP_UTF8, 0, blk.commandText.c_str(), -1, NULL, 0, NULL, NULL);
+                    if (utf8Len > 1) {
+                        std::string utf8(utf8Len - 1, '\0');
+                        WideCharToMultiByte(CP_UTF8, 0, blk.commandText.c_str(), -1, &utf8[0], utf8Len, NULL, NULL);
+                        utf8 += tab->isConPty ? "\r" : "\n";
+                        tab->SendInput(utf8);
+                        tab->BeginCommandBlock(blk.commandText);
+                        tab->scrollOffsetLines = 0;
+                    }
+                    return true;
+                }
+            }
             TerminalPos pos = PointToTerminalPos(pt, config, *tab, 0.0f);
             if ((GetKeyState(VK_SHIFT) & 0x8000) != 0 && tab->selection.active) {
                 tab->selection.end = pos;
@@ -7188,6 +7390,7 @@ bool TerminalPanel::OnMouseDown(POINT pt, const app::AppConfig& config, const st
 
 bool TerminalPanel::OnMouseMove(POINT pt, bool isLButtonDown, float clientH) {
     if (!m_isOpen) return false;
+    m_lastMousePt = pt;
 
     if (m_isResizing && isLButtonDown) {
         if (m_dockPosition == 2) {
@@ -7250,7 +7453,19 @@ bool TerminalPanel::OnMouseMove(POINT pt, bool isLButtonDown, float clientH) {
     } else if (HitTestButtons(pt)) {
         SetCursor(LoadCursor(NULL, IDC_HAND));
     } else if (HitTestTextArea(pt)) {
-        SetCursor(LoadCursor(NULL, IDC_IBEAM));
+        m_hoveredCmdBlockIdx = -1;
+        bool overCmdBtn = false;
+        if (TerminalTab* tab = GetActiveTab()) {
+            for (size_t bi = 0; bi < tab->commandBlocks.size(); ++bi) {
+                const auto& blk = tab->commandBlocks[bi];
+                if (inRect(pt, blk.rowBounds)) m_hoveredCmdBlockIdx = static_cast<int>(bi);
+                if (inRect(pt, blk.copyBtnBounds) || inRect(pt, blk.rerunBtnBounds)) {
+                    overCmdBtn = true;
+                    break;
+                }
+            }
+        }
+        SetCursor(LoadCursor(NULL, overCmdBtn ? IDC_HAND : IDC_IBEAM));
     }
 
     m_hoveredTabIdx = -1;
@@ -7514,7 +7729,19 @@ bool TerminalPanel::OnChar(wchar_t ch) {
     // ConPTY interactive pass-through: send characters directly to PTY (passwords stay hidden & interactive shells respond immediately)
     if (tab->isConPty && tab->isAlive.load()) {
         if (ch == L'\r' || ch == L'\n') {
+            std::wstring cmdText;
+            {
+                std::lock_guard<std::mutex> lock(tab->bufferMutex);
+                if (tab->conPtyCursorLine < tab->lines.size()) {
+                    const std::wstring& line = tab->lines[tab->conPtyCursorLine].rawText;
+                    size_t gt = line.find(L"> ");
+                    size_t dl = line.find(L"$ ");
+                    size_t sp = (gt != std::wstring::npos) ? (gt + 2) : ((dl != std::wstring::npos) ? (dl + 2) : 0);
+                    if (sp < line.size()) cmdText = line.substr(sp);
+                }
+            }
             tab->SendInput("\r");
+            tab->BeginCommandBlock(cmdText.empty() ? L"command" : cmdText);
             tab->scrollOffsetLines = 0;
         } else if (ch == L'\b') {
             tab->SendInput("\x7f");
@@ -7625,10 +7852,12 @@ bool TerminalPanel::OnChar(wchar_t ch) {
             } else {
                 tab->SendInput("\n");
             }
-        } else {
-            tab->SendInput("\n");
+        tab->SendInput("\n");
         }
 
+        if (!isClearCmd && !trimmed.empty()) {
+            tab->BeginCommandBlock(trimmed);
+        }
         tab->currentInputLine.clear();
         tab->inputCursorCol = 0;
         tab->scrollOffsetLines = 0; // pin back to bottom
@@ -7841,6 +8070,22 @@ bool TerminalPanel::OnKeyDown(UINT vk, bool isCtrl, bool isShift) {
             tab->conPtyCursorLine = tab->lines.empty() ? 0 : (tab->lines.size() - 1);
             tab->conPtyCursorCol = 0;
         }
+        return true;
+    }
+
+    if (isCtrl && !isShift && (vk == VK_UP || vk == VK_DOWN) && !tab->commandBlocks.empty()) {
+        const size_t totalL = tab->lines.size();
+        const int maxVis = (std::max)(4, static_cast<int>((m_textAreaBounds.bottom - m_textAreaBounds.top) / 18.0f));
+        const size_t maxScroll = (totalL > static_cast<size_t>(maxVis)) ? (totalL - static_cast<size_t>(maxVis)) : 0;
+        if (m_cmdBlockNavIdx < 0 || m_cmdBlockNavIdx >= static_cast<int>(tab->commandBlocks.size())) {
+            m_cmdBlockNavIdx = static_cast<int>(tab->commandBlocks.size()) - 1;
+        } else if (vk == VK_UP && m_cmdBlockNavIdx > 0) {
+            --m_cmdBlockNavIdx;
+        } else if (vk == VK_DOWN && m_cmdBlockNavIdx + 1 < static_cast<int>(tab->commandBlocks.size())) {
+            ++m_cmdBlockNavIdx;
+        }
+        const size_t targetStart = tab->commandBlocks[m_cmdBlockNavIdx].startLine;
+        tab->scrollOffsetLines = (maxScroll > targetStart) ? static_cast<int>(maxScroll - targetStart) : 0;
         return true;
     }
 

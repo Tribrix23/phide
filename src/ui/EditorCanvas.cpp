@@ -14,6 +14,7 @@
 #include "phide/editor/TailwindHelper.hpp"
 #include "phide/editor/SyntaxValidator.hpp"
 #include "phide/editor/IdePolishEngines.hpp"
+#include "phide/editor/IdePolishWave2Engines.hpp"
 #include "phide/db/ErdAndMigrationEngine.hpp"
 #include <algorithm>
 #include <cmath>
@@ -26,11 +27,51 @@
 #include <cwctype>
 #include <unordered_set>
 #include <string_view>
+#include <mutex>
+#include <atomic>
 #pragma comment(lib, "psapi.lib")
 #pragma comment(lib, "iphlpapi.lib")
 #pragma comment(lib, "ws2_32.lib")
 
 namespace phide::ui {
+
+namespace {
+std::mutex g_cssTokenMutex;
+std::unordered_map<std::wstring, EditorCanvas::WorkspaceCssVarEntry> g_workspaceCssTokens;
+std::atomic<uint64_t> g_cssTokenEpoch{ 1 };
+}
+
+void EditorCanvas::SetWorkspaceCssTokens(std::unordered_map<std::wstring, WorkspaceCssVarEntry> tokens) {
+    {
+        std::lock_guard<std::mutex> lk(g_cssTokenMutex);
+        g_workspaceCssTokens = std::move(tokens);
+    }
+    g_cssTokenEpoch.fetch_add(1, std::memory_order_relaxed);
+}
+
+bool EditorCanvas::TryLookupWorkspaceCssToken(const std::wstring& varName, WorkspaceCssVarEntry& outEntry) {
+    std::lock_guard<std::mutex> lk(g_cssTokenMutex);
+    auto it = g_workspaceCssTokens.find(varName);
+    if (it == g_workspaceCssTokens.end()) return false;
+    outEntry = it->second;
+    return true;
+}
+
+static bool IsHttpRequestHeaderLine(std::wstring_view line) noexcept {
+    size_t i = 0;
+    while (i < line.size() && (line[i] == L' ' || line[i] == L'\t')) ++i;
+    static const wchar_t* const kMethods[] = {
+        L"GET ", L"POST ", L"PUT ", L"PATCH ", L"DELETE ", L"HEAD ", L"OPTIONS ",
+        L"GET\t", L"POST\t", L"PUT\t", L"PATCH\t", L"DELETE\t", L"HEAD\t", L"OPTIONS\t"
+    };
+    for (const wchar_t* m : kMethods) {
+        size_t mLen = wcslen(m);
+        if (line.size() >= i + mLen && line.compare(i, mLen, m) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
 
 static bool HasMergeConflictStartAtLine(const editor::OpenDocument& doc, size_t lineIdx, size_t* outIdx = nullptr) noexcept {
     for (size_t i = 0; i < doc.mergeConflicts.size(); ++i) {
@@ -526,6 +567,38 @@ std::vector<LineColorSpan> EditorCanvas::ScanLineColors(const std::wstring& line
             }
         }
 
+        // 2b. CSS Custom Property var(--token) live swatch lookup (#8 Wave 2)
+        if (lineStr.compare(scanCIdx, 4, L"var(") == 0) {
+            size_t p = scanCIdx + 4;
+            while (p < lineStr.length() && (lineStr[p] == L' ' || lineStr[p] == L'\t')) ++p;
+            if (p + 2 <= lineStr.length() && lineStr[p] == L'-' && lineStr[p + 1] == L'-') {
+                size_t nameEnd = p;
+                while (nameEnd < lineStr.length() &&
+                       (iswalnum(lineStr[nameEnd]) || lineStr[nameEnd] == L'-' || lineStr[nameEnd] == L'_')) {
+                    ++nameEnd;
+                }
+                if (nameEnd > p + 2) {
+                    std::wstring varName = lineStr.substr(p, nameEnd - p);
+                    WorkspaceCssVarEntry entry;
+                    if (TryLookupWorkspaceCssToken(varName, entry)) {
+                        LineColorSpan span;
+                        span.col = scanCIdx;
+                        span.len = nameEnd - scanCIdx;
+                        span.colorStr = entry.rawLight.empty() ? varName : entry.rawLight;
+                        span.color = entry.lightColor;
+                        span.format = ColorFormat::Hex;
+                        span.hasAlpha = (entry.lightColor.a < 0.999f);
+                        span.hasSecondaryColor = entry.hasDark;
+                        span.secondaryColor = entry.darkColor;
+                        span.cssVarName = std::move(varName);
+                        lineColors.push_back(std::move(span));
+                    }
+                    scanCIdx = nameEnd;
+                    continue;
+                }
+            }
+        }
+
         // 3. Word Token Scanning: Tailwind classes & CSS Named Colors
         bool prevCharValid = (scanCIdx == 0 || (!iswalnum(lineStr[scanCIdx - 1]) && lineStr[scanCIdx - 1] != L'-' && lineStr[scanCIdx - 1] != L':' && lineStr[scanCIdx - 1] != L'.' && lineStr[scanCIdx - 1] != L'$' && lineStr[scanCIdx - 1] != L'@' && lineStr[scanCIdx - 1] != L'#'));
         if (prevCharValid) {
@@ -763,9 +836,20 @@ void EditorCanvas::DrawInlineColorSwatch(
         }
     }
 
-    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> bCol;
-    pRT->CreateSolidColorBrush(cs.color, &bCol);
-    if (bCol) pRT->FillRoundedRectangle(rrcSwatch, bCol.Get());
+    if (cs.hasSecondaryColor) {
+        const float midX = swatchX + swatchSize * 0.5f;
+        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> bLeft, bRight;
+        pRT->CreateSolidColorBrush(cs.color, &bLeft);
+        pRT->CreateSolidColorBrush(cs.secondaryColor, &bRight);
+        if (bLeft && bRight) {
+            pRT->FillRoundedRectangle(rrcSwatch, bLeft.Get());
+            pRT->FillRectangle(D2D1::RectF(midX, swatchY, swatchX + swatchSize, swatchY + swatchSize), bRight.Get());
+        }
+    } else {
+        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> bCol;
+        pRT->CreateSolidColorBrush(cs.color, &bCol);
+        if (bCol) pRT->FillRoundedRectangle(rrcSwatch, bCol.Get());
+    }
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> bBorder;
     pRT->CreateSolidColorBrush(D2D1::ColorF(0.5f, 0.5f, 0.5f, 0.5f), &bBorder);
     if (bBorder) pRT->DrawRoundedRectangle(rrcSwatch, bBorder.Get(), 1.0f);
@@ -1570,9 +1654,6 @@ void EditorCanvas::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCo
         if (m_renameWidget.isOpen) {
             RenderInlineRenameWidget(pRT, theme, config, clientHeight);
         }
-        if (m_breadcrumbDropdownOpen) {
-            RenderBreadcrumbDropdown(pRT, theme, config, clientHeight);
-        }
         if (m_codeActionMenu.visible) {
             RenderCodeActionMenu(pRT, theme, config, clientHeight);
         }
@@ -2174,7 +2255,32 @@ void EditorCanvas::RenderTabs(ID2D1RenderTarget* pRT, Theme& theme, const app::A
     }
     totalTabsWidth = sumW;
 
-    float maxScroll = (std::max)(0.0f, totalTabsWidth - canvasWidth);
+    const bool showSplitTray = (groupCount >= 2 && isFocused && canvasWidth > config.ScaleF(200.0f));
+    const bool compactSplitLabels = (canvasWidth < config.ScaleF(330.0f));
+    const wchar_t* syncLabel = m_splitLockScroll
+        ? (compactSplitLabels ? L"Sync*" : L"Sync: ON")
+        : (compactSplitLabels ? L"Sync" : L"Sync Scroll");
+    const wchar_t* swapLabel = compactSplitLabels ? L"⇄" : L"⇄ Swap";
+    IDWriteTextFormat* pSplitBtnFmt = theme.fontBadge ? theme.fontBadge.Get() : (theme.fontHint ? theme.fontHint.Get() : theme.fontBody.Get());
+    auto measureBtnWidth = [&](const wchar_t* txt, float fallback) -> float {
+        if (theme.dwriteFactory && pSplitBtnFmt && txt) {
+            Microsoft::WRL::ComPtr<IDWriteTextLayout> lay;
+            if (SUCCEEDED(theme.dwriteFactory->CreateTextLayout(txt, static_cast<UINT32>(wcslen(txt)), pSplitBtnFmt, 400.0f, tabH, &lay)) && lay) {
+                DWRITE_TEXT_METRICS tm{};
+                if (SUCCEEDED(lay->GetMetrics(&tm))) {
+                    return tm.widthIncludingTrailingWhitespace + config.ScaleF(16.0f);
+                }
+            }
+        }
+        return config.ScaleF(fallback);
+    };
+    const float syncBtnW = showSplitTray ? (std::max)(config.ScaleF(46.0f), measureBtnWidth(syncLabel, 82.0f)) : 0.0f;
+    const float swapBtnW = showSplitTray ? (std::max)(config.ScaleF(34.0f), measureBtnWidth(swapLabel, 64.0f)) : 0.0f;
+    const float trayGap = config.ScaleF(5.0f);
+    const float trayReserveW = showSplitTray ? (syncBtnW + swapBtnW + trayGap + config.ScaleF(18.0f)) : 0.0f;
+    const float tabsAvailW = (std::max)(config.ScaleF(40.0f), canvasWidth - trayReserveW);
+
+    float maxScroll = (std::max)(0.0f, totalTabsWidth - tabsAvailW);
     if (!isDraggingTabScroll && activeDocIdx >= 0 && activeDocIdx < static_cast<int>(docs.size())) {
         bool shouldAutoScroll = true;
         if (pLastScrolledActiveDocIdx) {
@@ -2191,14 +2297,15 @@ void EditorCanvas::RenderTabs(ID2D1RenderTarget* pRT, Theme& theme, const app::A
 
             if (activeStart < tabScrollOffset) {
                 tabScrollOffset = activeStart;
-            } else if (activeEnd > tabScrollOffset + canvasWidth) {
-                tabScrollOffset = activeEnd - canvasWidth;
+            } else if (activeEnd > tabScrollOffset + tabsAvailW) {
+                tabScrollOffset = activeEnd - tabsAvailW;
             }
         }
     }
     tabScrollOffset = (std::clamp)(tabScrollOffset, 0.0f, maxScroll);
 
-    pRT->PushAxisAlignedClip(rcTabBar, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    D2D1_RECT_F rcTabsClip = D2D1::RectF(canvasLeft, headerH, canvasLeft + tabsAvailW, headerH + tabH);
+    pRT->PushAxisAlignedClip(rcTabsClip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
     float curX = canvasLeft - tabScrollOffset;
     for (size_t i = 0; i < docs.size(); ++i) {
@@ -2250,6 +2357,18 @@ void EditorCanvas::RenderTabs(ID2D1RenderTarget* pRT, Theme& theme, const app::A
                         );
                     }
                 }
+            }
+        }
+
+        // Tab Color Accent Stripe (#2 Smart Tab Hygiene: bottom 2.5px colored tag stripe)
+        if (doc.tabColorTag >= 1 && doc.tabColorTag <= 4) {
+            D2D1_COLOR_F tagColor = D2D1::ColorF(0.23f, 0.51f, 0.96f); // 1=Blue
+            if (doc.tabColorTag == 2) tagColor = D2D1::ColorF(0.13f, 0.77f, 0.45f);      // 2=Emerald
+            else if (doc.tabColorTag == 3) tagColor = D2D1::ColorF(0.95f, 0.68f, 0.14f); // 3=Amber
+            else if (doc.tabColorTag == 4) tagColor = D2D1::ColorF(0.68f, 0.38f, 0.98f); // 4=Purple
+            Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> tagBrush;
+            if (SUCCEEDED(pRT->CreateSolidColorBrush(tagColor, &tagBrush)) && tagBrush) {
+                pRT->FillRectangle(D2D1::RectF(rcTab.left + 1.0f, headerH + tabH - 2.5f, rcTab.right - 1.0f, headerH + tabH), tagBrush.Get());
             }
         }
 
@@ -2441,12 +2560,61 @@ void EditorCanvas::RenderTabs(ID2D1RenderTarget* pRT, Theme& theme, const app::A
 
     pRT->PopAxisAlignedClip();
 
-    // 2. Horizontal Scrollbar for Tab Bar (User request: "since i do many tag it many now there should be a scrol bar so i could scroll throught them")
-    if (totalTabsWidth > canvasWidth) {
+    // Split-Editor Synchronized Scrolling ("Sync Scroll") & Swap Panes buttons (focused split pane only, never overlapping tabs)
+    if (showSplitTray) {
+        const float btnH = config.ScaleF(20.0f);
+        const float btnY = headerH + (tabH - btnH) * 0.5f;
+        const float rEdge = canvasLeft + canvasWidth - config.ScaleF(8.0f);
+        m_rcSplitSwapPanesBtn = D2D1::RectF(rEdge - swapBtnW, btnY, rEdge, btnY + btnH);
+        m_rcSplitLockScrollBtn = D2D1::RectF(m_rcSplitSwapPanesBtn.left - trayGap - syncBtnW, btnY, m_rcSplitSwapPanesBtn.left - trayGap, btnY + btnH);
+
+        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> pillBg, activeBg, borderBr;
+        pRT->CreateSolidColorBrush(
+            theme.IsDarkMode() ? D2D1::ColorF(0.16f, 0.18f, 0.23f, 1.0f) : D2D1::ColorF(0.92f, 0.94f, 0.97f, 1.0f),
+            &pillBg);
+        pRT->CreateSolidColorBrush(
+            D2D1::ColorF(theme.colors.brandAccent.r, theme.colors.brandAccent.g, theme.colors.brandAccent.b, 0.25f),
+            &activeBg);
+        pRT->CreateSolidColorBrush(
+            theme.IsDarkMode() ? D2D1::ColorF(0.30f, 0.34f, 0.42f, 1.0f) : D2D1::ColorF(0.72f, 0.76f, 0.84f, 1.0f),
+            &borderBr);
+
+        auto drawPillBtn = [&](const D2D1_RECT_F& rc, const wchar_t* label, bool isActiveBtn) {
+            D2D1_ROUNDED_RECT rrc = D2D1::RoundedRect(rc, 4.0f, 4.0f);
+            if (isActiveBtn && activeBg) pRT->FillRoundedRectangle(&rrc, activeBg.Get());
+            else if (pillBg) pRT->FillRoundedRectangle(&rrc, pillBg.Get());
+            if (isActiveBtn && theme.brushBrandAccent) pRT->DrawRoundedRectangle(&rrc, theme.brushBrandAccent.Get(), 1.0f);
+            else if (borderBr) pRT->DrawRoundedRectangle(&rrc, borderBr.Get(), 0.9f);
+            ID2D1Brush* txtBr = (isActiveBtn && theme.brushBrandAccent) ? theme.brushBrandAccent.Get() : theme.brushTextPrimary.Get();
+            if (pSplitBtnFmt && txtBr) {
+                const float w = (std::max)(1.0f, rc.right - rc.left);
+                const float h = (std::max)(1.0f, rc.bottom - rc.top);
+                if (theme.dwriteFactory) {
+                    Microsoft::WRL::ComPtr<IDWriteTextLayout> lay;
+                    if (SUCCEEDED(theme.dwriteFactory->CreateTextLayout(label, static_cast<UINT32>(wcslen(label)), pSplitBtnFmt, w, h, &lay)) && lay) {
+                        lay->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                        lay->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                        lay->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                        pRT->DrawTextLayout(D2D1::Point2F(rc.left, rc.top), lay.Get(), txtBr, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                        return;
+                    }
+                }
+                pRT->DrawText(label, static_cast<UINT32>(wcslen(label)), pSplitBtnFmt, rc, txtBr, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+        };
+        drawPillBtn(m_rcSplitLockScrollBtn, syncLabel, m_splitLockScroll);
+        drawPillBtn(m_rcSplitSwapPanesBtn, swapLabel, false);
+    } else if (groupCount < 2 || isFocused) {
+        m_rcSplitLockScrollBtn = D2D1::RectF(0, 0, 0, 0);
+        m_rcSplitSwapPanesBtn = D2D1::RectF(0, 0, 0, 0);
+    }
+
+    // 2. Horizontal Scrollbar for Tab Bar
+    if (totalTabsWidth > tabsAvailW) {
         float trackH = config.ScaleF(5.0f);
         float hitH = config.ScaleF(14.0f);
-        D2D1_RECT_F rcTrack = D2D1::RectF(canvasLeft, headerH + tabH - trackH, canvasLeft + canvasWidth, headerH + tabH);
-        D2D1_RECT_F rcTrackHit = D2D1::RectF(canvasLeft, headerH + tabH - hitH, canvasLeft + canvasWidth, headerH + tabH + config.ScaleF(4.0f));
+        D2D1_RECT_F rcTrack = D2D1::RectF(canvasLeft, headerH + tabH - trackH, canvasLeft + tabsAvailW, headerH + tabH);
+        D2D1_RECT_F rcTrackHit = D2D1::RectF(canvasLeft, headerH + tabH - hitH, canvasLeft + tabsAvailW, headerH + tabH + config.ScaleF(4.0f));
         Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brushTrack;
         pRT->CreateSolidColorBrush(
             theme.IsDarkMode() ? D2D1::ColorF(0.12f, 0.12f, 0.12f, 0.6f) : D2D1::ColorF(0.85f, 0.85f, 0.85f, 0.6f),
@@ -2454,10 +2622,10 @@ void EditorCanvas::RenderTabs(ID2D1RenderTarget* pRT, Theme& theme, const app::A
         );
         if (brushTrack) pRT->FillRectangle(rcTrack, brushTrack.Get());
 
-        float thumbW = (std::max)(config.ScaleF(36.0f), (canvasWidth / totalTabsWidth) * canvasWidth);
-        float maxScroll = totalTabsWidth - canvasWidth;
+        float thumbW = (std::max)(config.ScaleF(36.0f), (tabsAvailW / totalTabsWidth) * tabsAvailW);
+        float maxScroll = totalTabsWidth - tabsAvailW;
         float ratio = (maxScroll > 0.0f) ? (tabScrollOffset / maxScroll) : 0.0f;
-        float thumbX = canvasLeft + ratio * (canvasWidth - thumbW);
+        float thumbX = canvasLeft + ratio * (tabsAvailW - thumbW);
         D2D1_RECT_F rcThumb = D2D1::RectF(thumbX, headerH + tabH - trackH, thumbX + thumbW, headerH + tabH);
         D2D1_RECT_F rcThumbHit = D2D1::RectF(thumbX, headerH + tabH - hitH, thumbX + thumbW, headerH + tabH + config.ScaleF(4.0f));
 
@@ -2654,9 +2822,13 @@ void EditorCanvas::RenderBreadcrumbs(ID2D1RenderTarget* pRT, Theme& theme, const
     }
 
     if (isFocusedPane && !doc.isSpecialView && !m_activeDocSymbols.empty()) {
+        const size_t caretLine = doc.buffer.GetCursor().line;
+        const size_t visSpan = (doc.lastMinimapVisibleLines > 0) ? doc.lastMinimapVisibleLines : 30;
+        const bool caretVisible = (caretLine >= doc.scrollLine && caretLine <= doc.scrollLine + visSpan);
+        const size_t activeSymLine = caretVisible ? caretLine : (doc.scrollLine + 1);
         const editor::DocumentSymbol* enclosingSym = nullptr;
         for (const auto& sym : m_activeDocSymbols) {
-            if (sym.line <= doc.buffer.GetCursor().line) {
+            if (sym.line <= activeSymLine) {
                 enclosingSym = &sym;
             } else {
                 break;
@@ -3784,8 +3956,10 @@ static const std::vector<editor::OpenDocument::CachedVisualLine>& EnsureBaseVisu
                 EditorCanvas::GetFoldRangeForDoc(doc, b, foldEnd);
             }
 
+            const bool isHttpFile = (docExt == L".http" || docExt == L".rest");
             const bool hasCodeLens =
-                (supportsCodeLens && (IsFunctionOrTestLine(buffer.GetLine(b)) || lspCodeLensLines.count(b) > 0)) ||
+                (supportsCodeLens && (isHttpFile ? IsHttpRequestHeaderLine(buffer.GetLine(b))
+                                                 : (IsFunctionOrTestLine(buffer.GetLine(b)) || lspCodeLensLines.count(b) > 0))) ||
                 (mergeConflictLines.count(b) > 0);
             if (hasCodeLens) {
                 editor::OpenDocument::CachedVisualLine clVl;
@@ -4483,6 +4657,7 @@ void EditorCanvas::RenderCode(ID2D1RenderTarget* pRT, Theme& theme, const app::A
     size_t endV = (std::min)(totalVisualLines, doc.scrollLine + visibleCount + 3 + extraBelow);
     if (!m_inMultiPaneRender) {
         m_activeCodeLensActions.clear();
+        m_regexTestPillBounds = {};
     }
 
     // Validate environment signature for cached line IDWriteTextLayout LRU (zero stale layouts)
@@ -4510,6 +4685,7 @@ void EditorCanvas::RenderCode(ID2D1RenderTarget* pRT, Theme& theme, const app::A
         mixPtr(theme.brushCommentNote.Get());
         mixPtr(theme.brushCommentReview.Get());
         mixPtr(theme.brushCommentQuestion.Get());
+        mixU64(g_cssTokenEpoch.load(std::memory_order_relaxed));
         mixPtr(theme.brushCommentImportant.Get());
         mixPtr(theme.brushCommentDone.Get());
         for (int bi = 0; bi < 6; ++bi) mixPtr(theme.GetBracketBrush(bi));
@@ -4577,7 +4753,19 @@ void EditorCanvas::RenderCode(ID2D1RenderTarget* pRT, Theme& theme, const app::A
         }
     }
     auto calcInlayBadgeW = [&](const editor::OpenDocument::InlayHint& h) -> float {
-        return static_cast<float>(h.label.length()) * charW * 0.88f + config.ScaleF(8.0f);
+        float textW = static_cast<float>(h.label.length()) * charW;
+        if (theme.dwriteFactory && theme.fontCode && !h.label.empty()) {
+            Microsoft::WRL::ComPtr<IDWriteTextLayout> pInlayLay;
+            if (SUCCEEDED(theme.dwriteFactory->CreateTextLayout(
+                    h.label.c_str(), static_cast<UINT32>(h.label.length()),
+                    theme.fontCode.Get(), 600.0f, lineH, &pInlayLay))) {
+                DWRITE_TEXT_METRICS tm{};
+                if (SUCCEEDED(pInlayLay->GetMetrics(&tm))) {
+                    textW = (std::max)(textW * 0.92f, tm.widthIncludingTrailingWhitespace);
+                }
+            }
+        }
+        return textW + config.ScaleF(10.0f);
     };
     auto calcInlaySpanW = [&](const editor::OpenDocument::InlayHint& h) -> float {
         return calcInlayBadgeW(h) + config.ScaleF(6.0f);
@@ -4773,6 +4961,33 @@ void EditorCanvas::RenderCode(ID2D1RenderTarget* pRT, Theme& theme, const app::A
                 emitClItem(L"Accept Both", CodeLensAction::ActionKind::AcceptBoth, false, L"", config.ScaleF(70.0f));
                 emitClSep();
                 emitClItem(L"Compare Changes (3-Way)", CodeLensAction::ActionKind::OpenThreeWayMerge, false, L"", config.ScaleF(132.0f));
+                continue;
+            }
+
+            if (docExt == L".http" || docExt == L".rest") {
+                emitClItem(L"▶ Send Request", CodeLensAction::ActionKind::HttpSend, false, L"", config.ScaleF(86.0f));
+                emitClSep();
+                emitClItem(L"Open in API Tester", CodeLensAction::ActionKind::HttpOpenInTester, false, L"", config.ScaleF(104.0f));
+                emitClSep();
+                emitClItem(L"Copy cURL", CodeLensAction::ActionKind::HttpCopyCurl, false, L"", config.ScaleF(58.0f));
+                auto httpResIt = doc.httpInlineResults.find(vl.bufferLine);
+                if (httpResIt != doc.httpInlineResults.end() && !httpResIt->second.summary.empty()) {
+                    emitClSep();
+                    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> statusBr;
+                    D2D1_COLOR_F stCol = httpResIt->second.inFlight
+                        ? D2D1::ColorF(0.95f, 0.72f, 0.22f, 0.95f)
+                        : (httpResIt->second.isError || httpResIt->second.statusCode >= 400
+                            ? D2D1::ColorF(0.95f, 0.42f, 0.45f, 0.95f)
+                            : D2D1::ColorF(0.24f, 0.85f, 0.54f, 0.95f));
+                    pRT->CreateSolidColorBrush(stCol, &statusBr);
+                    float stW = measureClW(httpResIt->second.summary, config.ScaleF(90.0f));
+                    D2D1_RECT_F rcSt = D2D1::RectF(clX, lineY, clX + stW, lineY + lineH);
+                    if (statusBr) {
+                        pRT->DrawText(httpResIt->second.summary.c_str(),
+                                      static_cast<UINT32>(httpResIt->second.summary.size()),
+                                      clFormat, rcSt, statusBr.Get());
+                    }
+                }
                 continue;
             }
 
@@ -5868,6 +6083,40 @@ void EditorCanvas::RenderCode(ID2D1RenderTarget* pRT, Theme& theme, const app::A
         if (isFocused && foundCursorVisual && vl.bufferLine == cursor.line) {
             exactRenderedCaretX = getVirtualColVisualX(cursor.col);
             hasExactRenderedCaretX = true;
+
+            if (docExt == L".js" || docExt == L".jsx" || docExt == L".ts" || docExt == L".tsx" ||
+                docExt == L".mjs" || docExt == L".cjs" || docExt == L".mts" || docExt == L".php") {
+                auto detRx = editor::RegexLabEngine::DetectAt(lineStr, cursor.line, cursor.col);
+                if (detRx.valid) {
+                    m_regexTestLine = detRx.line0;
+                    m_regexTestCol = detRx.startCol;
+                    m_regexTestPattern = detRx.pattern;
+                    m_regexTestFlags = detRx.flags;
+                    float rxEndX = (detRx.endCol <= lineStr.length()) ? getColVisualX(detRx.endCol) : curCodeEndX;
+                    float pillX = (std::max)(rxEndX + config.ScaleF(10.0f), cursorErrorLensEndX + config.ScaleF(8.0f));
+                    const wchar_t* rxLbl = L"Test Regex (Alt+R)";
+                    const float rxW = config.ScaleF(108.0f);
+                    const float rxH = (std::max)(15.0f, lineH - config.ScaleF(3.0f));
+                    const float rxY = lineY + (lineH - rxH) * 0.5f;
+                    if (pillX + rxW < codeRight) {
+                        m_regexTestPillBounds = D2D1::RectF(pillX, rxY, pillX + rxW, rxY + rxH);
+                        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> rxBg, rxRim, rxFg;
+                        pRT->CreateSolidColorBrush(theme.IsDarkMode() ? D2D1::ColorF(0.16f, 0.22f, 0.34f, 0.88f) : D2D1::ColorF(0.88f, 0.92f, 0.99f, 0.95f), &rxBg);
+                        pRT->CreateSolidColorBrush(theme.IsDarkMode() ? D2D1::ColorF(0.36f, 0.55f, 0.90f, 0.72f) : D2D1::ColorF(0.24f, 0.46f, 0.85f, 0.72f), &rxRim);
+                        pRT->CreateSolidColorBrush(theme.IsDarkMode() ? D2D1::ColorF(0.68f, 0.84f, 1.0f, 0.98f) : D2D1::ColorF(0.14f, 0.32f, 0.68f, 0.98f), &rxFg);
+                        D2D1_ROUNDED_RECT rrcRx = D2D1::RoundedRect(m_regexTestPillBounds, config.ScaleF(4.0f), config.ScaleF(4.0f));
+                        if (rxBg) pRT->FillRoundedRectangle(rrcRx, rxBg.Get());
+                        if (rxRim) pRT->DrawRoundedRectangle(rrcRx, rxRim.Get(), 1.0f);
+                        IDWriteTextFormat* rxFmt = theme.fontBadge ? theme.fontBadge.Get() : (theme.fontHint ? theme.fontHint.Get() : theme.fontCode.Get());
+                        if (rxFg && rxFmt) {
+                            pRT->DrawText(rxLbl, 18, rxFmt,
+                                          D2D1::RectF(m_regexTestPillBounds.left + config.ScaleF(6.0f), m_regexTestPillBounds.top + config.ScaleF(1.0f),
+                                                      m_regexTestPillBounds.right, m_regexTestPillBounds.bottom),
+                                          rxFg.Get());
+                        }
+                    }
+                }
+            }
         }
 
         // Track max visual width for horizontal scrolling
@@ -5935,10 +6184,10 @@ void EditorCanvas::RenderCode(ID2D1RenderTarget* pRT, Theme& theme, const app::A
                         if (m_pInlayBgBrush) pRT->FillRoundedRectangle(rrcBadge, m_pInlayBgBrush.Get());
                         if (m_pInlayBorderBrush) pRT->DrawRoundedRectangle(rrcBadge, m_pInlayBorderBrush.Get(), 0.8f);
 
-                        D2D1_RECT_F rcBadgeText = D2D1::RectF(hintX + config.ScaleF(4.0f), badgeY + config.ScaleF(1.0f), rcBadge.right - config.ScaleF(4.0f), badgeY + badgeH);
+                        D2D1_RECT_F rcBadgeText = D2D1::RectF(hintX + config.ScaleF(3.5f), badgeY + config.ScaleF(1.0f), rcBadge.right - config.ScaleF(2.5f), badgeY + badgeH);
                         pRT->DrawText(hint.label.c_str(), static_cast<UINT32>(hint.label.length()),
                                       theme.fontCode ? theme.fontCode.Get() : theme.fontBody.Get(),
-                                      rcBadgeText, theme.brushTextSecondary.Get());
+                                      rcBadgeText, theme.brushTextSecondary.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
                         if (!isMidLineBadge) {
                             curCodeEndX = (std::max)(curCodeEndX, rcBadge.right);
                         }
@@ -9005,7 +9254,7 @@ bool EditorCanvas::HitTestCodeArea(POINT pt, const app::AppConfig& config, const
             });
     }
     auto calcHitInlaySpanW = [&](const editor::OpenDocument::InlayHint& h) -> float {
-        return static_cast<float>(h.label.length()) * charW * 0.88f + config.ScaleF(8.0f) + config.ScaleF(6.0f);
+        return static_cast<float>(h.label.length()) * charW + config.ScaleF(10.0f) + config.ScaleF(6.0f);
     };
 
     const size_t safeTab = static_cast<size_t>((std::max)(1, config.tabSize));
@@ -14177,6 +14426,7 @@ void EditorCanvas::RenderDiffView(ID2D1RenderTarget* pRT, Theme& theme, const ap
         std::swap(selStartPos, selEndPos);
     }
 
+    doc.diffDividerHunkHits.clear();
     D2D1_RECT_F rcLeftClip = D2D1::RectF(leftX, codeTopY, dividerX, codeBottomY);
     pRT->PushAxisAlignedClip(rcLeftClip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
@@ -14218,6 +14468,18 @@ void EditorCanvas::RenderDiffView(ID2D1RenderTarget* pRT, Theme& theme, const ap
                                       lineY, lineH, charW, c0, c1);
             }
             float textX = doc.diffLeftCodeStartX - doc.scrollOffsetX;
+            if (isChanged && v < rightTotal && (doc.diffAddedLines.count(v) > 0 || doc.diffModifiedLines.count(v) > 0)) {
+                auto spans = editor::DiffIntraLineEngine::Compute(
+                    doc.diffOriginalBuffer.GetLine(v), doc.buffer.GetLine(v));
+                if (spans.hasDiff && spans.leftEnd > spans.leftStart) {
+                    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brIntraRed;
+                    if (SUCCEEDED(pRT->CreateSolidColorBrush(D2D1::ColorF(0.95f, 0.25f, 0.28f, 0.36f), &brIntraRed)) && brIntraRed) {
+                        float x0 = (std::max)(textX + static_cast<float>(spans.leftStart) * charW, doc.diffLeftCodeStartX);
+                        float x1 = (std::min)(textX + static_cast<float>(spans.leftEnd) * charW, dividerX);
+                        if (x1 > x0) pRT->FillRectangle(D2D1::RectF(x0, lineY + 1.0f, x1, lineY + lineH - 1.0f), brIntraRed.Get());
+                    }
+                }
+            }
             RenderSyntaxTokensLine(pRT, theme, config, doc.diffOriginalBuffer, v, textX, lineY, dividerX, lineH, charW, pCodeFmt, isChanged ? brushDiffRedBar.Get() : theme.brushTextPrimary.Get());
             pRT->PopAxisAlignedClip();
         }
@@ -14277,6 +14539,18 @@ void EditorCanvas::RenderDiffView(ID2D1RenderTarget* pRT, Theme& theme, const ap
                                       lineY, lineH, charW, c0, c1);
             }
             float textX = doc.diffRightCodeStartX - doc.scrollOffsetX;
+            if (isChanged && v < leftTotal && doc.diffDeletedLines.count(v) > 0) {
+                auto spans = editor::DiffIntraLineEngine::Compute(
+                    doc.diffOriginalBuffer.GetLine(v), doc.buffer.GetLine(v));
+                if (spans.hasDiff && spans.rightEnd > spans.rightStart) {
+                    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brIntraGreen;
+                    if (SUCCEEDED(pRT->CreateSolidColorBrush(D2D1::ColorF(0.18f, 0.85f, 0.42f, 0.32f), &brIntraGreen)) && brIntraGreen) {
+                        float x0 = (std::max)(textX + static_cast<float>(spans.rightStart) * charW, doc.diffRightCodeStartX);
+                        float x1 = (std::min)(textX + static_cast<float>(spans.rightEnd) * charW, rightX + halfW);
+                        if (x1 > x0) pRT->FillRectangle(D2D1::RectF(x0, lineY + 1.0f, x1, lineY + lineH - 1.0f), brIntraGreen.Get());
+                    }
+                }
+            }
             RenderSyntaxTokensLine(pRT, theme, config, doc.buffer, v, textX, lineY, rightX + halfW, lineH, charW, pCodeFmt, isChanged ? brushDiffGreenBar.Get() : theme.brushTextPrimary.Get());
             pRT->PopAxisAlignedClip();
         }
@@ -14684,6 +14958,7 @@ void EditorCanvas::RenderMultiFileDiffView(ID2D1RenderTarget* pRT, Theme& theme,
     IDWriteTextFormat* pLabelFmt = theme.fontMenuItem ? theme.fontMenuItem.Get() : theme.fontBody.Get();
 
     doc.multiDiffRowHits.clear();
+    doc.multiDiffHiddenBannerHits.clear();
     const float charW = (m_charWidth > 0.0f) ? m_charWidth : config.ScaleF(7.8f);
     const float codePadX = config.ScaleF(8.0f);
     doc.multiDiffLeftCodeStartX = leftX + gutterW + codePadX;
@@ -14970,8 +15245,9 @@ void EditorCanvas::RenderMultiFileDiffView(ID2D1RenderTarget* pRT, Theme& theme,
                             peek++;
                         }
 
-                        if (unchangedCount > 8) {
-                            // Render Hidden Lines Bar (Image 4)
+                        const std::wstring hidKey = std::to_wstring(fIdx) + L":" + std::to_wstring(l);
+                        if (unchangedCount > 8 && doc.expandedMultiDiffHiddenKeys.count(hidKey) == 0) {
+                            // Render Interactive Hidden Lines Bar (#5)
                             float barH = lineH;
                             if (curY + barH >= topY && curY <= clientHeight) {
                                 D2D1_RECT_F rcBar = D2D1::RectF(canvasLeft, curY, canvasLeft + usableW, curY + barH);
@@ -14979,9 +15255,10 @@ void EditorCanvas::RenderMultiFileDiffView(ID2D1RenderTarget* pRT, Theme& theme,
                                 pRT->DrawLine(D2D1::Point2F(canvasLeft, curY), D2D1::Point2F(canvasLeft + usableW, curY), brushHeaderBorder.Get(), 0.8f);
                                 pRT->DrawLine(D2D1::Point2F(canvasLeft, curY + barH), D2D1::Point2F(canvasLeft + usableW, curY + barH), brushHeaderBorder.Get(), 0.8f);
 
-                                std::wstring hidText = L"❊  " + std::to_wstring(unchangedCount) + L" hidden lines  ❊";
+                                std::wstring hidText = L"\u274A  " + std::to_wstring(unchangedCount) + L" hidden lines (Click to expand)  \u274A";
                                 D2D1_RECT_F rcHidText = D2D1::RectF(canvasLeft + gutterW, curY + 1.0f, canvasLeft + usableW, curY + barH);
                                 pRT->DrawText(hidText.c_str(), static_cast<UINT32>(hidText.length()), pLabelFmt, rcHidText, theme.brushTextMuted.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                                doc.multiDiffHiddenBannerHits.push_back({ hidKey, rcBar });
                             }
                             curY += barH;
                             l += unchangedCount;
@@ -15029,6 +15306,17 @@ void EditorCanvas::RenderMultiFileDiffView(ID2D1RenderTarget* pRT, Theme& theme,
                                                           curY, lineH, charW, c0, c1);
                                 }
                                 float textX = doc.multiDiffLeftCodeStartX - doc.scrollOffsetX;
+                                if (isLeftDel && isRightAdd && l < nLeft && l < nRight) {
+                                    auto spans = editor::DiffIntraLineEngine::Compute(entry.originalBuffer.GetLine(l), entry.workingBuffer.GetLine(l));
+                                    if (spans.hasDiff && spans.leftEnd > spans.leftStart) {
+                                        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brIR;
+                                        if (SUCCEEDED(pRT->CreateSolidColorBrush(D2D1::ColorF(0.95f, 0.25f, 0.28f, 0.36f), &brIR)) && brIR) {
+                                            float x0 = (std::max)(textX + static_cast<float>(spans.leftStart) * charW, doc.multiDiffLeftCodeStartX);
+                                            float x1 = (std::min)(textX + static_cast<float>(spans.leftEnd) * charW, dividerX);
+                                            if (x1 > x0) pRT->FillRectangle(D2D1::RectF(x0, rowClipTop + 1.0f, x1, rowClipBottom - 1.0f), brIR.Get());
+                                        }
+                                    }
+                                }
                                 RenderSyntaxTokensLine(pRT, theme, config, entry.originalBuffer, l, textX, curY + 1.0f, dividerX, lineH, charW, pCodeFmt, isLeftDel ? brushDiffRedBar.Get() : theme.brushTextPrimary.Get(), entryExt);
                                 pRT->PopAxisAlignedClip();
                             }
@@ -15065,6 +15353,17 @@ void EditorCanvas::RenderMultiFileDiffView(ID2D1RenderTarget* pRT, Theme& theme,
                                                           curY, lineH, charW, c0, c1);
                                 }
                                 float textX = doc.multiDiffRightCodeStartX - doc.scrollOffsetX;
+                                if (isLeftDel && isRightAdd && l < nLeft && l < nRight) {
+                                    auto spans = editor::DiffIntraLineEngine::Compute(entry.originalBuffer.GetLine(l), entry.workingBuffer.GetLine(l));
+                                    if (spans.hasDiff && spans.rightEnd > spans.rightStart) {
+                                        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brIG;
+                                        if (SUCCEEDED(pRT->CreateSolidColorBrush(D2D1::ColorF(0.18f, 0.85f, 0.42f, 0.32f), &brIG)) && brIG) {
+                                            float x0 = (std::max)(textX + static_cast<float>(spans.rightStart) * charW, doc.multiDiffRightCodeStartX);
+                                            float x1 = (std::min)(textX + static_cast<float>(spans.rightEnd) * charW, rightX + halfW);
+                                            if (x1 > x0) pRT->FillRectangle(D2D1::RectF(x0, rowClipTop + 1.0f, x1, rowClipBottom - 1.0f), brIG.Get());
+                                        }
+                                    }
+                                }
                                 RenderSyntaxTokensLine(pRT, theme, config, entry.workingBuffer, l, textX, curY + 1.0f, rightX + halfW, lineH, charW, pCodeFmt, isRightAdd ? brushDiffGreenBar.Get() : theme.brushTextPrimary.Get(), entryExt);
                                 pRT->PopAxisAlignedClip();
                             }
