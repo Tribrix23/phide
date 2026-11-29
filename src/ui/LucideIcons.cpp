@@ -306,25 +306,25 @@ void LucideIcons::DrawDebug(ID2D1RenderTarget* pRT, const D2D1_RECT_F& bounds, I
     const float ox = bounds.left + (bw - 24.0f * s) / 2.0f;
     const float oy = bounds.top + (bh - 24.0f * s) / 2.0f;
 
-    // 1. Crisp upright Play Triangle on the left (flat vertical spine, symmetrical tip)
-    pRT->DrawLine(MapPoint(4.5f, 4.5f, ox, oy, s), MapPoint(13.5f, 10.5f, ox, oy, s), pBrush, strokeWidth, m_pStrokeStyle.Get());
-    pRT->DrawLine(MapPoint(13.5f, 10.5f, ox, oy, s), MapPoint(4.5f, 16.5f, ox, oy, s), pBrush, strokeWidth, m_pStrokeStyle.Get());
-    pRT->DrawLine(MapPoint(4.5f, 16.5f, ox, oy, s), MapPoint(4.5f, 4.5f, ox, oy, s), pBrush, strokeWidth, m_pStrokeStyle.Get());
+    // 1. Crisp upright Play Triangle on the left (clean Lucide stroke proportions)
+    pRT->DrawLine(MapPoint(3.5f, 4.0f, ox, oy, s), MapPoint(12.5f, 9.8f, ox, oy, s), pBrush, strokeWidth, m_pStrokeStyle.Get());
+    pRT->DrawLine(MapPoint(12.5f, 9.8f, ox, oy, s), MapPoint(3.5f, 15.6f, ox, oy, s), pBrush, strokeWidth, m_pStrokeStyle.Get());
+    pRT->DrawLine(MapPoint(3.5f, 15.6f, ox, oy, s), MapPoint(3.5f, 4.0f, ox, oy, s), pBrush, strokeWidth, m_pStrokeStyle.Get());
 
-    // 2. Upright symmetrical Bug / Breakpoint Beetle on lower right
+    // 2. Clean symmetrical Bug / Breakpoint Beetle badge on lower right
     D2D1_ROUNDED_RECT bugBody = D2D1::RoundedRect(
-        D2D1::RectF(ox + 12.5f * s, oy + 12.0f * s, ox + 19.5f * s, oy + 20.5f * s),
-        3.5f * s, 3.5f * s
+        D2D1::RectF(ox + 13.0f * s, oy + 12.2f * s, ox + 19.6f * s, oy + 20.6f * s),
+        3.3f * s, 3.3f * s
     );
-    pRT->DrawRoundedRectangle(bugBody, pBrush, strokeWidth * 0.95f, m_pStrokeStyle.Get());
-    pRT->DrawLine(MapPoint(12.5f, 15.0f, ox, oy, s), MapPoint(19.5f, 15.0f, ox, oy, s), pBrush, strokeWidth * 0.85f, m_pStrokeStyle.Get());
-    // Symmetric antennae & level legs
-    pRT->DrawLine(MapPoint(14.3f, 12.0f, ox, oy, s), MapPoint(13.2f, 9.8f, ox, oy, s), pBrush, strokeWidth * 0.85f, m_pStrokeStyle.Get());
-    pRT->DrawLine(MapPoint(17.7f, 12.0f, ox, oy, s), MapPoint(18.8f, 9.8f, ox, oy, s), pBrush, strokeWidth * 0.85f, m_pStrokeStyle.Get());
-    pRT->DrawLine(MapPoint(12.5f, 15.5f, ox, oy, s), MapPoint(10.0f, 15.5f, ox, oy, s), pBrush, strokeWidth * 0.85f, m_pStrokeStyle.Get());
-    pRT->DrawLine(MapPoint(19.5f, 15.5f, ox, oy, s), MapPoint(22.0f, 15.5f, ox, oy, s), pBrush, strokeWidth * 0.85f, m_pStrokeStyle.Get());
-    pRT->DrawLine(MapPoint(12.8f, 18.5f, ox, oy, s), MapPoint(10.5f, 19.5f, ox, oy, s), pBrush, strokeWidth * 0.85f, m_pStrokeStyle.Get());
-    pRT->DrawLine(MapPoint(19.2f, 18.5f, ox, oy, s), MapPoint(21.5f, 19.5f, ox, oy, s), pBrush, strokeWidth * 0.85f, m_pStrokeStyle.Get());
+    pRT->DrawRoundedRectangle(bugBody, pBrush, strokeWidth * 0.9f, m_pStrokeStyle.Get());
+    pRT->DrawLine(MapPoint(13.0f, 15.2f, ox, oy, s), MapPoint(19.6f, 15.2f, ox, oy, s), pBrush, strokeWidth * 0.8f, m_pStrokeStyle.Get());
+    // Symmetric antennae & 4 clean legs
+    pRT->DrawLine(MapPoint(14.8f, 12.2f, ox, oy, s), MapPoint(13.8f, 10.2f, ox, oy, s), pBrush, strokeWidth * 0.8f, m_pStrokeStyle.Get());
+    pRT->DrawLine(MapPoint(17.8f, 12.2f, ox, oy, s), MapPoint(18.8f, 10.2f, ox, oy, s), pBrush, strokeWidth * 0.8f, m_pStrokeStyle.Get());
+    pRT->DrawLine(MapPoint(13.0f, 15.8f, ox, oy, s), MapPoint(10.8f, 15.8f, ox, oy, s), pBrush, strokeWidth * 0.8f, m_pStrokeStyle.Get());
+    pRT->DrawLine(MapPoint(19.6f, 15.8f, ox, oy, s), MapPoint(21.8f, 15.8f, ox, oy, s), pBrush, strokeWidth * 0.8f, m_pStrokeStyle.Get());
+    pRT->DrawLine(MapPoint(13.3f, 18.8f, ox, oy, s), MapPoint(11.2f, 19.8f, ox, oy, s), pBrush, strokeWidth * 0.8f, m_pStrokeStyle.Get());
+    pRT->DrawLine(MapPoint(19.3f, 18.8f, ox, oy, s), MapPoint(21.4f, 19.8f, ox, oy, s), pBrush, strokeWidth * 0.8f, m_pStrokeStyle.Get());
 }
 
 void LucideIcons::DrawExtensions(ID2D1RenderTarget* pRT, const D2D1_RECT_F& bounds, ID2D1Brush* pBrush, float strokeWidth) const {

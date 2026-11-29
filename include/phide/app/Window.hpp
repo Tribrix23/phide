@@ -1553,6 +1553,7 @@ private:
     size_t m_dragDropTargetLine = 0;
     size_t m_dragDropTargetCol = 0;
     int m_dragDropTargetGroup = -1;
+    bool m_isExplorerDragOnTabBar = false;
     bool m_isDragOverExplorer = false;
     int m_explorerDropTargetIndex = -1;
     bool m_explorerDropTargetIsRoot = false;

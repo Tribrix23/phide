@@ -18,23 +18,15 @@ ActivityRail::ActivityRail() {
 
     // 3. Git icon (directly under Search)
     m_items.push_back({ RailTabId::Git,        L"Source Control (Ctrl+Shift+G)", {} });
-    // 4. Run and Debug icon
-    m_items.push_back({ RailTabId::Debug,      L"Run and Debug (Ctrl+Shift+D)", {} });
 
-    // 5. Remote Explorer directly under Debug (SSH, WSL, Dev Containers)
-    m_items.push_back({ RailTabId::RemoteExplorer, L"Remote Explorer",            {} });
-
-    // 7. Settings icon directly under Remote Explorer
-    m_items.push_back({ RailTabId::Settings,       L"Settings (Ctrl+,)",          {} });
-
-    // 7. More Actions (3 dots) directly under Settings with divider line
+    // 4. More Actions (3 dots) with divider line
     m_items.push_back({ RailTabId::MoreActions, L"More Actions",               {} });
 
-    // 8. Notebook icon (directly above Packages)
-    m_items.push_back({ RailTabId::Notebook, L"Interactive Notebook (Ctrl+Shift+J)", {} });
-
-    // 9. Packages icon (bottom of Activity Rail, matching user's request)
-    m_items.push_back({ RailTabId::Packages, L"Packages",                      {} });
+    // 5. Bottom-anchored rail tools: Debug, Remote Explorer, Notebook, Packages
+    m_items.push_back({ RailTabId::Debug,          L"Run and Debug (Ctrl+Shift+D)", {} });
+    m_items.push_back({ RailTabId::RemoteExplorer, L"Remote Explorer",            {} });
+    m_items.push_back({ RailTabId::Notebook,       L"Interactive Notebook (Ctrl+Shift+J)", {} });
+    m_items.push_back({ RailTabId::Packages,       L"Packages",                   {} });
 }
 
 void ActivityRail::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfig& config,
@@ -167,6 +159,12 @@ void ActivityRail::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCo
             curY += lineH + config.ScaleF(7.0f);
             item.bounds = D2D1::RectF(startX, curY, startX + btnSize, curY + btnSize);
             curY += btnSize + spacing;
+        } else if (item.id == RailTabId::RemoteExplorer) {
+            float botY = clientHeight - (btnSize * 3.0f) - config.ScaleF(30.0f);
+            item.bounds = D2D1::RectF(startX, botY, startX + btnSize, botY + btnSize);
+        } else if (item.id == RailTabId::Debug) {
+            float botY = clientHeight - (btnSize * 4.0f) - config.ScaleF(38.0f);
+            item.bounds = D2D1::RectF(startX, botY, startX + btnSize, botY + btnSize);
         } else if (item.id == RailTabId::Student) {
             // Anchor Student Hat directly above Notebook (matching user's green circle)
             float botY = clientHeight - (btnSize * 3.0f) - config.ScaleF(30.0f);
@@ -299,7 +297,7 @@ void ActivityRail::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCo
                 }
                 break;
             case RailTabId::Debug:
-                m_lucide.DrawDebug(pRT, item.bounds, iconBrush, 1.6f);
+                m_lucide.DrawDebug(pRT, item.bounds, iconBrush, 1.45f);
                 break;
             case RailTabId::Student:
                 m_lucide.DrawGraduationCap(pRT, item.bounds, iconBrush, 1.6f);
@@ -309,12 +307,6 @@ void ActivityRail::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCo
                 break;
             case RailTabId::Packages:
                 m_lucide.DrawPackage(pRT, item.bounds, iconBrush, 1.6f);
-                break;
-            case RailTabId::FileNetwork:
-                m_lucide.DrawFileNetwork(pRT, item.bounds, iconBrush, 1.7f);
-                break;
-            case RailTabId::Api:
-                m_lucide.DrawApi(pRT, item.bounds, iconBrush, 1.4f);
                 break;
             case RailTabId::RemoteExplorer:
                 m_lucide.DrawRemoteExplorer(pRT, item.bounds, iconBrush, nullptr, 1.45f);

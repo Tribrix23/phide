@@ -230,6 +230,10 @@ public:
 
     [[nodiscard]] D2D1_RECT_F GetQuickOpenBounds() const noexcept { return m_rcQuickOpen; }
 
+    [[nodiscard]] bool HitTestSettings(POINT pt) const noexcept;
+    bool SetHoveredSettings(bool hovered) noexcept;
+    [[nodiscard]] D2D1_RECT_F GetSettingsBounds() const noexcept { return m_rcSettings; }
+
     /**
      * @brief Checks if mouse is over the Extensions (2x2 grid) button (Image 2).
      */
@@ -435,6 +439,10 @@ private:
     D2D1_RECT_F m_rcQuickOpen{};
     bool m_hoveredQuickOpen = false;
     bool m_quickOpenEnabled = true;
+
+    // Settings gear button right beside Quick Open
+    D2D1_RECT_F m_rcSettings{};
+    bool m_hoveredSettings = false;
 
     // Extensions (2x2 grid) button (Image 2)
     D2D1_RECT_F m_rcExtensions{};

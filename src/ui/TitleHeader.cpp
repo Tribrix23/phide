@@ -247,7 +247,7 @@ void TitleHeader::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
     const float execBtnW      = config.ScaleF(28.0f);
     const float execBtnH      = config.ScaleF(26.0f);
     const float execY         = (h - execBtnH) / 2.0f;
-    const float execRight     = clientWidth - captionTotalW - config.ScaleF(100.0f);
+    const float execRight     = clientWidth - captionTotalW - config.ScaleF(138.0f);
     const size_t numExecBtns  = m_execButtons.size();
     const float execStartX    = execRight - (static_cast<float>(numExecBtns) * execBtnW + static_cast<float>(numExecBtns - 1) * execGap);
 
@@ -925,6 +925,40 @@ void TitleHeader::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
     ID2D1Brush* pQuickOpenDrawBrush = m_quickOpenEnabled ? pSplitBrush : (brushDisabled ? brushDisabled.Get() : theme.brushTextMuted.Get());
     m_icons.DrawSearch(pRT, m_rcQuickOpen, pQuickOpenDrawBrush, 1.4f);
 
+    // Settings Gear Button right beside Quick Open (moved from Activity Rail)
+    const float settingsX = quickOpenX + splitW + config.ScaleF(6.0f);
+    m_rcSettings = D2D1::RectF(settingsX, splitY, settingsX + splitW, splitY + splitH);
+    D2D1_ROUNDED_RECT rrcSettings = D2D1::RoundedRect(m_rcSettings, 4.0f, 4.0f);
+    if (m_hoveredSettings) {
+        pRT->FillRoundedRectangle(rrcSettings, theme.brushItemHover.Get());
+        pRT->DrawRoundedRectangle(rrcSettings, theme.brushBorderSubtle.Get(), 0.8f);
+    }
+    const float gearExpand = config.ScaleF(2.5f);
+    D2D1_RECT_F rcGearDraw = D2D1::RectF(
+        m_rcSettings.left - gearExpand, m_rcSettings.top - gearExpand,
+        m_rcSettings.right + gearExpand, m_rcSettings.bottom + gearExpand);
+    m_icons.DrawSettings(pRT, rcGearDraw, pSplitBrush, 1.4f);
+
+    if (m_hoveredSettings) {
+        const float tipH    = config.ScaleF(24.0f);
+        const float tipPadX = config.ScaleF(10.0f);
+        const wchar_t* tipText = L"Settings (Ctrl+,)";
+        size_t textLen = wcslen(tipText);
+        float textW    = config.ScaleF(static_cast<float>(textLen * 6.5f + 14.0f));
+        float tipW     = textW + tipPadX * 2.0f;
+        float tipX     = m_rcSettings.left + (splitW - tipW) / 2.0f;
+        float tipY     = m_rcSettings.bottom + config.ScaleF(6.0f);
+        if (tipX < 10.0f) tipX = 10.0f;
+        if (tipX + tipW > clientWidth - 10.0f) tipX = clientWidth - tipW - 10.0f;
+        D2D1_RECT_F rcTip = D2D1::RectF(tipX, tipY, tipX + tipW, tipY + tipH);
+        D2D1_ROUNDED_RECT rrcTip = D2D1::RoundedRect(rcTip, 4.0f, 4.0f);
+        pRT->FillRoundedRectangle(rrcTip, theme.brushTooltipBg.Get());
+        pRT->DrawRoundedRectangle(rrcTip, theme.brushTooltipBorder.Get(), 1.0f);
+        pRT->DrawText(tipText, static_cast<UINT32>(textLen),
+            theme.fontTooltip ? theme.fontTooltip.Get() : theme.fontHint.Get(),
+            rcTip, theme.brushTooltipText ? theme.brushTooltipText.Get() : theme.brushTextPrimary.Get());
+    }
+
     // Floating Tooltip for Hovered Quick Open Button (only when enabled)
     if (m_quickOpenEnabled && m_hoveredQuickOpen) {
         const float tipH    = config.ScaleF(24.0f);
@@ -1275,6 +1309,19 @@ bool TitleHeader::SetHoveredQuickOpen(bool hovered) noexcept {
     return false;
 }
 
+bool TitleHeader::HitTestSettings(POINT pt) const noexcept {
+    return (pt.x >= m_rcSettings.left && pt.x <= m_rcSettings.right &&
+            pt.y >= m_rcSettings.top && pt.y <= m_rcSettings.bottom);
+}
+
+bool TitleHeader::SetHoveredSettings(bool hovered) noexcept {
+    if (m_hoveredSettings != hovered) {
+        m_hoveredSettings = hovered;
+        return true;
+    }
+    return false;
+}
+
 bool TitleHeader::HitTestExtensions(POINT pt) const noexcept {
     return (pt.x >= m_rcExtensions.left && pt.x <= m_rcExtensions.right &&
             pt.y >= m_rcExtensions.top && pt.y <= m_rcExtensions.bottom);
@@ -1459,6 +1506,7 @@ LRESULT TitleHeader::HitTestNCHitTest(POINT pt, const app::AppConfig& config) {
     if (HitTestExecButton(pt) != HeaderExecId::None) return HTCLIENT;
     if (PtInRectF(pt, m_rcSplitEditor)) return HTCLIENT;
     if (PtInRectF(pt, m_rcQuickOpen)) return HTCLIENT;
+    if (PtInRectF(pt, m_rcSettings)) return HTCLIENT;
     if (HitTestExtensions(pt)) return HTCLIENT;
     if (HitTestDatabase(pt)) return HTCLIENT;
     if (HitTestServer(pt)) return HTCLIENT;

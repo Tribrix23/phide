@@ -16486,13 +16486,24 @@ void Window::OnPaint() {
     if (m_isDraggingExplorerFile && m_hasDragDropTarget && m_dragDropTargetGroup >= 0 &&
         m_dragDropTargetGroup < static_cast<int>(m_editorGroups.size())) {
         const auto& group = m_editorGroups[m_dragDropTargetGroup];
-        if (group.activeDocIdx >= 0 && group.activeDocIdx < static_cast<int>(group.docs.size())) {
+        float tabH = EffectiveTabBarHeight();
+        if (m_isExplorerDragOnTabBar) {
+            // Hovering the tab bar opens the file as a tab — highlight the tab strip, never draw a code import line
+            Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> tabDropFill;
+            Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> tabDropBorder;
+            m_pRenderTarget->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.48f, 0.88f, 0.14f), &tabDropFill);
+            m_pRenderTarget->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.48f, 0.88f, 0.85f), &tabDropBorder);
+            D2D1_RECT_F rcTabDrop = D2D1::RectF(group.bounds.left + 2.0f, group.bounds.top + 1.0f,
+                                                group.bounds.right - 2.0f, group.bounds.top + tabH - 1.0f);
+            D2D1_ROUNDED_RECT rrcTabDrop = D2D1::RoundedRect(rcTabDrop, 4.0f, 4.0f);
+            if (tabDropFill) m_pRenderTarget->FillRoundedRectangle(rrcTabDrop, tabDropFill.Get());
+            if (tabDropBorder) m_pRenderTarget->DrawRoundedRectangle(rrcTabDrop, tabDropBorder.Get(), 1.3f);
+        } else if (group.activeDocIdx >= 0 && group.activeDocIdx < static_cast<int>(group.docs.size())) {
             const auto& doc = group.docs[group.activeDocIdx];
             if (!doc.isSpecialView && !doc.isImageView && !doc.isDiffView) {
                 float pLeft = group.bounds.left;
                 float paneW = (std::max)(20.0f, group.bounds.right - group.bounds.left);
                 float gutterW = ui::EditorCanvas::ComputeGutterWidth(m_config, doc.buffer.GetLineCount());
-                float tabH = EffectiveTabBarHeight();
                 float breadcrumbH = m_config.showBreadcrumbs ? m_config.ScaleF(24.0f) : 0.0f;
                 float topY = group.bounds.top + tabH + breadcrumbH;
                 float lineH = m_config.ScaleF(std::round(m_config.fontSize * m_config.lineHeightMultiplier));
@@ -16503,19 +16514,33 @@ void Window::OnPaint() {
                     float lineY = topY + m_config.ScaleF(6.0f) + visualLine * lineH;
                     if (lineY + lineH <= group.bounds.bottom) {
                         float caretX = pLeft + gutterW + m_config.ScaleF(12.0f) + m_dragDropTargetCol * charW;
+                        float maxCaretX = pLeft + paneW - m_config.ScaleF(20.0f);
+                        if (caretX > maxCaretX) caretX = maxCaretX;
+
+                        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> lineTintBrush;
                         Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> dropTargetBrush;
-                        m_pRenderTarget->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.48f, 0.85f, 0.9f), &dropTargetBrush);
+                        m_pRenderTarget->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.50f, 0.92f, 0.10f), &lineTintBrush);
+                        m_pRenderTarget->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.55f, 0.96f, 0.95f), &dropTargetBrush);
+                        if (lineTintBrush) {
+                            D2D1_RECT_F rcLineTint = D2D1::RectF(
+                                pLeft + gutterW + m_config.ScaleF(4.0f), lineY,
+                                pLeft + paneW - m_config.ScaleF(16.0f), lineY + lineH);
+                            m_pRenderTarget->FillRoundedRectangle(D2D1::RoundedRect(rcLineTint, 3.0f, 3.0f), lineTintBrush.Get());
+                        }
                         if (dropTargetBrush) {
-                            m_pRenderTarget->FillRectangle(
-                                D2D1::RectF(caretX - 1.5f, lineY, caretX + 1.5f, lineY + lineH),
-                                dropTargetBrush.Get()
-                            );
-                            m_pRenderTarget->DrawLine(
-                                D2D1::Point2F(pLeft + gutterW + m_config.ScaleF(6.0f), lineY + lineH),
-                                D2D1::Point2F(pLeft + paneW - m_config.ScaleF(20.0f), lineY + lineH),
-                                dropTargetBrush.Get(),
-                                1.5f
-                            );
+                            // Sleek rounded insertion caret with top anchor dot & short pointer guide
+                            D2D1_RECT_F rcCaret = D2D1::RectF(caretX - 1.25f, lineY + 1.0f, caretX + 1.25f, lineY + lineH - 1.0f);
+                            m_pRenderTarget->FillRoundedRectangle(D2D1::RoundedRect(rcCaret, 1.25f, 1.25f), dropTargetBrush.Get());
+                            m_pRenderTarget->FillEllipse(D2D1::Ellipse(D2D1::Point2F(caretX, lineY + 1.0f), 3.0f, 3.0f), dropTargetBrush.Get());
+                            float guideEndX = (std::min)(pLeft + paneW - m_config.ScaleF(20.0f), caretX + m_config.ScaleF(72.0f));
+                            if (guideEndX > caretX + 4.0f) {
+                                m_pRenderTarget->DrawLine(
+                                    D2D1::Point2F(caretX, lineY + lineH),
+                                    D2D1::Point2F(guideEndX, lineY + lineH),
+                                    dropTargetBrush.Get(),
+                                    1.6f
+                                );
+                            }
                         }
                     }
                 }
@@ -16887,6 +16912,8 @@ void Window::OnPaint() {
             : m_dragCandidateName;
         if (m_isDragOverExplorer && m_hasDragDropTarget) {
             dragLabel += L" (move)";
+        } else if (m_hasDragDropTarget && m_isExplorerDragOnTabBar) {
+            dragLabel += L" (open)";
         } else if (m_hasDragDropTarget) {
             dragLabel += L" (import)";
         }
@@ -16933,16 +16960,16 @@ void Window::OnPaint() {
 
         m_pRenderTarget->PushAxisAlignedClip(rcBadge, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
-        float iconCx = ghostX + m_config.ScaleF(14.0f);
-        float iconCy = ghostY + badgeH / 2.0f;
-        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> plusBrush;
-        m_pRenderTarget->CreateSolidColorBrush(
-            m_hasDragDropTarget ? D2D1::ColorF(0.20f, 0.85f, 0.40f, 1.0f) : D2D1::ColorF(0.0f, 0.50f, 0.95f, 1.0f),
-            &plusBrush
-        );
-        if (plusBrush) {
-            m_pRenderTarget->DrawLine(D2D1::Point2F(iconCx - 4.0f, iconCy), D2D1::Point2F(iconCx + 4.0f, iconCy), plusBrush.Get(), 1.8f);
-            m_pRenderTarget->DrawLine(D2D1::Point2F(iconCx, iconCy - 4.0f), D2D1::Point2F(iconCx, iconCy + 4.0f), plusBrush.Get(), 1.8f);
+        const float icoSize = m_config.ScaleF(16.0f);
+        const float icoLeft = ghostX + m_config.ScaleF(8.0f);
+        const float icoTop = ghostY + (badgeH - icoSize) * 0.5f;
+        D2D1_RECT_F rcPillIcon = D2D1::RectF(icoLeft, icoTop, icoLeft + icoSize, icoTop + icoSize);
+        if (dragSources.size() > 1) {
+            ID2D1Brush* pMultiBrush = m_theme.brushTextWhite ? m_theme.brushTextWhite.Get() : m_theme.brushTextPrimary.Get();
+            m_rail.GetLucide().DrawFiles(m_pRenderTarget.Get(), rcPillIcon, pMultiBrush, m_config.ScaleF(1.3f));
+        } else {
+            auto iconType = ui::LucideIcons::GetIconTypeForPath(m_dragCandidateName, m_dragCandidateIsFolder, false);
+            m_rail.GetLucide().DrawFileIcon(m_pRenderTarget.Get(), m_theme, rcPillIcon, iconType);
         }
 
         D2D1_RECT_F rcText = D2D1::RectF(ghostX + m_config.ScaleF(26.0f), ghostY + m_config.ScaleF(4.0f), ghostX + badgeW - m_config.ScaleF(6.0f), ghostY + badgeH);
@@ -20326,6 +20353,7 @@ void Window::HandleMouseMove(POINT clientPt, WPARAM wParam) {
             m_isDraggingExplorerFile = false;
             m_hasDragDropTarget = false;
             m_dragDropTargetGroup = -1;
+            m_isExplorerDragOnTabBar = false;
             m_isDragOverExplorer = false;
             m_drawer.ClearExplorerDropTarget();
             ReleaseCapture();
@@ -20361,6 +20389,7 @@ void Window::HandleMouseMove(POINT clientPt, WPARAM wParam) {
 
             m_hasDragDropTarget = false;
             m_dragDropTargetGroup = -1;
+            m_isExplorerDragOnTabBar = false;
             m_isDragOverExplorer = false;
             m_explorerDropTargetIndex = -1;
             m_explorerDropTargetIsRoot = false;
@@ -20436,6 +20465,7 @@ void Window::HandleMouseMove(POINT clientPt, WPARAM wParam) {
                         auto& group = m_editorGroups[gIdx];
                         bool isOnTabBar = (clientPt.y < group.bounds.top + tabH);
                         if (isOnTabBar) {
+                            m_isExplorerDragOnTabBar = true;
                             m_hasDragDropTarget = true;
                         } else if (group.activeDocIdx >= 0 && group.activeDocIdx < static_cast<int>(group.docs.size())) {
                             auto& doc = group.docs[group.activeDocIdx];
@@ -20980,6 +21010,7 @@ void Window::HandleMouseMove(POINT clientPt, WPARAM wParam) {
     if (m_header.UpdateHoverState(hoveredMenu, hoveredCaption, hoveredExec)) needRepaint = true;
     if (m_header.SetHoveredSplitEditor(m_header.HitTestSplitEditor(clientPt))) needRepaint = true;
     if (m_header.SetHoveredQuickOpen(m_header.HitTestQuickOpen(clientPt))) needRepaint = true;
+    if (m_header.SetHoveredSettings(m_header.HitTestSettings(clientPt))) needRepaint = true;
     if (m_header.SetHoveredExtensions(m_header.HitTestExtensions(clientPt))) needRepaint = true;
     if (m_header.SetHoveredDatabase(m_header.HitTestDatabase(clientPt))) needRepaint = true;
     if (m_header.SetHoveredServer(m_header.HitTestServer(clientPt))) needRepaint = true;
@@ -23658,6 +23689,12 @@ void Window::HandleLButtonDown(POINT clientPt) {
     // 3c. Quick Open Magnifying Button Click (Image 5)
     if (m_header.HitTestQuickOpen(clientPt) && m_header.IsQuickOpenEnabled()) {
         DoQuickOpenFileSearch();
+        return;
+    }
+
+    // 3c2. Settings Gear Button Click (top-right header)
+    if (m_header.HitTestSettings(clientPt)) {
+        DoOpenSettings();
         return;
     }
 
@@ -27208,6 +27245,7 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                     m_header.HitTestExecButton(pt) != ui::HeaderExecId::None ||
                     m_header.HitTestSplitEditor(pt) ||
                     m_header.HitTestQuickOpen(pt) ||
+                    m_header.HitTestSettings(pt) ||
                     m_header.HitTestExtensions(pt) ||
                     m_header.HitTestDatabase(pt) ||
                     m_header.HitTestServer(pt) ||
