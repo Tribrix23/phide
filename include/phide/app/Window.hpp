@@ -438,6 +438,7 @@ private:
      * @brief Opens a side-by-side diff comparison between HEAD/Index and working tree (or HEAD vs Staged Index).
      */
     void OpenDiffDocument(const std::wstring& relPath, bool isPreview = false, bool isStagedMode = false);
+    std::atomic<uint64_t> m_diffLoadSeq{0};
     void OpenCompareFilesDiffDocument(const std::wstring& leftPath, const std::wstring& rightPath);
     void OpenThreeWayMergeDocument(const std::wstring& filePath);
 

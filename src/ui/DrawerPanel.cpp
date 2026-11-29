@@ -12217,6 +12217,20 @@ void DrawerPanel::RenderSourceControlPane(ID2D1RenderTarget* pRT, Theme& theme, 
             D2D1_RECT_F rcChangesClip = D2D1::RectF(railW, fileListTopY, railW + currentDrawerW, fileListBottomY);
             pRT->PushAxisAlignedClip(rcChangesClip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
+            if (m_isDiffLoading.load()) {
+                const float barH = config.ScaleF(2.0f);
+                pRT->FillRectangle(D2D1::RectF(railW, fileListTopY, railW + currentDrawerW, fileListTopY + barH),
+                                   theme.brushBorderSubtle ? theme.brushBorderSubtle.Get() : theme.brushHeaderBg.Get());
+                const float slideT = static_cast<float>(GetTickCount64() % 1100) / 1100.0f;
+                const float slideW = (std::max)(config.ScaleF(56.0f), currentDrawerW * 0.32f);
+                const float slideX = railW - slideW + slideT * (currentDrawerW + slideW * 2.0f);
+                const float sL = (std::max)(railW, slideX);
+                const float sR = (std::min)(railW + currentDrawerW, slideX + slideW);
+                if (sR > sL && theme.brushBrandAccent) {
+                    pRT->FillRectangle(D2D1::RectF(sL, fileListTopY, sR, fileListTopY + barH), theme.brushBrandAccent.Get());
+                }
+            }
+
             size_t stagedCount = 0;
             size_t unstagedCount = 0;
             for (auto& c : m_gitChanges) {
@@ -13264,7 +13278,7 @@ void DrawerPanel::RenderSourceControlPane(ID2D1RenderTarget* pRT, Theme& theme, 
                 }
             }
 
-            const bool showOutgoingRow = hasUnpushedInGraph || !m_gitChanges.empty();
+            const bool showOutgoingRow = hasUnpushedInGraph;
             if (showOutgoingRow) {
                 if (curY + rowH > listTopY && curY < clientHeight) {
                     D2D1_RECT_F rcOut = D2D1::RectF(railW, (std::max)(curY, listTopY), railW + currentDrawerW, (std::min)(curY + rowH, clientHeight));
@@ -13516,69 +13530,115 @@ void DrawerPanel::RenderSourceControlPane(ID2D1RenderTarget* pRT, Theme& theme, 
 
                 float textLeft = originTimelineX + (maxLaneVisible + 1) * laneSpacing + config.ScaleF(8.0f);
 
-                // Branch pill badge (e.g. main with bullseye ◎ or origin/master with cloud ☁)
-                if (ci.isHead || !ci.refNames.empty() || ci.isUnpushed) {
-                    bool isRemote = (ci.refNames.find(L"origin/") != std::wstring::npos);
-                    std::wstring branchBadgeText = L"master";
-                    if (isRemote) {
+                // Branch pill badges: blue ◎ <branch> for HEAD, purple ☁ origin/... for remote
+                const bool hasRemoteRef = (ci.refNames.find(L"origin/") != std::wstring::npos);
+                if (ci.isHead || hasRemoteRef || (ci.isUnpushed && !ci.isHead)) {
+                    IDWriteTextFormat* pBadgeFmt = theme.fontMenuItem.Get() ? theme.fontMenuItem.Get() : theme.fontButtonCenter.Get();
+                    auto measureBadgeTextW = [&](const std::wstring& txt) -> float {
+                        float w = static_cast<float>(txt.length()) * config.ScaleF(6.2f);
+                        if (theme.dwriteFactory && pBadgeFmt && !txt.empty()) {
+                            Microsoft::WRL::ComPtr<IDWriteTextLayout> pLay;
+                            if (SUCCEEDED(theme.dwriteFactory->CreateTextLayout(
+                                    txt.c_str(), static_cast<UINT32>(txt.length()), pBadgeFmt, 300.0f, config.ScaleF(18.0f), &pLay))) {
+                                DWRITE_TEXT_METRICS tm{};
+                                if (SUCCEEDED(pLay->GetMetrics(&tm))) w = tm.widthIncludingTrailingWhitespace;
+                            }
+                        }
+                        return w;
+                    };
+
+                    const float bH = config.ScaleF(17.0f);
+                    const float bRad = bH * 0.5f;
+
+                    auto drawPill = [&](const std::wstring& txt, bool isRemotePill, bool iconOnly) {
+                        float availBadge = (btnLeft - config.ScaleF(24.0f)) - textLeft;
+                        if (availBadge < config.ScaleF(18.0f)) return;
+
+                        float iconW = config.ScaleF(14.0f);
+                        float textW = iconOnly ? 0.0f : measureBadgeTextW(txt);
+                        float desiredW = iconOnly
+                            ? config.ScaleF(20.0f)
+                            : (config.ScaleF(8.0f) + iconW + textW + config.ScaleF(7.0f));
+                        float bW = (std::min)(availBadge, desiredW);
+                        if (bW < config.ScaleF(18.0f)) return;
+
+                        D2D1_ROUNDED_RECT rrcBadge = D2D1::RoundedRect(
+                            D2D1::RectF(textLeft, nodeY - bH / 2.0f, textLeft + bW, nodeY + bH / 2.0f),
+                            bRad, bRad
+                        );
+
+                        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> pillBgBrush;
+                        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> lightBadgeBrush;
+                        ID2D1Brush* pOutline = nullptr;
+                        if (isRemotePill) {
+                            pRT->CreateSolidColorBrush(
+                                theme.IsDarkMode() ? D2D1::ColorF(0.24f, 0.14f, 0.36f, 0.85f) : D2D1::ColorF(0.95f, 0.91f, 0.99f, 1.0f),
+                                &pillBgBrush);
+                            if (theme.IsDarkMode()) {
+                                pOutline = laneBrushes[6].Get();
+                            } else {
+                                pRT->CreateSolidColorBrush(D2D1::ColorF(0.50f, 0.18f, 0.75f, 1.0f), &lightBadgeBrush);
+                                pOutline = lightBadgeBrush.Get();
+                            }
+                        } else {
+                            pRT->CreateSolidColorBrush(
+                                theme.IsDarkMode() ? D2D1::ColorF(0.11f, 0.22f, 0.36f, 0.85f) : D2D1::ColorF(0.91f, 0.95f, 1.00f, 1.0f),
+                                &pillBgBrush);
+                            if (theme.IsDarkMode()) {
+                                pOutline = laneBrushes[0].Get();
+                            } else {
+                                pRT->CreateSolidColorBrush(D2D1::ColorF(0.12f, 0.38f, 0.78f, 1.0f), &lightBadgeBrush);
+                                pOutline = lightBadgeBrush.Get();
+                            }
+                        }
+
+                        pRT->FillRoundedRectangle(rrcBadge, pillBgBrush ? pillBgBrush.Get() : brushBranchBadge.Get());
+                        pRT->DrawRoundedRectangle(rrcBadge, pOutline, 1.0f);
+
+                        // Icon on left inside pill
+                        float iconCx = iconOnly ? (textLeft + bW * 0.5f) : (textLeft + config.ScaleF(10.0f));
+                        if (isRemotePill) {
+                            ID2D1Brush* pCloud = theme.IsDarkMode() ? brushCloud.Get() : pOutline;
+                            pRT->FillEllipse(D2D1::Ellipse(D2D1::Point2F(iconCx - 2.6f, nodeY + 1.0f), 2.1f, 2.1f), pCloud);
+                            pRT->FillEllipse(D2D1::Ellipse(D2D1::Point2F(iconCx, nodeY - 1.0f), 2.8f, 2.8f), pCloud);
+                            pRT->FillEllipse(D2D1::Ellipse(D2D1::Point2F(iconCx + 2.6f, nodeY + 1.0f), 2.1f, 2.1f), pCloud);
+                        } else if (ci.isHead) {
+                            pRT->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(iconCx, nodeY), 3.3f, 3.3f), pOutline, 1.1f);
+                            pRT->FillEllipse(D2D1::Ellipse(D2D1::Point2F(iconCx, nodeY), 1.2f, 1.2f), pOutline);
+                        } else {
+                            pRT->DrawLine(D2D1::Point2F(iconCx, nodeY + 3.5f), D2D1::Point2F(iconCx, nodeY - 3.5f), pOutline, 1.4f);
+                            pRT->DrawLine(D2D1::Point2F(iconCx - 2.5f, nodeY - 1.0f), D2D1::Point2F(iconCx, nodeY - 3.5f), pOutline, 1.4f);
+                            pRT->DrawLine(D2D1::Point2F(iconCx + 2.5f, nodeY - 1.0f), D2D1::Point2F(iconCx, nodeY - 3.5f), pOutline, 1.4f);
+                        }
+
+                        if (!iconOnly && !txt.empty()) {
+                            D2D1_RECT_F rcTxt = D2D1::RectF(
+                                textLeft + config.ScaleF(18.0f), nodeY - bH / 2.0f,
+                                textLeft + bW - config.ScaleF(4.0f), nodeY + bH / 2.0f);
+                            pRT->PushAxisAlignedClip(rcTxt, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                            pRT->DrawText(txt.c_str(), static_cast<UINT32>(txt.length()), pBadgeFmt, rcTxt, pOutline);
+                            pRT->PopAxisAlignedClip();
+                        }
+                        textLeft += bW + config.ScaleF(5.0f);
+                    };
+
+                    if (ci.isHead) {
+                        std::wstring headName = m_gitBranch.empty() ? L"master" : m_gitBranch;
+                        drawPill(headName, false, false);
+                    }
+                    if (hasRemoteRef) {
                         size_t oPos = ci.refNames.find(L"origin/");
                         size_t endP = ci.refNames.find_first_of(L", )", oPos);
-                        branchBadgeText = (endP != std::wstring::npos) ? ci.refNames.substr(oPos, endP - oPos) : ci.refNames.substr(oPos);
-                    } else if (!m_gitBranch.empty()) {
-                        branchBadgeText = m_gitBranch;
-                    }
-                    if (ci.isUnpushed && !ci.isHead) {
-                        branchBadgeText = L"↑ Outgoing";
-                    }
-
-                    float maxBadgeW = (std::max)(config.ScaleF(32.0f), (btnLeft - config.ScaleF(30.0f)) - textLeft);
-                    float bW = (std::min)(maxBadgeW, config.ScaleF(28.0f) + branchBadgeText.length() * config.ScaleF(6.8f));
-                    float bH = config.ScaleF(17.0f);
-                    D2D1_ROUNDED_RECT rrcBadge = D2D1::RoundedRect(
-                        D2D1::RectF(textLeft, nodeY - bH / 2.0f, textLeft + bW, nodeY + bH / 2.0f),
-                        3.0f, 3.0f
-                    );
-                    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> lightBadgeBrush;
-                    ID2D1Brush* pBadgeOutlineBrush = nullptr;
-                    if (theme.IsDarkMode()) {
-                        pBadgeOutlineBrush = isRemote ? laneBrushes[6].Get() : (ci.isUnpushed ? (brushUnpushed ? brushUnpushed.Get() : laneBrushes[0].Get()) : laneBrushes[0].Get());
-                    } else {
-                        if (isRemote) {
-                            pRT->CreateSolidColorBrush(D2D1::ColorF(0.50f, 0.18f, 0.75f, 1.0f), &lightBadgeBrush);
-                        } else {
-                            pRT->CreateSolidColorBrush(D2D1::ColorF(0.12f, 0.38f, 0.78f, 1.0f), &lightBadgeBrush);
-                        }
-                        pBadgeOutlineBrush = lightBadgeBrush.Get();
-                    }
-                    pRT->FillRoundedRectangle(rrcBadge, brushBranchBadge.Get());
-                    pRT->DrawRoundedRectangle(rrcBadge, pBadgeOutlineBrush, 1.0f);
-
-                    // Badge text
-                    pRT->DrawText(branchBadgeText.c_str(), static_cast<UINT32>(branchBadgeText.length()),
-                                  theme.fontMenuItem.Get() ? theme.fontMenuItem.Get() : theme.fontButtonCenter.Get(),
-                                  D2D1::RectF(textLeft + 3.0f, nodeY - bH / 2.0f, textLeft + bW - 14.0f, nodeY + bH / 2.0f),
-                                  pBadgeOutlineBrush);
-
-                    if (isRemote) {
-                        // Cloud icon on right edge of pill
-                        float cloudX = textLeft + bW - 8.0f;
-                        pRT->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cloudX - 3.0f, nodeY + 1.0f), 2.2f, 2.2f), brushCloud.Get());
-                        pRT->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cloudX, nodeY - 1.0f), 3.0f, 3.0f), brushCloud.Get());
-                        pRT->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cloudX + 3.0f, nodeY + 1.0f), 2.2f, 2.2f), brushCloud.Get());
-                    } else if (ci.isHead) {
-                        // Bullseye / target icon on right edge of HEAD pill
-                        float bullX = textLeft + bW - 8.0f;
-                        pRT->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(bullX, nodeY), 3.2f, 3.2f), pBadgeOutlineBrush, 1.1f);
-                        pRT->FillEllipse(D2D1::Ellipse(D2D1::Point2F(bullX, nodeY), 1.2f, 1.2f), pBadgeOutlineBrush);
-                    } else if (ci.isUnpushed) {
-                        // Outgoing arrow icon '↑'
-                        float arrX = textLeft + bW - 7.0f;
-                        pRT->DrawLine(D2D1::Point2F(arrX, nodeY + 3.5f), D2D1::Point2F(arrX, nodeY - 3.5f), pBadgeOutlineBrush, 1.4f);
-                        pRT->DrawLine(D2D1::Point2F(arrX - 2.5f, nodeY - 1.0f), D2D1::Point2F(arrX, nodeY - 3.5f), pBadgeOutlineBrush, 1.4f);
-                        pRT->DrawLine(D2D1::Point2F(arrX + 2.5f, nodeY - 1.0f), D2D1::Point2F(arrX, nodeY - 3.5f), pBadgeOutlineBrush, 1.4f);
+                        std::wstring remoteName = (endP != std::wstring::npos)
+                            ? ci.refNames.substr(oPos, endP - oPos)
+                            : ci.refNames.substr(oPos);
+                        // When HEAD and origin/... are on the same commit, show compact cloud pill next to HEAD pill (like VS Code)
+                        drawPill(remoteName, true, ci.isHead);
+                    } else if (ci.isUnpushed && !ci.isHead) {
+                        drawPill(L"Outgoing", false, false);
                     }
 
-                    textLeft += bW + config.ScaleF(8.0f);
+                    textLeft += config.ScaleF(3.0f);
                 }
 
                 // Commit message text with genuine ellipsis '...' before truncation (Image 3)

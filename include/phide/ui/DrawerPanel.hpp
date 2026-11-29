@@ -464,8 +464,10 @@ public:
     [[nodiscard]] bool HasGitRemote() const noexcept { return m_hasGitRemote; }
     void SetHasGitRemote(bool hasRemote) noexcept { m_hasGitRemote = hasRemote; }
     static bool IsLocalGitRepoRoot(const std::wstring& dir);
-    [[nodiscard]] bool IsGitLoading() const noexcept { return m_isGitLoading.load() || m_isCommitting.load() || m_isSyncing.load(); }
-    void ClearGitLoading() noexcept { m_isGitLoading.store(false); m_isCommitting.store(false); m_isSyncing.store(false); }
+    [[nodiscard]] bool IsGitLoading() const noexcept { return m_isGitLoading.load() || m_isCommitting.load() || m_isSyncing.load() || m_isDiffLoading.load(); }
+    void ClearGitLoading() noexcept { m_isGitLoading.store(false); m_isCommitting.store(false); m_isSyncing.store(false); m_isDiffLoading.store(false); }
+    void SetDiffLoading(bool loading) noexcept { m_isDiffLoading.store(loading); }
+    [[nodiscard]] bool IsDiffLoading() const noexcept { return m_isDiffLoading.load(); }
     static std::string GenerateContextAwareGitignore(const std::wstring& rootDir);
     static void EnsureContextAwareGitignore(const std::wstring& rootDir);
     [[nodiscard]] bool IsGitRefreshing() const noexcept { return m_isGitRefreshing.load(); }
@@ -1476,6 +1478,7 @@ private:
     std::map<std::wstring, size_t> m_errorFiles;
     std::map<std::wstring, size_t> m_warningFiles;
     std::atomic<bool> m_isGitLoading{false};
+    std::atomic<bool> m_isDiffLoading{false};
     std::atomic<bool> m_isGitRefreshing{false};
     std::atomic<bool> m_gitRefreshQueued{false};
     std::atomic<bool> m_isCommitting{false};

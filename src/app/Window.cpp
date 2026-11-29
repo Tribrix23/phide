@@ -4071,6 +4071,19 @@ void Window::ScheduleGitHeadDiffAsync(const std::wstring& docPath, const std::ws
     }).detach();
 }
 
+struct PendingAsyncDiffPayload {
+    uint64_t seq = 0;
+    std::wstring relPath;
+    std::wstring fullPath;
+    std::wstring fileName;
+    bool isPreview = false;
+    bool isStagedMode = false;
+    bool fallbackToOpenFile = false;
+    std::wstring headContent;
+    std::wstring stagedContent;
+    editor::OpenDocument readyDoc;
+};
+
 void Window::OpenDiffDocument(const std::wstring& relPath, bool isPreview, bool isStagedMode) {
     if (relPath.empty()) return;
     std::wstring dir = m_drawer.GetOpenFolderPath();
@@ -4081,110 +4094,99 @@ void Window::OpenDiffDocument(const std::wstring& relPath, bool isPreview, bool 
     }
     std::wstring fileName = std::filesystem::path(relPath).filename().wstring();
 
-    std::wstring headContent = m_drawer.GetGitFileContent(relPath);
-    std::wstring stagedContent = m_drawer.GetGitStagedFileContent(relPath);
-    if (!isStagedMode && headContent.empty() && stagedContent.empty()) {
-        // Untracked or no HEAD/Index revision exists — open in normal editor view!
-        OpenFileDocument(fullPath, isPreview);
-        return;
-    }
-
-    auto& group = GetActiveGroup();
-
-    // Check if matching diff tab (Staged vs Working Tree) is already open for this file
-    for (size_t i = 0; i < group.docs.size(); ++i) {
-        if (group.docs[i].filePath == fullPath && group.docs[i].isDiffView &&
-            group.docs[i].isDiffStagedMode == isStagedMode) {
-            // Refresh buffers cleanly so staged/unstaged hunk changes are always up to date
-            if (isStagedMode) {
-                group.docs[i].diffOriginalBuffer.SetText(headContent);
-                group.docs[i].buffer.SetText(stagedContent);
-            } else {
-                group.docs[i].diffOriginalBuffer.SetText(!stagedContent.empty() ? stagedContent : headContent);
-                group.docs[i].diffOriginalTitle = fileName + (!stagedContent.empty() ? L" (Index)" : L" (HEAD)");
-            }
-            ComputeDiffHunks(group.docs[i]);
-            group.activeDocIdx = static_cast<int>(i);
-            if (!isPreview) group.docs[i].isPreview = false;
-            ClearExplorerSelectionOverride();
-            InvalidateRect(m_hwnd, nullptr, FALSE);
-            return;
-        }
-    }
-
-    editor::OpenDocument newDoc;
-    newDoc.filePath = fullPath;
-    newDoc.fileName = fileName + (isStagedMode ? L" (Staged)" : L" (Working Tree)");
-    newDoc.diffOriginalTitle = fileName + ((!isStagedMode && !stagedContent.empty()) ? L" (Index)" : L" (HEAD)");
-    newDoc.diffWorkingTitle = fileName + (isStagedMode ? L" (Staged Index)" : L" (Working Tree)");
-    newDoc.isPreview = isPreview;
-    newDoc.isDirty = false;
-    newDoc.isSpecialView = false;
-    newDoc.isDiffView = true;
-    newDoc.isDiffLeftReadOnly = true;
-    newDoc.isDiffRightReadOnly = isStagedMode;
-    newDoc.diffActivePane = 1; // Focus right pane
-    newDoc.diffRepoRelPath = relPath;
-    newDoc.isDiffStagedMode = isStagedMode;
-
-    if (isStagedMode) {
-        newDoc.diffOriginalBuffer.SetText(headContent);
-        newDoc.buffer.SetText(stagedContent);
-        newDoc.originalDiskText = stagedContent;
-    } else {
-        newDoc.diffOriginalBuffer.SetText(!stagedContent.empty() ? stagedContent : headContent);
-        // If file is currently open in an editor group with unsaved changes, use the in-memory buffer!
-        const editor::OpenDocument* pExisting = nullptr;
+    // Capture any unsaved in-memory buffer text on the UI thread before spawning the background worker
+    bool hasExisting = false;
+    bool isExistingDirty = false;
+    std::wstring existingText;
+    if (!isStagedMode) {
         for (const auto& g : m_editorGroups) {
             for (const auto& d : g.docs) {
                 if (!d.isDiffView && !d.isSpecialView && !d.filePath.empty()) {
                     if (_wcsicmp(d.filePath.c_str(), fullPath.c_str()) == 0) {
-                        pExisting = &d;
+                        hasExisting = true;
+                        isExistingDirty = d.isDirty;
+                        existingText = d.buffer.GetText();
                         break;
                     }
                 }
             }
-            if (pExisting) break;
+            if (hasExisting) break;
         }
+    }
 
-        if (pExisting) {
-            newDoc.buffer.SetText(pExisting->buffer.GetText());
-            newDoc.isDirty = pExisting->isDirty;
-        } else if (std::filesystem::exists(fullPath)) {
-            newDoc.buffer.LoadFromFile(fullPath);
+    const uint64_t seq = ++m_diffLoadSeq;
+    m_drawer.SetDiffLoading(true);
+    if (m_hwnd) {
+        SetTimer(m_hwnd, m_animTimerId, 16, nullptr);
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+    }
+
+    HWND postHwnd = GetMainPostHwnd();
+    std::thread([this, postHwnd, seq, relPath, fullPath, fileName, isPreview, isStagedMode,
+                 hasExisting, isExistingDirty, existingText = std::move(existingText)]() mutable {
+        auto payload = std::make_unique<PendingAsyncDiffPayload>();
+        payload->seq = seq;
+        payload->relPath = relPath;
+        payload->fullPath = fullPath;
+        payload->fileName = fileName;
+        payload->isPreview = isPreview;
+        payload->isStagedMode = isStagedMode;
+
+        payload->headContent = m_drawer.GetGitFileContent(relPath);
+        payload->stagedContent = m_drawer.GetGitStagedFileContent(relPath);
+        if (!isStagedMode && payload->headContent.empty() && payload->stagedContent.empty()) {
+            payload->fallbackToOpenFile = true;
         } else {
-            newDoc.buffer.SetText(L"");
+            auto& newDoc = payload->readyDoc;
+            newDoc.filePath = fullPath;
+            newDoc.fileName = fileName + (isStagedMode ? L" (Staged)" : L" (Working Tree)");
+            newDoc.diffOriginalTitle = fileName + ((!isStagedMode && !payload->stagedContent.empty()) ? L" (Index)" : L" (HEAD)");
+            newDoc.diffWorkingTitle = fileName + (isStagedMode ? L" (Staged Index)" : L" (Working Tree)");
+            newDoc.isPreview = isPreview;
+            newDoc.isDirty = false;
+            newDoc.isSpecialView = false;
+            newDoc.isDiffView = true;
+            newDoc.isDiffLeftReadOnly = true;
+            newDoc.isDiffRightReadOnly = isStagedMode;
+            newDoc.diffActivePane = 1;
+            newDoc.diffRepoRelPath = relPath;
+            newDoc.isDiffStagedMode = isStagedMode;
+
+            if (isStagedMode) {
+                newDoc.diffOriginalBuffer.SetText(payload->headContent);
+                newDoc.buffer.SetText(payload->stagedContent);
+                newDoc.originalDiskText = payload->stagedContent;
+            } else {
+                newDoc.diffOriginalBuffer.SetText(!payload->stagedContent.empty() ? payload->stagedContent : payload->headContent);
+                if (hasExisting) {
+                    newDoc.buffer.SetText(existingText);
+                    newDoc.isDirty = isExistingDirty;
+                } else if (std::filesystem::exists(fullPath)) {
+                    newDoc.buffer.LoadFromFile(fullPath);
+                } else {
+                    newDoc.buffer.SetText(L"");
+                }
+                newDoc.originalDiskText = newDoc.buffer.GetText();
+            }
+
+            bool isBin = IsBinaryDiffPath(relPath) || FileHasBinaryBytes(fullPath) || HasBinaryNullBytes(payload->headContent);
+            if (isBin) {
+                newDoc.isDiffBinary = true;
+                newDoc.diffBinaryFileName = fileName;
+                newDoc.diffOriginalBuffer.SetText(L"");
+                newDoc.buffer.SetText(L"");
+            } else {
+                ComputeDiffHunks(newDoc);
+            }
         }
-        newDoc.originalDiskText = newDoc.buffer.GetText();
-    }
 
-    bool isBin = IsBinaryDiffPath(relPath) || FileHasBinaryBytes(fullPath) || HasBinaryNullBytes(headContent);
-    if (isBin) {
-        newDoc.isDiffBinary = true;
-        newDoc.diffBinaryFileName = fileName;
-        newDoc.diffOriginalBuffer.SetText(L"");
-        newDoc.buffer.SetText(L"");
-    } else {
-        ComputeDiffHunks(newDoc);
-    }
-
-    bool canReplace = (group.activeDocIdx >= 0 && group.activeDocIdx < static_cast<int>(group.docs.size()) &&
-                       group.docs[group.activeDocIdx].isPreview &&
-                       !group.docs[group.activeDocIdx].isDirty &&
-                       !group.docs[group.activeDocIdx].isSpecialView);
-
-    if (canReplace) {
-        group.docs[group.activeDocIdx] = std::move(newDoc);
-    } else {
-        group.docs.push_back(std::move(newDoc));
-        group.activeDocIdx = static_cast<int>(group.docs.size() - 1);
-    }
-
-    ClearExplorerSelectionOverride();
-    UpdateDrawerErrorFiles();
-    RefreshActiveDocOutlineAndBreadcrumbs();
-    SaveSessionState();
-    InvalidateRect(m_hwnd, nullptr, FALSE);
+        if (!m_isDestroying.load() && postHwnd && IsWindow(postHwnd)) {
+            if (!PostMessageW(postHwnd, WM_USER + 244, 0, reinterpret_cast<LPARAM>(payload.get()))) {
+                return;
+            }
+            payload.release();
+        }
+    }).detach();
 }
 
 void Window::RefreshMergeConflicts(editor::OpenDocument& doc) {
@@ -32534,6 +32536,54 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                     InvalidateRect(mainHwnd, nullptr, FALSE);
                 }
             }
+            return 0;
+        }
+
+        case WM_USER + 244: {
+            std::unique_ptr<PendingAsyncDiffPayload> pRes(reinterpret_cast<PendingAsyncDiffPayload*>(lParam));
+            if (!pRes || m_isDestroying.load()) return 0;
+            if (pRes->seq != m_diffLoadSeq.load()) return 0;
+
+            m_drawer.SetDiffLoading(false);
+
+            if (pRes->fallbackToOpenFile) {
+                OpenFileDocument(pRes->fullPath, pRes->isPreview);
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+                return 0;
+            }
+
+            auto& group = GetActiveGroup();
+            for (size_t i = 0; i < group.docs.size(); ++i) {
+                if (group.docs[i].filePath == pRes->fullPath && group.docs[i].isDiffView &&
+                    group.docs[i].isDiffStagedMode == pRes->isStagedMode) {
+                    group.docs[i] = std::move(pRes->readyDoc);
+                    group.activeDocIdx = static_cast<int>(i);
+                    if (!pRes->isPreview) group.docs[i].isPreview = false;
+                    ClearExplorerSelectionOverride();
+                    UpdateDrawerErrorFiles();
+                    RefreshActiveDocOutlineAndBreadcrumbs();
+                    SaveSessionState();
+                    InvalidateRect(m_hwnd, nullptr, FALSE);
+                    return 0;
+                }
+            }
+
+            bool canReplace = (group.activeDocIdx >= 0 && group.activeDocIdx < static_cast<int>(group.docs.size()) &&
+                               group.docs[group.activeDocIdx].isPreview &&
+                               !group.docs[group.activeDocIdx].isDirty &&
+                               !group.docs[group.activeDocIdx].isSpecialView);
+            if (canReplace) {
+                group.docs[group.activeDocIdx] = std::move(pRes->readyDoc);
+            } else {
+                group.docs.push_back(std::move(pRes->readyDoc));
+                group.activeDocIdx = static_cast<int>(group.docs.size() - 1);
+            }
+
+            ClearExplorerSelectionOverride();
+            UpdateDrawerErrorFiles();
+            RefreshActiveDocOutlineAndBreadcrumbs();
+            SaveSessionState();
+            InvalidateRect(m_hwnd, nullptr, FALSE);
             return 0;
         }
 
