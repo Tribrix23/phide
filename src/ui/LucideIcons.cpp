@@ -1938,40 +1938,29 @@ void LucideIcons::DrawUser(ID2D1RenderTarget* pRT, const D2D1_RECT_F& bounds, ID
 void LucideIcons::DrawApi(ID2D1RenderTarget* pRT, const D2D1_RECT_F& bounds, ID2D1Brush* pBrush, float strokeWidth) const {
     if (!pRT || !pBrush) return;
     EnsureStrokeStyle(pRT, const_cast<Microsoft::WRL::ComPtr<ID2D1StrokeStyle>&>(m_pStrokeStyle));
+    ID2D1StrokeStyle* st = m_pStrokeStyle.Get();
 
     const float bw = bounds.right - bounds.left;
     const float bh = bounds.bottom - bounds.top;
-    const float iconSize = (std::min)(bw, bh) * 0.54f;
+    const float minDim = (std::min)(bw, bh);
+    const float iconSize = (minDim > 28.0f) ? (minDim * 0.54f) : (minDim * 0.88f);
     const float s = iconSize / 24.0f;
     const float ox = bounds.left + (bw - 24.0f * s) * 0.5f;
     const float oy = bounds.top + (bh - 24.0f * s) * 0.5f;
 
-    // 1. Outer rounded chip / badge container (matching Lucide style)
-    D2D1_RECT_F rcBadge = D2D1::RectF(ox + 2.0f * s, oy + 5.0f * s, ox + 22.0f * s, oy + 19.0f * s);
-    D2D1_ROUNDED_RECT rrcBadge = D2D1::RoundedRect(rcBadge, 3.5f * s, 3.5f * s);
-    pRT->DrawRoundedRectangle(rrcBadge, pBrush, strokeWidth, m_pStrokeStyle.Get());
+    // Crisp Lucide Send (API Request Paper-Plane) + Endpoint Signal
+    // Outer paper-plane silhouette: (21.5, 2.5) -> (14.5, 21.5) -> (10.5, 13.5) -> (2.5, 9.5) -> (21.5, 2.5)
+    const D2D1_POINT_2F tip   = MapPoint(21.0f, 3.0f, ox, oy, s);
+    const D2D1_POINT_2F tailR = MapPoint(14.5f, 21.0f, ox, oy, s);
+    const D2D1_POINT_2F fold  = MapPoint(10.8f, 13.2f, ox, oy, s);
+    const D2D1_POINT_2F tailL = MapPoint(3.0f, 9.5f, ox, oy, s);
 
-    // 2. Left & right connector interface pins
-    pRT->DrawLine(MapPoint(0.5f, 12.0f, ox, oy, s), MapPoint(2.0f, 12.0f, ox, oy, s), pBrush, strokeWidth, m_pStrokeStyle.Get());
-    pRT->DrawLine(MapPoint(22.0f, 12.0f, ox, oy, s), MapPoint(23.5f, 12.0f, ox, oy, s), pBrush, strokeWidth, m_pStrokeStyle.Get());
-
-    // 3. Letter 'A' (x: 4.6 to 8.4, y: 8.5 to 15.5)
-    pRT->DrawLine(MapPoint(4.6f, 15.5f, ox, oy, s), MapPoint(6.5f, 8.5f, ox, oy, s), pBrush, strokeWidth, m_pStrokeStyle.Get());
-    pRT->DrawLine(MapPoint(6.5f, 8.5f, ox, oy, s), MapPoint(8.4f, 15.5f, ox, oy, s), pBrush, strokeWidth, m_pStrokeStyle.Get());
-    pRT->DrawLine(MapPoint(5.4f, 13.0f, ox, oy, s), MapPoint(7.6f, 13.0f, ox, oy, s), pBrush, strokeWidth, m_pStrokeStyle.Get());
-
-    // 4. Letter 'P' (x: 10.5 to 14.3, y: 8.5 to 15.5)
-    pRT->DrawLine(MapPoint(10.5f, 8.5f, ox, oy, s), MapPoint(10.5f, 15.5f, ox, oy, s), pBrush, strokeWidth, m_pStrokeStyle.Get());
-    pRT->DrawLine(MapPoint(10.5f, 8.5f, ox, oy, s), MapPoint(13.2f, 8.5f, ox, oy, s), pBrush, strokeWidth, m_pStrokeStyle.Get());
-    pRT->DrawLine(MapPoint(13.2f, 8.5f, ox, oy, s), MapPoint(14.3f, 9.6f, ox, oy, s), pBrush, strokeWidth, m_pStrokeStyle.Get());
-    pRT->DrawLine(MapPoint(14.3f, 9.6f, ox, oy, s), MapPoint(14.3f, 10.9f, ox, oy, s), pBrush, strokeWidth, m_pStrokeStyle.Get());
-    pRT->DrawLine(MapPoint(14.3f, 10.9f, ox, oy, s), MapPoint(13.2f, 12.0f, ox, oy, s), pBrush, strokeWidth, m_pStrokeStyle.Get());
-    pRT->DrawLine(MapPoint(13.2f, 12.0f, ox, oy, s), MapPoint(10.5f, 12.0f, ox, oy, s), pBrush, strokeWidth, m_pStrokeStyle.Get());
-
-    // 5. Letter 'I' (x: 16.8 to 19.4, y: 8.5 to 15.5)
-    pRT->DrawLine(MapPoint(16.8f, 8.5f, ox, oy, s), MapPoint(19.4f, 8.5f, ox, oy, s), pBrush, strokeWidth, m_pStrokeStyle.Get());
-    pRT->DrawLine(MapPoint(18.1f, 8.5f, ox, oy, s), MapPoint(18.1f, 15.5f, ox, oy, s), pBrush, strokeWidth, m_pStrokeStyle.Get());
-    pRT->DrawLine(MapPoint(16.8f, 15.5f, ox, oy, s), MapPoint(19.4f, 15.5f, ox, oy, s), pBrush, strokeWidth, m_pStrokeStyle.Get());
+    pRT->DrawLine(tip, tailR, pBrush, strokeWidth, st);
+    pRT->DrawLine(tailR, fold, pBrush, strokeWidth, st);
+    pRT->DrawLine(fold, tailL, pBrush, strokeWidth, st);
+    pRT->DrawLine(tailL, tip, pBrush, strokeWidth, st);
+    // Center crease from tip to fold
+    pRT->DrawLine(tip, fold, pBrush, strokeWidth * 0.9f, st);
 }
 
 void LucideIcons::DrawRemoteExplorer(ID2D1RenderTarget* pRT, const D2D1_RECT_F& bounds, ID2D1Brush* pBrush, ID2D1Brush* /*pBgBrush*/, float strokeWidth) const {
@@ -2387,6 +2376,336 @@ void LucideIcons::DrawTag(ID2D1RenderTarget* pRT, const D2D1_RECT_F& bounds, ID2
 
     // Tag eyelet dot near top-left corner
     pRT->FillEllipse(D2D1::Ellipse(MapPoint(7.5f, 7.0f, ox, oy, s), 1.4f * s, 1.4f * s), pBrush);
+}
+
+void LucideIcons::DrawTaskRunner(ID2D1RenderTarget* pRT, const D2D1_RECT_F& bounds, ID2D1Brush* pBrush, float strokeWidth) const {
+    if (!pRT || !pBrush) return;
+    EnsureStrokeStyle(pRT, const_cast<ComPtr<ID2D1StrokeStyle>&>(m_pStrokeStyle));
+    ID2D1StrokeStyle* st = m_pStrokeStyle.Get();
+
+    const float bw = bounds.right - bounds.left;
+    const float bh = bounds.bottom - bounds.top;
+    const float iconSize = (std::min)(bw, bh) * 0.88f;
+    const float s = iconSize / 24.0f;
+    const float ox = bounds.left + (bw - 24.0f * s) * 0.5f;
+    const float oy = bounds.top + (bh - 24.0f * s) * 0.5f;
+
+    // Task list card outline (open at bottom-right for play badge)
+    pRT->DrawLine(MapPoint(4.0f, 5.0f, ox, oy, s), MapPoint(17.0f, 5.0f, ox, oy, s), pBrush, strokeWidth, st);
+    pRT->DrawLine(MapPoint(4.0f, 5.0f, ox, oy, s), MapPoint(4.0f, 19.0f, ox, oy, s), pBrush, strokeWidth, st);
+    pRT->DrawLine(MapPoint(4.0f, 19.0f, ox, oy, s), MapPoint(11.0f, 19.0f, ox, oy, s), pBrush, strokeWidth, st);
+    pRT->DrawLine(MapPoint(17.0f, 5.0f, ox, oy, s), MapPoint(17.0f, 10.5f, ox, oy, s), pBrush, strokeWidth, st);
+
+    // Two task lines inside
+    pRT->DrawLine(MapPoint(7.5f, 9.5f, ox, oy, s), MapPoint(13.5f, 9.5f, ox, oy, s), pBrush, strokeWidth, st);
+    pRT->DrawLine(MapPoint(7.5f, 14.0f, ox, oy, s), MapPoint(11.5f, 14.0f, ox, oy, s), pBrush, strokeWidth, st);
+
+    // Crisp play triangle badge in bottom-right
+    D2D1_POINT_2F t1 = MapPoint(14.5f, 13.0f, ox, oy, s);
+    D2D1_POINT_2F t2 = MapPoint(21.0f, 16.8f, ox, oy, s);
+    D2D1_POINT_2F t3 = MapPoint(14.5f, 20.6f, ox, oy, s);
+    pRT->DrawLine(t1, t2, pBrush, strokeWidth, st);
+    pRT->DrawLine(t2, t3, pBrush, strokeWidth, st);
+    pRT->DrawLine(t3, t1, pBrush, strokeWidth, st);
+}
+
+void LucideIcons::DrawSqlConsole(ID2D1RenderTarget* pRT, const D2D1_RECT_F& bounds, ID2D1Brush* pBrush, float strokeWidth) const {
+    if (!pRT || !pBrush) return;
+    EnsureStrokeStyle(pRT, const_cast<ComPtr<ID2D1StrokeStyle>&>(m_pStrokeStyle));
+    ID2D1StrokeStyle* st = m_pStrokeStyle.Get();
+
+    const float bw = bounds.right - bounds.left;
+    const float bh = bounds.bottom - bounds.top;
+    const float iconSize = (std::min)(bw, bh) * 0.88f;
+    const float s = iconSize / 24.0f;
+    const float ox = bounds.left + (bw - 24.0f * s) * 0.5f;
+    const float oy = bounds.top + (bh - 24.0f * s) * 0.5f;
+
+    // Compact database drum on top-left (3..15 x, 3..15 y)
+    pRT->DrawEllipse(D2D1::Ellipse(MapPoint(9.0f, 5.5f, ox, oy, s), 5.5f * s, 2.2f * s), pBrush, strokeWidth, st);
+    pRT->DrawLine(MapPoint(3.5f, 5.5f, ox, oy, s), MapPoint(3.5f, 15.5f, ox, oy, s), pBrush, strokeWidth, st);
+    pRT->DrawLine(MapPoint(14.5f, 5.5f, ox, oy, s), MapPoint(14.5f, 10.5f, ox, oy, s), pBrush, strokeWidth, st);
+
+    ComPtr<ID2D1Factory> pFactory;
+    pRT->GetFactory(&pFactory);
+    if (pFactory) {
+        auto drawArc = [&](float yMid) {
+            ComPtr<ID2D1PathGeometry> pGeo;
+            if (SUCCEEDED(pFactory->CreatePathGeometry(&pGeo))) {
+                ComPtr<ID2D1GeometrySink> sink;
+                if (SUCCEEDED(pGeo->Open(&sink))) {
+                    sink->BeginFigure(MapPoint(3.5f, yMid, ox, oy, s), D2D1_FIGURE_BEGIN_HOLLOW);
+                    sink->AddArc(D2D1::ArcSegment(
+                        MapPoint(11.0f, yMid + 1.4f, ox, oy, s),
+                        D2D1::SizeF(5.5f * s, 2.2f * s), 0.0f,
+                        D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
+                    sink->EndFigure(D2D1_FIGURE_END_OPEN);
+                    sink->Close();
+                    pRT->DrawGeometry(pGeo.Get(), pBrush, strokeWidth, st);
+                }
+            }
+        };
+        drawArc(10.5f);
+        drawArc(15.5f);
+    }
+
+    // Console '>_' query badge on bottom-right
+    pRT->DrawLine(MapPoint(13.0f, 14.0f, ox, oy, s), MapPoint(16.5f, 16.8f, ox, oy, s), pBrush, strokeWidth, st);
+    pRT->DrawLine(MapPoint(16.5f, 16.8f, ox, oy, s), MapPoint(13.0f, 19.6f, ox, oy, s), pBrush, strokeWidth, st);
+    pRT->DrawLine(MapPoint(17.5f, 19.6f, ox, oy, s), MapPoint(21.5f, 19.6f, ox, oy, s), pBrush, strokeWidth, st);
+}
+
+void LucideIcons::DrawDatabaseErd(ID2D1RenderTarget* pRT, const D2D1_RECT_F& bounds, ID2D1Brush* pBrush, float strokeWidth) const {
+    if (!pRT || !pBrush) return;
+    EnsureStrokeStyle(pRT, const_cast<ComPtr<ID2D1StrokeStyle>&>(m_pStrokeStyle));
+    ID2D1StrokeStyle* st = m_pStrokeStyle.Get();
+
+    const float bw = bounds.right - bounds.left;
+    const float bh = bounds.bottom - bounds.top;
+    const float iconSize = (std::min)(bw, bh) * 0.88f;
+    const float s = iconSize / 24.0f;
+    const float ox = bounds.left + (bw - 24.0f * s) * 0.5f;
+    const float oy = bounds.top + (bh - 24.0f * s) * 0.5f;
+
+    // Top-left entity table card
+    D2D1_RECT_F t1 = D2D1::RectF(ox + 2.5f * s, oy + 3.0f * s, ox + 11.0f * s, oy + 10.5f * s);
+    pRT->DrawRoundedRectangle(D2D1::RoundedRect(t1, 1.5f * s, 1.5f * s), pBrush, strokeWidth);
+    pRT->DrawLine(MapPoint(2.5f, 6.0f, ox, oy, s), MapPoint(11.0f, 6.0f, ox, oy, s), pBrush, strokeWidth * 0.85f, st);
+
+    // Bottom-right entity table card
+    D2D1_RECT_F t2 = D2D1::RectF(ox + 13.0f * s, oy + 13.5f * s, ox + 21.5f * s, oy + 21.0f * s);
+    pRT->DrawRoundedRectangle(D2D1::RoundedRect(t2, 1.5f * s, 1.5f * s), pBrush, strokeWidth);
+    pRT->DrawLine(MapPoint(13.0f, 16.5f, ox, oy, s), MapPoint(21.5f, 16.5f, ox, oy, s), pBrush, strokeWidth * 0.85f, st);
+
+    // Orthogonal ER relationship connector + crow's-foot fork
+    pRT->DrawLine(MapPoint(11.0f, 7.0f, ox, oy, s), MapPoint(17.2f, 7.0f, ox, oy, s), pBrush, strokeWidth, st);
+    pRT->DrawLine(MapPoint(17.2f, 7.0f, ox, oy, s), MapPoint(17.2f, 13.5f, ox, oy, s), pBrush, strokeWidth, st);
+    pRT->DrawLine(MapPoint(15.2f, 13.5f, ox, oy, s), MapPoint(17.2f, 11.2f, ox, oy, s), pBrush, strokeWidth * 0.9f, st);
+    pRT->DrawLine(MapPoint(19.2f, 13.5f, ox, oy, s), MapPoint(17.2f, 11.2f, ox, oy, s), pBrush, strokeWidth * 0.9f, st);
+}
+
+void LucideIcons::DrawAuditShield(ID2D1RenderTarget* pRT, const D2D1_RECT_F& bounds, ID2D1Brush* pBrush, float strokeWidth) const {
+    if (!pRT || !pBrush) return;
+    EnsureStrokeStyle(pRT, const_cast<ComPtr<ID2D1StrokeStyle>&>(m_pStrokeStyle));
+    ID2D1StrokeStyle* st = m_pStrokeStyle.Get();
+
+    const float bw = bounds.right - bounds.left;
+    const float bh = bounds.bottom - bounds.top;
+    const float iconSize = (std::min)(bw, bh) * 0.88f;
+    const float s = iconSize / 24.0f;
+    const float ox = bounds.left + (bw - 24.0f * s) * 0.5f;
+    const float oy = bounds.top + (bh - 24.0f * s) * 0.5f;
+
+    ComPtr<ID2D1Factory> pFactory;
+    pRT->GetFactory(&pFactory);
+    if (pFactory) {
+        ComPtr<ID2D1PathGeometry> pShield;
+        if (SUCCEEDED(pFactory->CreatePathGeometry(&pShield))) {
+            ComPtr<ID2D1GeometrySink> sink;
+            if (SUCCEEDED(pShield->Open(&sink))) {
+                sink->BeginFigure(MapPoint(12.0f, 2.5f, ox, oy, s), D2D1_FIGURE_BEGIN_HOLLOW);
+                sink->AddLine(MapPoint(19.5f, 5.5f, ox, oy, s));
+                sink->AddLine(MapPoint(19.5f, 11.5f, ox, oy, s));
+                sink->AddBezier(D2D1::BezierSegment(
+                    MapPoint(19.5f, 16.5f, ox, oy, s),
+                    MapPoint(16.0f, 19.5f, ox, oy, s),
+                    MapPoint(12.0f, 21.5f, ox, oy, s)));
+                sink->AddBezier(D2D1::BezierSegment(
+                    MapPoint(8.0f, 19.5f, ox, oy, s),
+                    MapPoint(4.5f, 16.5f, ox, oy, s),
+                    MapPoint(4.5f, 11.5f, ox, oy, s)));
+                sink->AddLine(MapPoint(4.5f, 5.5f, ox, oy, s));
+                sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                sink->Close();
+                pRT->DrawGeometry(pShield.Get(), pBrush, strokeWidth, st);
+            }
+        }
+    }
+
+    // Crisp audit checkmark inside shield
+    pRT->DrawLine(MapPoint(8.8f, 12.0f, ox, oy, s), MapPoint(11.2f, 14.4f, ox, oy, s), pBrush, strokeWidth, st);
+    pRT->DrawLine(MapPoint(11.2f, 14.4f, ox, oy, s), MapPoint(15.6f, 9.6f, ox, oy, s), pBrush, strokeWidth, st);
+}
+
+void LucideIcons::DrawKeySync(ID2D1RenderTarget* pRT, const D2D1_RECT_F& bounds, ID2D1Brush* pBrush, float strokeWidth) const {
+    if (!pRT || !pBrush) return;
+    EnsureStrokeStyle(pRT, const_cast<ComPtr<ID2D1StrokeStyle>&>(m_pStrokeStyle));
+    ID2D1StrokeStyle* st = m_pStrokeStyle.Get();
+
+    const float bw = bounds.right - bounds.left;
+    const float bh = bounds.bottom - bounds.top;
+    const float iconSize = (std::min)(bw, bh) * 0.88f;
+    const float s = iconSize / 24.0f;
+    const float ox = bounds.left + (bw - 24.0f * s) * 0.5f;
+    const float oy = bounds.top + (bh - 24.0f * s) * 0.5f;
+
+    // Key ring + blade
+    pRT->DrawEllipse(D2D1::Ellipse(MapPoint(7.5f, 8.5f, ox, oy, s), 3.8f * s, 3.8f * s), pBrush, strokeWidth, st);
+    pRT->DrawLine(MapPoint(11.3f, 8.5f, ox, oy, s), MapPoint(20.5f, 8.5f, ox, oy, s), pBrush, strokeWidth, st);
+    pRT->DrawLine(MapPoint(16.5f, 8.5f, ox, oy, s), MapPoint(16.5f, 11.5f, ox, oy, s), pBrush, strokeWidth, st);
+    pRT->DrawLine(MapPoint(19.5f, 8.5f, ox, oy, s), MapPoint(19.5f, 12.0f, ox, oy, s), pBrush, strokeWidth, st);
+
+    // Bidirectional sync arrows underneath
+    pRT->DrawLine(MapPoint(6.0f, 16.5f, ox, oy, s), MapPoint(18.0f, 16.5f, ox, oy, s), pBrush, strokeWidth, st);
+    pRT->DrawLine(MapPoint(15.5f, 14.3f, ox, oy, s), MapPoint(18.0f, 16.5f, ox, oy, s), pBrush, strokeWidth, st);
+    pRT->DrawLine(MapPoint(8.5f, 20.5f, ox, oy, s), MapPoint(6.0f, 18.3f, ox, oy, s), pBrush, strokeWidth, st);
+    pRT->DrawLine(MapPoint(6.0f, 18.3f, ox, oy, s), MapPoint(15.0f, 18.3f, ox, oy, s), pBrush, strokeWidth, st);
+}
+
+void LucideIcons::DrawHeatmap(ID2D1RenderTarget* pRT, const D2D1_RECT_F& bounds, ID2D1Brush* pBrush, float strokeWidth) const {
+    if (!pRT || !pBrush) return;
+    const float bw = bounds.right - bounds.left;
+    const float bh = bounds.bottom - bounds.top;
+    const float iconSize = (std::min)(bw, bh) * 0.85f;
+    const float s = iconSize / 24.0f;
+    const float ox = bounds.left + (bw - 24.0f * s) * 0.5f;
+    const float oy = bounds.top + (bh - 24.0f * s) * 0.5f;
+
+    // 3x3 contribution grid (varying filled vs outlined cells for heat intensity)
+    const float xs[3] = { 3.5f, 9.75f, 16.0f };
+    const float ys[3] = { 3.5f, 9.75f, 16.0f };
+    const float cell = 4.5f;
+    const bool filled[3][3] = {
+        { false, true,  false },
+        { true,  true,  true  },
+        { false, true,  true  }
+    };
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) {
+            D2D1_RECT_F rc = D2D1::RectF(ox + xs[c] * s, oy + ys[r] * s,
+                                          ox + (xs[c] + cell) * s, oy + (ys[r] + cell) * s);
+            D2D1_ROUNDED_RECT rrc = D2D1::RoundedRect(rc, 1.0f * s, 1.0f * s);
+            if (filled[r][c]) {
+                pRT->FillRoundedRectangle(rrc, pBrush);
+            } else {
+                pRT->DrawRoundedRectangle(rrc, pBrush, strokeWidth * 0.85f);
+            }
+        }
+    }
+}
+
+void LucideIcons::DrawFindReferences(ID2D1RenderTarget* pRT, const D2D1_RECT_F& bounds, ID2D1Brush* pBrush, float strokeWidth) const {
+    if (!pRT || !pBrush) return;
+    EnsureStrokeStyle(pRT, const_cast<ComPtr<ID2D1StrokeStyle>&>(m_pStrokeStyle));
+    ID2D1StrokeStyle* st = m_pStrokeStyle.Get();
+
+    const float bw = bounds.right - bounds.left;
+    const float bh = bounds.bottom - bounds.top;
+    const float iconSize = (std::min)(bw, bh) * 0.88f;
+    const float s = iconSize / 24.0f;
+    const float ox = bounds.left + (bw - 24.0f * s) * 0.5f;
+    const float oy = bounds.top + (bh - 24.0f * s) * 0.5f;
+
+    // Search lens
+    pRT->DrawEllipse(D2D1::Ellipse(MapPoint(10.0f, 10.0f, ox, oy, s), 5.8f * s, 5.8f * s), pBrush, strokeWidth, st);
+    pRT->DrawLine(MapPoint(14.3f, 14.3f, ox, oy, s), MapPoint(19.8f, 19.8f, ox, oy, s), pBrush, strokeWidth * 1.1f, st);
+
+    // Inner '<>' / node dot reference glyph
+    pRT->FillEllipse(D2D1::Ellipse(MapPoint(10.0f, 10.0f, ox, oy, s), 1.6f * s, 1.6f * s), pBrush);
+    // Reference satellite nodes on right
+    pRT->FillEllipse(D2D1::Ellipse(MapPoint(19.5f, 5.5f, ox, oy, s), 1.5f * s, 1.5f * s), pBrush);
+    pRT->FillEllipse(D2D1::Ellipse(MapPoint(20.5f, 11.5f, ox, oy, s), 1.5f * s, 1.5f * s), pBrush);
+}
+
+void LucideIcons::DrawCallHierarchy(ID2D1RenderTarget* pRT, const D2D1_RECT_F& bounds, ID2D1Brush* pBrush, float strokeWidth) const {
+    if (!pRT || !pBrush) return;
+    EnsureStrokeStyle(pRT, const_cast<ComPtr<ID2D1StrokeStyle>&>(m_pStrokeStyle));
+    ID2D1StrokeStyle* st = m_pStrokeStyle.Get();
+
+    const float bw = bounds.right - bounds.left;
+    const float bh = bounds.bottom - bounds.top;
+    const float iconSize = (std::min)(bw, bh) * 0.88f;
+    const float s = iconSize / 24.0f;
+    const float ox = bounds.left + (bw - 24.0f * s) * 0.5f;
+    const float oy = bounds.top + (bh - 24.0f * s) * 0.5f;
+
+    // Root node at top-center
+    pRT->DrawRoundedRectangle(D2D1::RoundedRect(
+        D2D1::RectF(ox + 8.5f * s, oy + 3.0f * s, ox + 15.5f * s, oy + 8.0f * s), 1.2f * s, 1.2f * s), pBrush, strokeWidth);
+    // Two child nodes at bottom
+    pRT->DrawRoundedRectangle(D2D1::RoundedRect(
+        D2D1::RectF(ox + 3.0f * s, oy + 15.5f * s, ox + 10.0f * s, oy + 20.5f * s), 1.2f * s, 1.2f * s), pBrush, strokeWidth);
+    pRT->DrawRoundedRectangle(D2D1::RoundedRect(
+        D2D1::RectF(ox + 14.0f * s, oy + 15.5f * s, ox + 21.0f * s, oy + 20.5f * s), 1.2f * s, 1.2f * s), pBrush, strokeWidth);
+
+    // Orthogonal hierarchy connectors
+    pRT->DrawLine(MapPoint(12.0f, 8.0f, ox, oy, s), MapPoint(12.0f, 11.8f, ox, oy, s), pBrush, strokeWidth, st);
+    pRT->DrawLine(MapPoint(6.5f, 11.8f, ox, oy, s), MapPoint(17.5f, 11.8f, ox, oy, s), pBrush, strokeWidth, st);
+    pRT->DrawLine(MapPoint(6.5f, 11.8f, ox, oy, s), MapPoint(6.5f, 15.5f, ox, oy, s), pBrush, strokeWidth, st);
+    pRT->DrawLine(MapPoint(17.5f, 11.8f, ox, oy, s), MapPoint(17.5f, 15.5f, ox, oy, s), pBrush, strokeWidth, st);
+}
+
+void LucideIcons::DrawDocumentOutline(ID2D1RenderTarget* pRT, const D2D1_RECT_F& bounds, ID2D1Brush* pBrush, float strokeWidth) const {
+    if (!pRT || !pBrush) return;
+    EnsureStrokeStyle(pRT, const_cast<ComPtr<ID2D1StrokeStyle>&>(m_pStrokeStyle));
+    ID2D1StrokeStyle* st = m_pStrokeStyle.Get();
+
+    const float bw = bounds.right - bounds.left;
+    const float bh = bounds.bottom - bounds.top;
+    const float iconSize = (std::min)(bw, bh) * 0.88f;
+    const float s = iconSize / 24.0f;
+    const float ox = bounds.left + (bw - 24.0f * s) * 0.5f;
+    const float oy = bounds.top + (bh - 24.0f * s) * 0.5f;
+
+    // Indented symbol tree lines + node dots
+    pRT->FillEllipse(D2D1::Ellipse(MapPoint(4.5f, 6.0f, ox, oy, s), 1.5f * s, 1.5f * s), pBrush);
+    pRT->DrawLine(MapPoint(8.5f, 6.0f, ox, oy, s), MapPoint(20.5f, 6.0f, ox, oy, s), pBrush, strokeWidth, st);
+
+    pRT->FillEllipse(D2D1::Ellipse(MapPoint(8.5f, 12.0f, ox, oy, s), 1.4f * s, 1.4f * s), pBrush);
+    pRT->DrawLine(MapPoint(12.0f, 12.0f, ox, oy, s), MapPoint(20.5f, 12.0f, ox, oy, s), pBrush, strokeWidth, st);
+
+    pRT->FillEllipse(D2D1::Ellipse(MapPoint(8.5f, 18.0f, ox, oy, s), 1.4f * s, 1.4f * s), pBrush);
+    pRT->DrawLine(MapPoint(12.0f, 18.0f, ox, oy, s), MapPoint(18.5f, 18.0f, ox, oy, s), pBrush, strokeWidth, st);
+
+    // Tree guide line
+    pRT->DrawLine(MapPoint(4.5f, 8.0f, ox, oy, s), MapPoint(4.5f, 18.0f, ox, oy, s), pBrush, strokeWidth * 0.85f, st);
+}
+
+void LucideIcons::DrawTraceCallPath(ID2D1RenderTarget* pRT, const D2D1_RECT_F& bounds, ID2D1Brush* pBrush, float strokeWidth) const {
+    if (!pRT || !pBrush) return;
+    EnsureStrokeStyle(pRT, const_cast<ComPtr<ID2D1StrokeStyle>&>(m_pStrokeStyle));
+    ID2D1StrokeStyle* st = m_pStrokeStyle.Get();
+
+    const float bw = bounds.right - bounds.left;
+    const float bh = bounds.bottom - bounds.top;
+    const float iconSize = (std::min)(bw, bh) * 0.88f;
+    const float s = iconSize / 24.0f;
+    const float ox = bounds.left + (bw - 24.0f * s) * 0.5f;
+    const float oy = bounds.top + (bh - 24.0f * s) * 0.5f;
+
+    // Start node -> step -> target arrow
+    pRT->DrawEllipse(D2D1::Ellipse(MapPoint(5.5f, 6.5f, ox, oy, s), 2.3f * s, 2.3f * s), pBrush, strokeWidth, st);
+    pRT->DrawLine(MapPoint(7.8f, 6.5f, ox, oy, s), MapPoint(14.5f, 6.5f, ox, oy, s), pBrush, strokeWidth, st);
+    pRT->DrawLine(MapPoint(14.5f, 6.5f, ox, oy, s), MapPoint(14.5f, 17.5f, ox, oy, s), pBrush, strokeWidth, st);
+    pRT->DrawLine(MapPoint(14.5f, 17.5f, ox, oy, s), MapPoint(20.0f, 17.5f, ox, oy, s), pBrush, strokeWidth, st);
+    // Arrowhead
+    pRT->DrawLine(MapPoint(17.5f, 14.8f, ox, oy, s), MapPoint(20.3f, 17.5f, ox, oy, s), pBrush, strokeWidth, st);
+    pRT->DrawLine(MapPoint(17.5f, 20.2f, ox, oy, s), MapPoint(20.3f, 17.5f, ox, oy, s), pBrush, strokeWidth, st);
+    // Secondary waypoint dot
+    pRT->FillEllipse(D2D1::Ellipse(MapPoint(14.5f, 12.0f, ox, oy, s), 1.6f * s, 1.6f * s), pBrush);
+}
+
+void LucideIcons::DrawCodeMetrics(ID2D1RenderTarget* pRT, const D2D1_RECT_F& bounds, ID2D1Brush* pBrush, float strokeWidth) const {
+    if (!pRT || !pBrush) return;
+    EnsureStrokeStyle(pRT, const_cast<ComPtr<ID2D1StrokeStyle>&>(m_pStrokeStyle));
+    ID2D1StrokeStyle* st = m_pStrokeStyle.Get();
+
+    const float bw = bounds.right - bounds.left;
+    const float bh = bounds.bottom - bounds.top;
+    const float iconSize = (std::min)(bw, bh) * 0.88f;
+    const float s = iconSize / 24.0f;
+    const float ox = bounds.left + (bw - 24.0f * s) * 0.5f;
+    const float oy = bounds.top + (bh - 24.0f * s) * 0.5f;
+
+    // Baseline axis
+    pRT->DrawLine(MapPoint(3.5f, 20.0f, ox, oy, s), MapPoint(20.5f, 20.0f, ox, oy, s), pBrush, strokeWidth, st);
+    // 3 rounded vertical metric bars
+    pRT->DrawRoundedRectangle(D2D1::RoundedRect(
+        D2D1::RectF(ox + 4.5f * s, oy + 12.5f * s, ox + 8.0f * s, oy + 20.0f * s), 0.9f * s, 0.9f * s), pBrush, strokeWidth);
+    pRT->DrawRoundedRectangle(D2D1::RoundedRect(
+        D2D1::RectF(ox + 10.2f * s, oy + 7.5f * s, ox + 13.7f * s, oy + 20.0f * s), 0.9f * s, 0.9f * s), pBrush, strokeWidth);
+    pRT->DrawRoundedRectangle(D2D1::RoundedRect(
+        D2D1::RectF(ox + 16.0f * s, oy + 4.5f * s, ox + 19.5f * s, oy + 20.0f * s), 0.9f * s, 0.9f * s), pBrush, strokeWidth);
 }
 
 } // namespace phide::ui

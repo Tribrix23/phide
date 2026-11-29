@@ -17,6 +17,7 @@
 #include <string>
 #include <vector>
 #include "phide/app/AppConfig.hpp"
+#include "phide/ui/LucideIcons.hpp"
 #include "phide/ui/Theme.hpp"
 
 namespace phide::ui {
@@ -368,7 +369,30 @@ enum class MenuActionId {
     LayoutPresetFullStack,
     LayoutPresetReviewDiff,
     LayoutPresetSaveCustom,
-    LayoutPresetLoadCustom
+    LayoutPresetLoadCustom,
+
+    // Moved from Activity Rail into More Actions
+    ViewApiTester,
+    ViewGraphNetwork
+};
+
+enum class MenuIconKind {
+    None = 0,
+    Monitor,
+    TestExplorer,
+    TaskRunner,
+    SqlConsole,
+    DatabaseErd,
+    WorkspaceAudit,
+    EnvSyncKeys,
+    ActivityHeatmap,
+    ApiTester,
+    GraphNetwork,
+    FindReferences,
+    CallHierarchy,
+    DocumentOutline,
+    TraceCallPath,
+    CodeMetrics
 };
 
 /**
@@ -387,6 +411,7 @@ struct PopupMenuItem {
 
     // Runtime computed bounding box in client coordinates
     D2D1_RECT_F bounds{};
+    MenuIconKind icon = MenuIconKind::None;
 };
 
 /**
@@ -620,6 +645,7 @@ private:
     int m_hoveredSubmenuIdx = -1;
     int m_activeSubmenu2Idx = -1;
     int m_hoveredSubmenu2Idx = -1;
+    LucideIcons m_icons;
 };
 
 } // namespace phide::ui

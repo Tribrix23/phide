@@ -20255,19 +20255,32 @@ void Window::HandleMouseMove(POINT clientPt, WPARAM wParam) {
                     float midCanvasY = headerH + (editorH - headerH) * m_splitState.splitY1;
                     float rightCanvasX = canvasLeft + canvasWidth;
 
-                    bool canSplitLR = (pW >= m_config.ScaleF(360.0f));
-                    bool canSplitTB = (pH >= m_config.ScaleF(260.0f));
+                    const auto curLayout = m_splitState.layout;
+                    const bool isSingleTabSelfDrag = (hoverGroup == m_dragTabGroup && targetGroup.docs.size() <= 1);
+                    const bool canSplitAxisLR = !isSingleTabSelfDrag && (
+                        (curLayout == editor::EditorSplitLayout::Single) ||
+                        (curLayout == editor::EditorSplitLayout::TwoRows) ||
+                        (curLayout == editor::EditorSplitLayout::TopFullBottomSplit && hoverGroup == 0) ||
+                        (curLayout == editor::EditorSplitLayout::TopSplitBottomFull && hoverGroup == 2));
+                    const bool canSplitAxisTB = !isSingleTabSelfDrag && (
+                        (curLayout == editor::EditorSplitLayout::Single) ||
+                        (curLayout == editor::EditorSplitLayout::TwoColumns) ||
+                        (curLayout == editor::EditorSplitLayout::LeftSplitRightFull && hoverGroup == 2) ||
+                        (curLayout == editor::EditorSplitLayout::LeftFullRightSplit && hoverGroup == 0));
 
-                    if (canvasRelX < 0.14f && canvasRelY < 0.18f && m_editorGroups.size() < 2) {
+                    bool canSplitLR = canSplitAxisLR && (pW >= m_config.ScaleF(360.0f));
+                    bool canSplitTB = canSplitAxisTB && (pH >= m_config.ScaleF(260.0f));
+
+                    if (!isSingleTabSelfDrag && canvasRelX < 0.14f && canvasRelY < 0.18f && m_editorGroups.size() < 2) {
                         m_tabSnapZone = editor::TabSnapZone::TopLeft;
                         m_tabSnapPreviewRect = D2D1::RectF(canvasLeft, headerH, midCanvasX, midCanvasY);
-                    } else if (canvasRelX < 0.14f && canvasRelY > 0.82f && m_editorGroups.size() < 2) {
+                    } else if (!isSingleTabSelfDrag && canvasRelX < 0.14f && canvasRelY > 0.82f && m_editorGroups.size() < 2) {
                         m_tabSnapZone = editor::TabSnapZone::BottomLeft;
                         m_tabSnapPreviewRect = D2D1::RectF(canvasLeft, midCanvasY, midCanvasX, editorH);
-                    } else if (canvasRelX > 0.86f && canvasRelY < 0.18f && m_editorGroups.size() < 2) {
+                    } else if (!isSingleTabSelfDrag && canvasRelX > 0.86f && canvasRelY < 0.18f && m_editorGroups.size() < 2) {
                         m_tabSnapZone = editor::TabSnapZone::TopRight;
                         m_tabSnapPreviewRect = D2D1::RectF(midCanvasX, headerH, rightCanvasX, midCanvasY);
-                    } else if (canvasRelX > 0.86f && canvasRelY > 0.82f && m_editorGroups.size() < 2) {
+                    } else if (!isSingleTabSelfDrag && canvasRelX > 0.86f && canvasRelY > 0.82f && m_editorGroups.size() < 2) {
                         m_tabSnapZone = editor::TabSnapZone::BottomRight;
                         m_tabSnapPreviewRect = D2D1::RectF(midCanvasX, midCanvasY, rightCanvasX, editorH);
                     } else if (canSplitLR && paneRelX < 0.12f) {
@@ -22270,6 +22283,18 @@ bool Window::HandlePopupMenuClick(POINT clientPt) {
                         break;
                     case ui::MenuActionId::ViewHeatmap:
                         OpenSpecialView(L"heatmap", L"Activity Heatmap");
+                        SaveSessionState();
+                        InvalidateRect(m_hwnd, nullptr, FALSE);
+                        break;
+                    case ui::MenuActionId::ViewApiTester:
+                        OpenSpecialView(L"api", L"API Tester");
+                        UpdateDrawerErrorFiles();
+                        SaveSessionState();
+                        InvalidateRect(m_hwnd, nullptr, FALSE);
+                        break;
+                    case ui::MenuActionId::ViewGraphNetwork:
+                        OpenSpecialView(L"graph", L"Graph view");
+                        UpdateDrawerErrorFiles();
                         SaveSessionState();
                         InvalidateRect(m_hwnd, nullptr, FALSE);
                         break;
@@ -26215,6 +26240,20 @@ void Window::HandleLButtonUp(POINT clientPt) {
                         SetEditorSplitLayout(editor::EditorSplitLayout::LeftFullRightSplit);
                         targetGrp = 0;
                         layoutChanged = true;
+                    } else if (curLayout == editor::EditorSplitLayout::TopFullBottomSplit && targetGrp == 0) {
+                        m_editorGroups.insert(m_editorGroups.begin() + 2, editor::EditorGroup{});
+                        m_splitState.layout = editor::EditorSplitLayout::Grid2x2;
+                        if (srcGroup >= 2) srcGroup++;
+                        targetGrp = 0;
+                        layoutChanged = true;
+                        UpdateEditorGroupBounds();
+                    } else if (curLayout == editor::EditorSplitLayout::TopSplitBottomFull && targetGrp == 2) {
+                        m_editorGroups.insert(m_editorGroups.begin() + 1, editor::EditorGroup{});
+                        m_splitState.layout = editor::EditorSplitLayout::Grid2x2;
+                        if (srcGroup >= 1) srcGroup++;
+                        targetGrp = 1;
+                        layoutChanged = true;
+                        UpdateEditorGroupBounds();
                     } else if (targetGrp < 0) {
                         targetGrp = 0;
                     }
@@ -26228,6 +26267,20 @@ void Window::HandleLButtonUp(POINT clientPt) {
                         SetEditorSplitLayout(editor::EditorSplitLayout::LeftSplitRightFull);
                         targetGrp = 2;
                         layoutChanged = true;
+                    } else if (curLayout == editor::EditorSplitLayout::TopFullBottomSplit && targetGrp == 0) {
+                        m_editorGroups.insert(m_editorGroups.begin() + 2, editor::EditorGroup{});
+                        m_splitState.layout = editor::EditorSplitLayout::Grid2x2;
+                        if (srcGroup >= 2) srcGroup++;
+                        targetGrp = 2;
+                        layoutChanged = true;
+                        UpdateEditorGroupBounds();
+                    } else if (curLayout == editor::EditorSplitLayout::TopSplitBottomFull && targetGrp == 2) {
+                        m_editorGroups.insert(m_editorGroups.begin() + 1, editor::EditorGroup{});
+                        m_splitState.layout = editor::EditorSplitLayout::Grid2x2;
+                        if (srcGroup >= 1) srcGroup++;
+                        targetGrp = 3;
+                        layoutChanged = true;
+                        UpdateEditorGroupBounds();
                     } else if (curLayout == editor::EditorSplitLayout::LeftSplitRightFull) {
                         targetGrp = 2;
                     } else if (targetGrp < 0) {

@@ -21,13 +21,7 @@ ActivityRail::ActivityRail() {
     // 4. Run and Debug icon
     m_items.push_back({ RailTabId::Debug,      L"Run and Debug (Ctrl+Shift+D)", {} });
 
-    // 4. File network icon directly under horizontal separation line (User prompt: tooltip "File network")
-    m_items.push_back({ RailTabId::FileNetwork, L"File network",               {} });
-
-    // 5. API icon directly above Remote Explorer / Settings
-    m_items.push_back({ RailTabId::Api,            L"API Tester",                 {} });
-
-    // 6. Remote Explorer directly under API (SSH, WSL, Dev Containers)
+    // 5. Remote Explorer directly under Debug (SSH, WSL, Dev Containers)
     m_items.push_back({ RailTabId::RemoteExplorer, L"Remote Explorer",            {} });
 
     // 7. Settings icon directly under Remote Explorer

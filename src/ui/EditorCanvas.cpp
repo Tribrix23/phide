@@ -2083,6 +2083,9 @@ void EditorCanvas::DrawTabDocumentIcon(ID2D1RenderTarget* pRT, Theme& theme, con
                                        const D2D1_RECT_F& iconBounds, const editor::OpenDocument& doc,
                                        const std::wstring& title, bool isActive) {
     if (!pRT) return;
+    ID2D1Brush* pWhiteTabIcon = theme.brushTextWhite ? theme.brushTextWhite.Get() : theme.brushTextPrimary.Get();
+    const float tabIcoSw = config.ScaleF(1.3f);
+
     if (doc.isSpecialView && doc.viewType == L"keybindings") {
         if (theme.fontSeti && theme.brushSetiJson) {
             wchar_t kbGlyph = 0xE055;
@@ -2091,40 +2094,35 @@ void EditorCanvas::DrawTabDocumentIcon(ID2D1RenderTarget* pRT, Theme& theme, con
             m_icons.DrawFileIcon(pRT, theme, iconBounds, FileIconType::Json);
         }
     } else if (doc.isSpecialView && doc.viewType == L"terminal") {
-        m_icons.DrawTerminal(pRT, iconBounds, theme.brushBrandAccent ? theme.brushBrandAccent.Get() : theme.brushTextWhite.Get(), 1.3f);
+        m_icons.DrawTerminal(pRT, iconBounds, theme.brushBrandAccent ? theme.brushBrandAccent.Get() : pWhiteTabIcon, tabIcoSw);
     } else if (doc.isSpecialView && doc.viewType == L"graph") {
-        m_icons.DrawFileNetwork(pRT, iconBounds, theme.brushBrandAccent ? theme.brushBrandAccent.Get() : theme.brushTextWhite.Get(), 1.2f);
+        m_icons.DrawFileNetwork(pRT, iconBounds, pWhiteTabIcon, tabIcoSw);
     } else if (doc.isSpecialView && doc.viewType == L"heatmap") {
-        m_icons.DrawGitCommit(pRT, iconBounds, theme.brushRunGreen ? theme.brushRunGreen.Get() : theme.brushTextWhite.Get(), 1.4f);
+        m_icons.DrawHeatmap(pRT, iconBounds, pWhiteTabIcon, tabIcoSw);
     } else if (doc.isSpecialView && doc.viewType == L"monitor") {
-        m_icons.DrawMonitorAppIcon(pRT, iconBounds);
+        m_icons.DrawMonitor(pRT, iconBounds, pWhiteTabIcon, tabIcoSw);
     } else if (doc.isSpecialView && doc.viewType == L"sql_console") {
-        m_icons.DrawDatabase(pRT, iconBounds, theme.brushIconBlue ? theme.brushIconBlue.Get() : theme.brushTextWhite.Get(), 1.2f);
+        m_icons.DrawSqlConsole(pRT, iconBounds, pWhiteTabIcon, tabIcoSw);
     } else if (doc.isSpecialView && doc.viewType == L"erd") {
-        m_icons.DrawDatabase(pRT, iconBounds, theme.brushBrandAccent ? theme.brushBrandAccent.Get() : theme.brushTextWhite.Get(), 1.2f);
+        m_icons.DrawDatabaseErd(pRT, iconBounds, pWhiteTabIcon, tabIcoSw);
     } else if (doc.isSpecialView && doc.viewType == L"audit") {
-        m_icons.DrawTerminal(pRT, iconBounds, theme.brushIconOrange ? theme.brushIconOrange.Get() : theme.brushTextWhite.Get(), 1.2f);
+        m_icons.DrawAuditShield(pRT, iconBounds, pWhiteTabIcon, tabIcoSw);
     } else if (doc.isSpecialView && doc.viewType == L"snippet_editor") {
         m_icons.DrawFileIcon(pRT, theme, iconBounds, FileIconType::Json);
     } else if (doc.isSpecialView && doc.viewType == L"task_runner") {
-        m_icons.DrawTerminal(pRT, iconBounds, theme.brushBrandAccent ? theme.brushBrandAccent.Get() : theme.brushTextWhite.Get(), 1.2f);
+        m_icons.DrawTaskRunner(pRT, iconBounds, pWhiteTabIcon, tabIcoSw);
     } else if (doc.isSpecialView && doc.viewType == L"file_history") {
-        m_icons.DrawGitCommit(pRT, iconBounds, theme.brushBrandAccent ? theme.brushBrandAccent.Get() : theme.brushTextWhite.Get(), 1.3f);
+        m_icons.DrawGitCommit(pRT, iconBounds, theme.brushBrandAccent ? theme.brushBrandAccent.Get() : pWhiteTabIcon, tabIcoSw);
     } else if (doc.isSpecialView && doc.viewType == L"test_explorer") {
-        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> testIconBrush;
-        pRT->CreateSolidColorBrush(D2D1::ColorF(0.20f, 0.82f, 0.50f), &testIconBrush);
-        if (testIconBrush) {
-            float cx = (iconBounds.left + iconBounds.right) * 0.5f;
-            float cy = (iconBounds.top + iconBounds.bottom) * 0.5f;
-            float r = config.ScaleF(6.5f);
-            pRT->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), r, r), testIconBrush.Get(), 1.4f);
-            pRT->DrawLine(D2D1::Point2F(cx - r * 0.4f, cy), D2D1::Point2F(cx - r * 0.08f, cy + r * 0.35f), testIconBrush.Get(), 1.4f);
-            pRT->DrawLine(D2D1::Point2F(cx - r * 0.08f, cy + r * 0.35f), D2D1::Point2F(cx + r * 0.45f, cy - r * 0.30f), testIconBrush.Get(), 1.4f);
-        }
+        m_icons.DrawTestFlask(pRT, iconBounds, pWhiteTabIcon, tabIcoSw);
     } else if (doc.isSpecialView && doc.viewType == L"settings") {
-        m_icons.DrawSettings(pRT, iconBounds, theme.brushBrandAccent ? theme.brushBrandAccent.Get() : theme.brushTextWhite.Get(), 1.2f);
+        const float expand = config.ScaleF(4.5f);
+        D2D1_RECT_F rcSettings = D2D1::RectF(
+            iconBounds.left - expand, iconBounds.top - expand,
+            iconBounds.right + expand, iconBounds.bottom + expand);
+        m_icons.DrawSettings(pRT, rcSettings, pWhiteTabIcon, tabIcoSw);
     } else if (doc.isSpecialView && doc.viewType == L"api") {
-        m_icons.DrawApi(pRT, iconBounds, theme.brushBrandAccent ? theme.brushBrandAccent.Get() : theme.brushTextWhite.Get(), 1.3f);
+        m_icons.DrawApi(pRT, iconBounds, pWhiteTabIcon, tabIcoSw);
     } else if (doc.isSpecialView && doc.viewType == L"packages") {
         m_icons.DrawPackage(pRT, iconBounds, theme.brushBrandAccent ? theme.brushBrandAccent.Get() : theme.brushTextWhite.Get(), 1.1f);
     } else if (doc.isSpecialView && doc.viewType == L"student") {

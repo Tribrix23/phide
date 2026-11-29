@@ -407,21 +407,23 @@ void PopupMenu::OpenMoreActionsMenu(float x, float y, const app::AppConfig& conf
     m_hoveredSubmenuIdx = -1;
 
     m_items.clear();
-    // 1. Monitor
-    m_items.push_back({ MenuActionId::ViewMonitor, L"Monitor", L"", false, false, false, true, {}, {} });
-    m_items.push_back({ MenuActionId::ViewTestExplorer, L"Test Explorer", L"", false, false, false, true, {}, {} });
-    m_items.push_back({ MenuActionId::ViewTaskRunner, L"Task Runner", L"", false, false, false, true, {}, {} });
-    m_items.push_back({ MenuActionId::ViewSqlConsole, L"SQL Query Console...", L"", false, false, false, true, {}, {} });
-    m_items.push_back({ MenuActionId::ViewDatabaseErd, L"Database ER Diagram & Schema Diff...", L"", false, false, false, true, {}, {} });
-    m_items.push_back({ MenuActionId::ViewWorkspaceAudit, L"Workspace Dead Code & .env Audit...", L"", false, false, false, true, {}, {} });
-    m_items.push_back({ MenuActionId::EnvSyncKeysToExample, L"Sync Workspace .env Keys to .env.example", L"", false, false, false, true, {}, {} });
-    m_items.push_back({ MenuActionId::ViewHeatmap, L"Activity Heatmap...", L"", false, false, false, true, {}, {} });
-    m_items.push_back({ MenuActionId::None, L"", L"", true, false, false, false, {}, {} });
-    m_items.push_back({ MenuActionId::CodeFindReferences, L"Find All References", L"Shift+F12", false, false, false, true, {}, {} });
-    m_items.push_back({ MenuActionId::MoreCallHierarchy, L"Call Hierarchy", L"", false, false, false, true, {}, {} });
-    m_items.push_back({ MenuActionId::MoreCodeHierarchy, L"Document Outline", L"Ctrl+Shift+O", false, false, false, true, {}, {} });
-    m_items.push_back({ MenuActionId::MoreTraceCode, L"Trace Call Path", L"", false, false, false, true, {}, {} });
-    m_items.push_back({ MenuActionId::MoreCodeMetrics, L"Code Metrics", L"", false, false, false, true, {}, {} });
+    // 1. Monitor & More Actions with bespoke Lucide/IDE vector icons
+    m_items.push_back({ MenuActionId::ViewMonitor,          L"Monitor",                                L"",             false, false, false, true, {}, {}, MenuIconKind::Monitor });
+    m_items.push_back({ MenuActionId::ViewTestExplorer,     L"Test Explorer",                          L"",             false, false, false, true, {}, {}, MenuIconKind::TestExplorer });
+    m_items.push_back({ MenuActionId::ViewTaskRunner,       L"Task Runner",                            L"",             false, false, false, true, {}, {}, MenuIconKind::TaskRunner });
+    m_items.push_back({ MenuActionId::ViewSqlConsole,       L"SQL Query Console...",                   L"",             false, false, false, true, {}, {}, MenuIconKind::SqlConsole });
+    m_items.push_back({ MenuActionId::ViewDatabaseErd,      L"Database ER Diagram & Schema Diff...",   L"",             false, false, false, true, {}, {}, MenuIconKind::DatabaseErd });
+    m_items.push_back({ MenuActionId::ViewWorkspaceAudit,   L"Workspace Dead Code & .env Audit...",    L"",             false, false, false, true, {}, {}, MenuIconKind::WorkspaceAudit });
+    m_items.push_back({ MenuActionId::EnvSyncKeysToExample, L"Sync Workspace .env Keys to .env.example", L"",           false, false, false, true, {}, {}, MenuIconKind::EnvSyncKeys });
+    m_items.push_back({ MenuActionId::ViewHeatmap,          L"Activity Heatmap...",                    L"",             false, false, false, true, {}, {}, MenuIconKind::ActivityHeatmap });
+    m_items.push_back({ MenuActionId::ViewApiTester,        L"API Tester",                             L"",             false, false, false, true, {}, {}, MenuIconKind::ApiTester });
+    m_items.push_back({ MenuActionId::ViewGraphNetwork,     L"Graph Network",                          L"",             false, false, false, true, {}, {}, MenuIconKind::GraphNetwork });
+    m_items.push_back({ MenuActionId::None,                 L"",                                       L"",             true,  false, false, false, {}, {} });
+    m_items.push_back({ MenuActionId::CodeFindReferences,   L"Find All References",                    L"Shift+F12",    false, false, false, true, {}, {}, MenuIconKind::FindReferences });
+    m_items.push_back({ MenuActionId::MoreCallHierarchy,    L"Call Hierarchy",                         L"",             false, false, false, true, {}, {}, MenuIconKind::CallHierarchy });
+    m_items.push_back({ MenuActionId::MoreCodeHierarchy,    L"Document Outline",                       L"Ctrl+Shift+O", false, false, false, true, {}, {}, MenuIconKind::DocumentOutline });
+    m_items.push_back({ MenuActionId::MoreTraceCode,        L"Trace Call Path",                        L"",             false, false, false, true, {}, {}, MenuIconKind::TraceCallPath });
+    m_items.push_back({ MenuActionId::MoreCodeMetrics,      L"Code Metrics",                           L"",             false, false, false, true, {}, {}, MenuIconKind::CodeMetrics });
 
     const float moreMenuW = CalculateOptimalMenuWidth(m_items, config, config.ScaleF(220.0f));
     const float menuX = config.sideBarOnRight ? (x - moreMenuW - config.ScaleF(4.0f)) : x;
@@ -1088,6 +1090,14 @@ void PopupMenu::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfi
 void PopupMenu::RenderMenuPanel(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfig& config,
                                const std::vector<PopupMenuItem>& items, const D2D1_RECT_F& menuBounds,
                                int hoveredIdx, int activeSubmenuParentIdx) {
+    if (!m_icons.GetStrokeStyle() && pRT) {
+        Microsoft::WRL::ComPtr<ID2D1Factory> pFactory;
+        pRT->GetFactory(&pFactory);
+        if (pFactory) {
+            m_icons.Initialize(pFactory.Get());
+        }
+    }
+
     // Dropdown Panel Shadow for depth and clear separation from underlying windows (Image 9)
     D2D1_ROUNDED_RECT rrcShadow = D2D1::RoundedRect(
         D2D1::RectF(menuBounds.left - 2.0f, menuBounds.top + 2.0f, menuBounds.right + 2.0f, menuBounds.bottom + 6.0f),
@@ -1136,9 +1146,33 @@ void PopupMenu::RenderMenuPanel(ID2D1RenderTarget* pRT, Theme& theme, const app:
         ID2D1Brush* shortcutBrush = !item.isEnabled ? theme.brushTextMuted.Get() : (isHovered ? theme.brushTextWhite.Get() : theme.brushMenuShortcut.Get());
         ID2D1Brush* glyphBrush = !item.isEnabled ? theme.brushTextMuted.Get() : (isHovered ? theme.brushTextWhite.Get() : theme.brushMenuText.Get());
 
-        // 1. Checkmark (✓)
+        // 1. Checkmark (✓) or Menu Item Vector Icon
         if (item.isChecked) {
             DrawCheckmark(pRT, item.bounds, glyphBrush);
+        } else if (item.icon != MenuIconKind::None && glyphBrush) {
+            const float icoSize = config.ScaleF(16.0f);
+            const float icoLeft = item.bounds.left + config.ScaleF(7.0f);
+            const float icoTop = (item.bounds.top + item.bounds.bottom - icoSize) * 0.5f;
+            const D2D1_RECT_F rcIco = D2D1::RectF(icoLeft, icoTop, icoLeft + icoSize, icoTop + icoSize);
+            const float sw = config.ScaleF(1.3f);
+            switch (item.icon) {
+                case MenuIconKind::Monitor:         m_icons.DrawMonitor(pRT, rcIco, glyphBrush, sw); break;
+                case MenuIconKind::TestExplorer:    m_icons.DrawTestFlask(pRT, rcIco, glyphBrush, sw); break;
+                case MenuIconKind::TaskRunner:      m_icons.DrawTaskRunner(pRT, rcIco, glyphBrush, sw); break;
+                case MenuIconKind::SqlConsole:      m_icons.DrawSqlConsole(pRT, rcIco, glyphBrush, sw); break;
+                case MenuIconKind::DatabaseErd:     m_icons.DrawDatabaseErd(pRT, rcIco, glyphBrush, sw); break;
+                case MenuIconKind::WorkspaceAudit:  m_icons.DrawAuditShield(pRT, rcIco, glyphBrush, sw); break;
+                case MenuIconKind::EnvSyncKeys:     m_icons.DrawKeySync(pRT, rcIco, glyphBrush, sw); break;
+                case MenuIconKind::ActivityHeatmap: m_icons.DrawHeatmap(pRT, rcIco, glyphBrush, sw); break;
+                case MenuIconKind::ApiTester:       m_icons.DrawApi(pRT, rcIco, glyphBrush, sw); break;
+                case MenuIconKind::GraphNetwork:    m_icons.DrawFileNetwork(pRT, rcIco, glyphBrush, sw); break;
+                case MenuIconKind::FindReferences:  m_icons.DrawFindReferences(pRT, rcIco, glyphBrush, sw); break;
+                case MenuIconKind::CallHierarchy:   m_icons.DrawCallHierarchy(pRT, rcIco, glyphBrush, sw); break;
+                case MenuIconKind::DocumentOutline: m_icons.DrawDocumentOutline(pRT, rcIco, glyphBrush, sw); break;
+                case MenuIconKind::TraceCallPath:   m_icons.DrawTraceCallPath(pRT, rcIco, glyphBrush, sw); break;
+                case MenuIconKind::CodeMetrics:     m_icons.DrawCodeMetrics(pRT, rcIco, glyphBrush, sw); break;
+                default: break;
+            }
         }
 
         // 2. Strictly separate columns for Label and Shortcut to guarantee ZERO text layering/overlap
