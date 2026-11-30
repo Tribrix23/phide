@@ -234,6 +234,13 @@ public:
     bool SetHoveredSettings(bool hovered) noexcept;
     [[nodiscard]] D2D1_RECT_F GetSettingsBounds() const noexcept { return m_rcSettings; }
 
+    [[nodiscard]] bool HitTestRunTarget(POINT pt) const noexcept;
+    bool SetHoveredRunTarget(bool hovered) noexcept;
+    [[nodiscard]] D2D1_RECT_F GetRunTargetBounds() const noexcept { return m_rcRunTarget; }
+    void SetRunTarget(int idx, const std::wstring& label) { m_selectedRunTargetIdx = idx; m_runTargetLabel = label; }
+    void SetActiveFileName(const std::wstring& name) { m_activeFileName = name; }
+    [[nodiscard]] int GetSelectedRunTargetIdx() const noexcept { return m_selectedRunTargetIdx; }
+
     /**
      * @brief Checks if mouse is over the Extensions (2x2 grid) button (Image 2).
      */
@@ -443,6 +450,13 @@ private:
     // Settings gear button right beside Quick Open
     D2D1_RECT_F m_rcSettings{};
     bool m_hoveredSettings = false;
+
+    // Run Target dropdown pill beside the Execution pill
+    D2D1_RECT_F m_rcRunTarget{};
+    bool m_hoveredRunTarget = false;
+    int m_selectedRunTargetIdx = 0;
+    std::wstring m_runTargetLabel = L"Active File";
+    std::wstring m_activeFileName;
 
     // Extensions (2x2 grid) button (Image 2)
     D2D1_RECT_F m_rcExtensions{};

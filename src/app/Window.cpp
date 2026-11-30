@@ -16864,6 +16864,24 @@ void Window::OnPaint() {
     m_header.SetExtensionsActive(m_extensionsPanel.IsOpen());
     UpdateExecutionButtonStates();
     if (!m_config.zenMode) {
+        if (auto* pActiveHeaderDoc = GetActiveDoc()) {
+            if (!pActiveHeaderDoc->isSpecialView && !pActiveHeaderDoc->isImageView &&
+                !pActiveHeaderDoc->isDiffView && !pActiveHeaderDoc->isFolderView) {
+                std::wstring lf = pActiveHeaderDoc->fileName;
+                for (auto& ch : lf) ch = static_cast<wchar_t>(towlower(ch));
+                bool isRunnable = (lf.ends_with(L".js") || lf.ends_with(L".mjs") || lf.ends_with(L".cjs") ||
+                                   lf.ends_with(L".ts") || lf.ends_with(L".tsx") || lf.ends_with(L".jsx") ||
+                                   lf.ends_with(L".py") || lf.ends_with(L".pyw") || lf.ends_with(L".php") ||
+                                   lf.ends_with(L".phtml") || lf.ends_with(L".cpp") || lf.ends_with(L".cc") ||
+                                   lf.ends_with(L".cxx") || lf.ends_with(L".c") || lf.ends_with(L".rs") ||
+                                   lf.ends_with(L".html") || lf.ends_with(L".htm") || lf.ends_with(L".sh") ||
+                                   lf.ends_with(L".bat") || lf.ends_with(L".ps1") || lf.ends_with(L".sql"));
+                if (isRunnable) {
+                    m_lastRunnableFileName = pActiveHeaderDoc->fileName;
+                }
+            }
+        }
+        m_header.SetActiveFileName(m_lastRunnableFileName);
         m_header.Render(m_pRenderTarget.Get(), m_theme, m_config, clientW, IsZoomed(m_hwnd));
     }
 
@@ -21011,6 +21029,7 @@ void Window::HandleMouseMove(POINT clientPt, WPARAM wParam) {
     if (m_header.SetHoveredSplitEditor(m_header.HitTestSplitEditor(clientPt))) needRepaint = true;
     if (m_header.SetHoveredQuickOpen(m_header.HitTestQuickOpen(clientPt))) needRepaint = true;
     if (m_header.SetHoveredSettings(m_header.HitTestSettings(clientPt))) needRepaint = true;
+    if (m_header.SetHoveredRunTarget(m_header.HitTestRunTarget(clientPt))) needRepaint = true;
     if (m_header.SetHoveredExtensions(m_header.HitTestExtensions(clientPt))) needRepaint = true;
     if (m_header.SetHoveredDatabase(m_header.HitTestDatabase(clientPt))) needRepaint = true;
     if (m_header.SetHoveredServer(m_header.HitTestServer(clientPt))) needRepaint = true;
@@ -21110,6 +21129,7 @@ void Window::HandleMouseMove(POINT clientPt, WPARAM wParam) {
     // Check Rail icon hover (triggers customized tooltip)
     auto hoveredRail = m_rail.HitTest(clientPt);
     if (m_rail.SetHoveredTab(hoveredRail)) needRepaint = true;
+    if (m_editor.SetHoveredSplitTrayBtn(clientPt)) needRepaint = true;
 
     // Check Drawer hover
     RECT wndRc;
@@ -22329,6 +22349,15 @@ bool Window::HandlePopupMenuClick(POINT clientPt) {
                         SaveSessionState();
                         InvalidateRect(m_hwnd, nullptr, FALSE);
                         break;
+                    case ui::MenuActionId::RunTargetActiveFile:
+                        m_header.SetRunTarget(0, L"Active File");
+                        break;
+                    case ui::MenuActionId::RunTargetDevServer:
+                        m_header.SetRunTarget(1, L"Dev Server");
+                        break;
+                    case ui::MenuActionId::RunTargetTaskRunner:
+                        m_header.SetRunTarget(2, L"Task Runner");
+                        break;
                     case ui::MenuActionId::MoreRunDebug:
                         DoDebugActiveDocument();
                         break;
@@ -22597,13 +22626,15 @@ bool Window::HandlePopupMenuClick(POINT clientPt) {
             InvalidateRect(m_hwnd, nullptr, FALSE);
             return true;
         } else {
-            // Click was outside the popup menu area: dismiss the menu and consume click
+            // Click was outside the popup menu area: dismiss the menu and consume click if toggling trigger button
             auto activeMenu = m_header.GetActiveMenu();
+            const bool wasMoreToggle = (m_rail.HitTest(clientPt) == ui::RailTabId::MoreActions);
+            const bool wasRunTargetToggle = m_header.HitTestRunTarget(clientPt);
             m_popupMenu.Close();
             m_popupMenuOwnerHwnd = nullptr;
             m_header.SetActiveMenu(ui::HeaderMenuId::None);
             InvalidateRect(m_hwnd, nullptr, FALSE);
-            return false;
+            return (wasMoreToggle || wasRunTargetToggle);
         }
     return false;
 }
@@ -23594,7 +23625,15 @@ void Window::HandleLButtonDown(POINT clientPt) {
     auto execHit = m_header.HitTestExecButton(clientPt);
     if (execHit != ui::HeaderExecId::None) {
         if (execHit == ui::HeaderExecId::Run) {
-            DoRunActiveDocument();
+            int rtIdx = m_header.GetSelectedRunTargetIdx();
+            if (rtIdx == 1) {
+                DoRestartServer();
+            } else if (rtIdx == 2) {
+                RefreshWorkspaceTasks();
+                OpenSpecialView(L"task_runner", L"Task Runner");
+            } else {
+                DoRunActiveDocument();
+            }
         } else if (execHit == ui::HeaderExecId::Restart) {
             DoRestartServer();
         } else if (execHit == ui::HeaderExecId::Stop) {
@@ -23695,6 +23734,20 @@ void Window::HandleLButtonDown(POINT clientPt) {
     // 3c2. Settings Gear Button Click (top-right header)
     if (m_header.HitTestSettings(clientPt)) {
         DoOpenSettings();
+        return;
+    }
+
+    // 3c3. Run Target Dropdown Pill Click (beside Execution pill)
+    if (m_header.HitTestRunTarget(clientPt)) {
+        RECT crc{};
+        GetClientRect(m_hwnd, &crc);
+        float cW = static_cast<float>(crc.right - crc.left);
+        float cH = static_cast<float>(crc.bottom - crc.top);
+        D2D1_RECT_F rcRT = m_header.GetRunTargetBounds();
+        m_popupMenu.OpenRunTargetMenu(rcRT.left, rcRT.bottom + 2.0f, m_config,
+                                      m_header.GetSelectedRunTargetIdx(), m_lastRunnableFileName, cW, cH);
+        m_popupMenuOwnerHwnd = m_hwnd.load();
+        InvalidateRect(m_hwnd, nullptr, FALSE);
         return;
     }
 
@@ -27246,6 +27299,7 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                     m_header.HitTestSplitEditor(pt) ||
                     m_header.HitTestQuickOpen(pt) ||
                     m_header.HitTestSettings(pt) ||
+                    m_header.HitTestRunTarget(pt) ||
                     m_header.HitTestExtensions(pt) ||
                     m_header.HitTestDatabase(pt) ||
                     m_header.HitTestServer(pt) ||

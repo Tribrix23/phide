@@ -1052,8 +1052,16 @@ CodePrediction PredictionEngine::PredictCrossFile(
 
     const auto& curLine = buffer.GetLine(line);
 
+    // Fast-path: only scan if cursor line has audio/route context
+    if (curLine.find(L"audioInfo") == std::wstring::npos &&
+        curLine.find(L"NextResponse") == std::wstring::npos &&
+        !(line > 0 && buffer.GetLine(line - 1).find(L"generate") != std::wstring::npos)) {
+        return {};
+    }
+
     bool hasAudioGen = false;
-    for (size_t l = 0; l < buffer.GetLineCount(); ++l) {
+    const size_t scanMax = (std::min)(buffer.GetLineCount(), static_cast<size_t>(250));
+    for (size_t l = 0; l < scanMax; ++l) {
         const auto& lt = buffer.GetLine(l);
         if (lt.find(L"sunoApi") != std::wstring::npos || lt.find(L"audioInfo") != std::wstring::npos) {
             hasAudioGen = true;
@@ -1105,13 +1113,15 @@ CodePrediction PredictionEngine::PredictApiRouteHandlers(
 
     bool isRouteFile = (filePath.ends_with(L"route.ts") || filePath.ends_with(L"route.js") ||
                         filePath.find(L"api") != std::wstring::npos);
+    if (!isRouteFile) return {};
 
     bool hasPost = false;
     bool hasGet = false;
     bool hasOptions = false;
     bool hasCorsHeaders = false;
 
-    for (size_t l = 0; l < buffer.GetLineCount(); ++l) {
+    const size_t routeScanMax = (std::min)(buffer.GetLineCount(), static_cast<size_t>(300));
+    for (size_t l = 0; l < routeScanMax; ++l) {
         const auto& lt = buffer.GetLine(l);
         if (lt.find(L"function POST") != std::wstring::npos) hasPost = true;
         if (lt.find(L"function GET") != std::wstring::npos) hasGet = true;
@@ -1214,59 +1224,56 @@ CodePrediction PredictionEngine::PredictComponentOrMethod(
         bool hasConstructAlready = false;
         std::vector<std::pair<std::wstring, std::wstring>> fields; // (name, type)
 
-        size_t scanLimit = (std::min)(line + 1, buffer.GetLineCount());
-        for (size_t l = 0; l < scanLimit; ++l) {
-            std::wstring lt = TrimStr(buffer.GetLine(l));
-            if (lt.find(L"__construct") != std::wstring::npos || lt.find(L"fn new(") != std::wstring::npos || lt.find(L"def __init__") != std::wstring::npos) {
-                hasConstructAlready = true;
-            }
-            // Rust struct: `pub struct ZedPredictBannerState {` or `struct Foo {`
-            std::wregex rustStructRe(L"^(?:pub\\s+)?struct\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*\\{");
-            std::wsmatch m;
-            if (std::regex_search(lt, m, rustStructRe)) {
-                foundStructOrClass = m[1].str();
-                isRustStruct = true;
-                isPhpClass = false;
-                isPyClass = false;
-                fields.clear();
-                continue;
-            }
-            // PHP class: `class User {`
-            std::wregex phpClassRe(L"^(?:final\\s+|abstract\\s+|readonly\\s+)*class\\s+([A-Za-z_][A-Za-z0-9_]*)");
-            if (std::regex_search(lt, m, phpClassRe)) {
-                foundStructOrClass = m[1].str();
-                isPhpClass = true;
-                isRustStruct = false;
-                isPyClass = false;
-                fields.clear();
-                continue;
-            }
-            // Python class: `class User:` or `class User(Base):`
-            std::wregex pyClassRe(L"^class\\s+([A-Za-z_][A-Za-z0-9_]*)(?:\\([^)]*\\))?\\s*:");
-            if (lang == L"py" && std::regex_search(lt, m, pyClassRe)) {
-                foundStructOrClass = m[1].str();
-                isPyClass = true;
-                isRustStruct = false;
-                isPhpClass = false;
-                fields.clear();
-                continue;
-            }
+        // Only run struct/class field scan for Rust, PHP, or Python when near empty/impl/def/constructor lines
+        if ((lang == L"rs" || lang == L"php" || lang == L"py") &&
+            (trimmedCur.empty() || trimmedCur.starts_with(L"impl") || trimmedCur.starts_with(L"pub fn") ||
+             trimmedCur.starts_with(L"public function") || trimmedCur.starts_with(L"def "))) {
+            static const std::wregex rustStructRe(L"^(?:pub\\s+)?struct\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*\\{");
+            static const std::wregex phpClassRe(L"^(?:final\\s+|abstract\\s+|readonly\\s+)*class\\s+([A-Za-z_][A-Za-z0-9_]*)");
+            static const std::wregex pyClassRe(L"^class\\s+([A-Za-z_][A-Za-z0-9_]*)(?:\\([^)]*\\))?\\s*:");
+            static const std::wregex rustFieldRe(L"^(?:pub\\s+)?([a-z_][a-z0-9_]*)\\s*:\\s*([^,}]+)");
+            static const std::wregex phpPropRe(L"^(?:public|protected|private)(?:\\s+readonly)?(?:\\s+([?A-Za-z0-9_\\\\|]+))?\\s+\\$([A-Za-z_][A-Za-z0-9_]*)");
+            static const std::wregex pyFieldRe(L"^([a-z_][a-z0-9_]*)\\s*:\\s*([A-Za-z0-9_[\\]|, ]+)(?:\\s*=.*)?$");
 
-            if (isRustStruct && !foundStructOrClass.empty()) {
-                std::wregex rustFieldRe(L"^(?:pub\\s+)?([a-z_][a-z0-9_]*)\\s*:\\s*([^,}]+)");
-                if (std::regex_search(lt, m, rustFieldRe)) {
-                    fields.push_back({ m[1].str(), TrimStr(m[2].str()) });
+            size_t scanStart = (line > 160) ? (line - 160) : 0;
+            size_t scanLimit = (std::min)(line + 1, buffer.GetLineCount());
+            for (size_t l = scanStart; l < scanLimit; ++l) {
+                std::wstring lt = TrimStr(buffer.GetLine(l));
+                if (lt.find(L"__construct") != std::wstring::npos || lt.find(L"fn new(") != std::wstring::npos || lt.find(L"def __init__") != std::wstring::npos) {
+                    hasConstructAlready = true;
                 }
-            } else if (isPhpClass && !foundStructOrClass.empty()) {
-                std::wregex phpPropRe(L"^(?:public|protected|private)(?:\\s+readonly)?(?:\\s+([?A-Za-z0-9_\\\\|]+))?\\s+\\$([A-Za-z_][A-Za-z0-9_]*)");
-                if (std::regex_search(lt, m, phpPropRe)) {
-                    fields.push_back({ m[2].str(), TrimStr(m[1].str()) });
+                std::wsmatch m;
+                if (lang == L"rs" && std::regex_search(lt, m, rustStructRe)) {
+                    foundStructOrClass = m[1].str();
+                    isRustStruct = true; isPhpClass = false; isPyClass = false;
+                    fields.clear();
+                    continue;
                 }
-            } else if (isPyClass && !foundStructOrClass.empty()) {
-                // Python type-annotated field: `name: str` or `age: int = 0`
-                std::wregex pyFieldRe(L"^([a-z_][a-z0-9_]*)\\s*:\\s*([A-Za-z0-9_[\\]|, ]+)(?:\\s*=.*)?$");
-                if (std::regex_search(lt, m, pyFieldRe)) {
-                    fields.push_back({ m[1].str(), TrimStr(m[2].str()) });
+                if (lang == L"php" && std::regex_search(lt, m, phpClassRe)) {
+                    foundStructOrClass = m[1].str();
+                    isPhpClass = true; isRustStruct = false; isPyClass = false;
+                    fields.clear();
+                    continue;
+                }
+                if (lang == L"py" && std::regex_search(lt, m, pyClassRe)) {
+                    foundStructOrClass = m[1].str();
+                    isPyClass = true; isRustStruct = false; isPhpClass = false;
+                    fields.clear();
+                    continue;
+                }
+
+                if (isRustStruct && !foundStructOrClass.empty()) {
+                    if (std::regex_search(lt, m, rustFieldRe)) {
+                        fields.push_back({ m[1].str(), TrimStr(m[2].str()) });
+                    }
+                } else if (isPhpClass && !foundStructOrClass.empty()) {
+                    if (std::regex_search(lt, m, phpPropRe)) {
+                        fields.push_back({ m[2].str(), TrimStr(m[1].str()) });
+                    }
+                } else if (isPyClass && !foundStructOrClass.empty()) {
+                    if (std::regex_search(lt, m, pyFieldRe)) {
+                        fields.push_back({ m[1].str(), TrimStr(m[2].str()) });
+                    }
                 }
             }
         }
@@ -1769,45 +1776,69 @@ CodePrediction PredictionEngine::PredictComponentOrMethod(
     // 5. DOWNLOADED MULTI-LANGUAGE EDIT PREDICTION CORPUS (386 Templates)
     // Matches triggers across PHP, Python, React, JS, TS, Rust, C++, SQL
     // ------------------------------------------------------------------------
-    if (!trimmedCur.empty() && col == curLine.length() && !lang.empty()) {
-        for (size_t i = 0; i < kZedPredictionTemplateCount; ++i) {
-            const auto& tpl = kZedPredictionTemplates[i];
-            if (!IsLangCompatible(lang, tpl.lang)) continue;
-            std::wstring trig(tpl.trigger);
-            std::wstring exp(tpl.expansion);
-            std::wstring indentedExp = ApplyIndentToMultiline(exp, indent, true);
-
-            // Require either >= 3 typed characters for expansion prefix match, or exact match against a >= 2-char trigger
-            bool prefixAllowed = (trimmedCur.length() >= 3) || (trimmedCur.length() >= 2 && trig == trimmedCur);
-            // Exact match with curLine or prefix match
-            if (prefixAllowed && indentedExp.starts_with(curLine) && indentedExp.length() > curLine.length()) {
-                std::wstring ghost = indentedExp.substr(curLine.length());
-                if (line + 1 < buffer.GetLineCount()) {
-                    size_t nl = ghost.find(L'\n');
-                    if (nl != std::wstring::npos) {
-                        std::wstring nextBufTrim = TrimStr(buffer.GetLine(line + 1));
-                        std::wstring secondLine = ghost.substr(nl + 1);
-                        size_t nl2 = secondLine.find(L'\n');
-                        if (nl2 != std::wstring::npos) secondLine = secondLine.substr(0, nl2);
-                        if (!nextBufTrim.empty() && TrimStr(secondLine) == nextBufTrim) {
-                            ghost = ghost.substr(0, nl);
-                        }
-                    }
+    if (!trimmedCur.empty() && !lang.empty()) {
+        // Guard against suggesting generic `import { } from "module";` inside or on an existing import block
+        bool inMultilineImport = (curLine.find(L"from ") != std::wstring::npos);
+        if (!inMultilineImport && trimmedCur.starts_with(L"import")) {
+            size_t lookAhead = (std::min)(line + 16, buffer.GetLineCount());
+            for (size_t k = line + 1; k < lookAhead; ++k) {
+                const auto& nk = buffer.GetLine(k);
+                if (nk.find(L"} from ") != std::wstring::npos || nk.find(L"from \"") != std::wstring::npos || nk.find(L"from '") != std::wstring::npos) {
+                    inMultilineImport = true;
+                    break;
                 }
-                if (!ghost.empty()) {
-                    CodePrediction pred;
-                    pred.isValid = true;
-                    pred.line = line;
-                    pred.col = col;
-                    pred.displaySummary = tpl.summary;
-                    pred.ghostText = ghost;
-                    return pred;
+                if (nk.find(L"function ") != std::wstring::npos || nk.find(L"const ") != std::wstring::npos || nk.find(L"export ") != std::wstring::npos) {
+                    break;
                 }
             }
+        }
 
-            // Trigger match e.g. typing "cl" matching "class"
-            if (trig.starts_with(trimmedCur) && trig.length() >= 2) {
-                if (indentedExp.starts_with(indent + trig) && indentedExp.length() > curLine.length()) {
+        if (col == curLine.length()) {
+            for (size_t i = 0; i < kZedPredictionTemplateCount; ++i) {
+                const auto& tpl = kZedPredictionTemplates[i];
+                if (!IsLangCompatible(lang, tpl.lang)) continue;
+                std::wstring_view trigView(tpl.trigger);
+                std::wstring_view expView(tpl.expansion);
+                if (inMultilineImport && (trigView == L"import" || expView.starts_with(L"import "))) continue;
+
+                // Fast-reject before allocating strings
+                bool mightMatchTrig = (trigView.length() >= 2 && trigView.starts_with(trimmedCur));
+                bool mightMatchExp = (trimmedCur.length() >= 3 && expView.starts_with(trimmedCur));
+                if (!mightMatchTrig && !mightMatchExp) continue;
+
+                std::wstring trig(trigView);
+                std::wstring exp(expView);
+                std::wstring indentedExp = ApplyIndentToMultiline(exp, indent, true);
+
+                // Require either >= 3 typed characters for expansion prefix match, or exact match against a >= 2-char trigger
+                bool prefixAllowed = (trimmedCur.length() >= 3) || (trimmedCur.length() >= 2 && trig == trimmedCur);
+                if (prefixAllowed && indentedExp.starts_with(curLine) && indentedExp.length() > curLine.length()) {
+                    std::wstring ghost = indentedExp.substr(curLine.length());
+                    if (line + 1 < buffer.GetLineCount()) {
+                        size_t nl = ghost.find(L'\n');
+                        if (nl != std::wstring::npos) {
+                            std::wstring nextBufTrim = TrimStr(buffer.GetLine(line + 1));
+                            std::wstring secondLine = ghost.substr(nl + 1);
+                            size_t nl2 = secondLine.find(L'\n');
+                            if (nl2 != std::wstring::npos) secondLine = secondLine.substr(0, nl2);
+                            if (!nextBufTrim.empty() && TrimStr(secondLine) == nextBufTrim) {
+                                ghost = ghost.substr(0, nl);
+                            }
+                        }
+                    }
+                    if (!ghost.empty()) {
+                        CodePrediction pred;
+                        pred.isValid = true;
+                        pred.line = line;
+                        pred.col = col;
+                        pred.displaySummary = tpl.summary;
+                        pred.ghostText = ghost;
+                        return pred;
+                    }
+                }
+
+                // Trigger match e.g. typing "cl" matching "class"
+                if (mightMatchTrig && indentedExp.starts_with(indent + trig) && indentedExp.length() > curLine.length()) {
                     std::wstring ghost = indentedExp.substr(curLine.length());
                     if (line + 1 < buffer.GetLineCount()) {
                         size_t nl = ghost.find(L'\n');

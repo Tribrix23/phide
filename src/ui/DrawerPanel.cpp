@@ -10134,30 +10134,90 @@ void DrawerPanel::ComputeGitBlame(const std::wstring& relPath, std::unordered_ma
     }
 }
 
+void DrawerPanel::StopAiCommitMessageGeneration() {
+    m_cancelCommitMsgGen.store(true);
+    m_commitGenToken.fetch_add(1);
+    m_isGeneratingCommitMsg.store(false);
+    if (m_remoteCallbacks.onRequestRepaint) {
+        m_remoteCallbacks.onRequestRepaint();
+    }
+}
+
 void DrawerPanel::GenerateAiCommitMessage() {
-    std::lock_guard<std::recursive_mutex> lock(m_gitMutex);
-    if (m_gitChanges.empty()) {
-        m_commitMessage = L"chore: update repository files";
-        return;
-    }
+    if (m_isGeneratingCommitMsg.load()) return;
 
-    std::wstring dir = NormalizeDirForGit(m_openFolderPath);
-    auto resDiff = RunGitCmd(L"diff -U1", dir);
-    std::wstring diffOutput = resDiff.output;
-    if (diffOutput.empty()) {
-        auto resCached = RunGitCmd(L"diff --cached -U1", dir);
-        diffOutput = resCached.output;
-    }
-
+    std::wstring dir;
     std::vector<editor::GitChangeInfo> changeInfos;
-    changeInfos.reserve(m_gitChanges.size());
-    for (const auto& c : m_gitChanges) {
-        changeInfos.push_back({ c.path, c.fileName, c.status });
+    {
+        std::lock_guard<std::recursive_mutex> lock(m_gitMutex);
+        if (m_gitChanges.empty()) {
+            m_commitMessage = L"chore: update repository files";
+            return;
+        }
+        dir = NormalizeDirForGit(m_openFolderPath);
+        changeInfos.reserve(m_gitChanges.size());
+        for (const auto& c : m_gitChanges) {
+            changeInfos.push_back({ c.path, c.fileName, c.status });
+        }
     }
 
-    m_commitMessage = editor::SemanticCommitEngine::Generate(changeInfos, diffOutput);
-    m_gitCaretPos = m_commitMessage.length();
-    ClearGitSelection();
+    m_cancelCommitMsgGen.store(false);
+    m_isGeneratingCommitMsg.store(true);
+    const uint64_t myToken = m_commitGenToken.fetch_add(1) + 1;
+    const size_t variant = m_commitGenVariant++;
+
+    auto alive = m_isAlive;
+    auto workers = m_activeWorkers;
+    if (workers) workers->fetch_add(1);
+
+    std::thread([this, alive, workers, dir, changeInfos = std::move(changeInfos), myToken, variant]() {
+        auto finish = [&]() {
+            if (alive && alive->load()) {
+                if (m_commitGenToken.load() == myToken) {
+                    m_isGeneratingCommitMsg.store(false);
+                }
+                if (m_remoteCallbacks.onRequestRepaint) {
+                    m_remoteCallbacks.onRequestRepaint();
+                }
+            }
+            if (workers) workers->fetch_sub(1);
+        };
+
+        if (!alive || !alive->load() || m_cancelCommitMsgGen.load() || m_commitGenToken.load() != myToken) {
+            finish();
+            return;
+        }
+
+        auto resDiff = RunGitCmd(L"diff -U1", dir);
+        std::wstring diffOutput = resDiff.output;
+        if (!alive || !alive->load() || m_cancelCommitMsgGen.load() || m_commitGenToken.load() != myToken) {
+            finish();
+            return;
+        }
+        if (diffOutput.empty()) {
+            auto resCached = RunGitCmd(L"diff --cached -U1", dir);
+            diffOutput = resCached.output;
+        }
+        if (!alive || !alive->load() || m_cancelCommitMsgGen.load() || m_commitGenToken.load() != myToken) {
+            finish();
+            return;
+        }
+
+        std::wstring generated = editor::SemanticCommitEngine::Generate(changeInfos, diffOutput, variant);
+
+        if (!alive || !alive->load() || m_cancelCommitMsgGen.load() || m_commitGenToken.load() != myToken) {
+            finish();
+            return;
+        }
+
+        {
+            std::lock_guard<std::recursive_mutex> lock(m_gitMutex);
+            m_commitMessage = std::move(generated);
+            m_gitCaretPos = m_commitMessage.length();
+            ClearGitSelection();
+        }
+        finish();
+    }).detach();
 }
 
 void DrawerPanel::LoadCommitFilesAsync(size_t commitIdx, const std::wstring& cHash) {
@@ -10475,10 +10535,12 @@ bool DrawerPanel::HitTestGit(POINT pt, const app::AppConfig& config,
 
     // 3. Changes & Staged Changes Section Headers & Buttons (Image 5)
     if (m_showChangesSection) {
-        // AI Generate Commit Message button (compact sparkle icon)
+        // AI Generate Commit Message / Stop button
         if (pt.x >= m_gitGenerateAiBounds.left && pt.x <= m_gitGenerateAiBounds.right &&
             pt.y >= m_gitGenerateAiBounds.top && pt.y <= m_gitGenerateAiBounds.bottom) {
-            if (!m_gitChanges.empty()) {
+            if (m_isGeneratingCommitMsg.load()) {
+                StopAiCommitMessageGeneration();
+            } else if (!m_gitChanges.empty()) {
                 GenerateAiCommitMessage();
                 m_focusedGitInput = 1;
             } else {
@@ -11034,7 +11096,7 @@ bool DrawerPanel::HandleGitMouseMove(POINT pt, bool isLButtonDown, Theme* pTheme
     else if (checkBtn(m_gitStageAllBounds, L"Stage All Changes (+)")) { m_hoveredGitButton = L"stageAll"; }
     else if (checkBtn(m_gitDiscardAllBounds, L"Discard All Changes (🔄)")) { m_hoveredGitButton = L"discardAll"; }
     else if (checkBtn(m_gitChangesMoreBounds, L"More Actions...")) {}
-    else if (checkBtn(m_gitGenerateAiBounds, m_gitChanges.empty() ? L"Generate Commit Message (No changes detected)" : L"Generate Commit Message from Changes")) {}
+    else if (checkBtn(m_gitGenerateAiBounds, m_isGeneratingCommitMsg.load() ? L"Stop generating commit message" : (m_gitChanges.empty() ? L"Generate Commit Message (No changes detected)" : L"Generate Commit Message from Changes"))) { m_hoveredGitButton = L"generateAi"; }
     else if (m_gitSyncBtnBounds.right > m_gitSyncBtnBounds.left &&
              pt.x >= m_gitSyncBtnBounds.left && pt.x <= m_gitSyncBtnBounds.right &&
              pt.y >= m_gitSyncBtnBounds.top && pt.y <= m_gitSyncBtnBounds.bottom) {
@@ -12111,60 +12173,90 @@ void DrawerPanel::RenderSourceControlPane(ID2D1RenderTarget* pRT, Theme& theme, 
             pRT->DrawRoundedRectangle(rrcMsg, theme.brushBorderSubtle.Get(), 1.0f);
         }
 
-        // AI Commit Message Sparkle Button (pinned to top-right of the input box)
+        // AI Commit Message Sparkle / Generating / Stop Button (pinned to top-right of the input box)
+        const bool isGeneratingMsg = m_isGeneratingCommitMsg.load();
+        const bool isGenHover = (m_hoveredGitButton == L"generateAi");
+        const float genBtnW = isGeneratingMsg ? config.ScaleF(86.0f) : btnSize;
         m_gitGenerateAiBounds = D2D1::RectF(
-            m_gitMsgBoxBounds.right - btnSize - config.ScaleF(3.0f),
+            m_gitMsgBoxBounds.right - genBtnW - config.ScaleF(3.0f),
             m_gitMsgBoxBounds.top + config.ScaleF(3.0f),
             m_gitMsgBoxBounds.right - config.ScaleF(3.0f),
             m_gitMsgBoxBounds.top + config.ScaleF(3.0f) + btnSize
         );
         D2D1_ROUNDED_RECT rrcGen = D2D1::RoundedRect(m_gitGenerateAiBounds, 3.0f, 3.0f);
-        
-        bool hasChangesForAi = !m_gitChanges.empty();
-        if (hasChangesForAi) {
-            pRT->FillRoundedRectangle(rrcGen, theme.brushBrandAccent.Get());
-        } else {
-            // Disabled but STILL HAS COLOR: muted translucent brand blue
-            D2D1_COLOR_F disabledBlue = theme.colors.brandAccent;
-            disabledBlue.a = 0.38f;
-            Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> bDisabledBlue;
-            pRT->CreateSolidColorBrush(disabledBlue, &bDisabledBlue);
-            if (bDisabledBlue) {
-                pRT->FillRoundedRectangle(rrcGen, bDisabledBlue.Get());
-            } else {
-                pRT->FillRoundedRectangle(rrcGen, theme.brushBrandAccent.Get());
-            }
-        }
 
-        // Vector 4-pointed Sparkle (✦) icon
-        float scx = (m_gitGenerateAiBounds.left + m_gitGenerateAiBounds.right) / 2.0f;
-        float scy = (m_gitGenerateAiBounds.top + m_gitGenerateAiBounds.bottom) / 2.0f;
-        float sr = config.ScaleF(5.0f);
-        Microsoft::WRL::ComPtr<ID2D1PathGeometry> pSparkle;
-        Microsoft::WRL::ComPtr<ID2D1Factory> pFactory;
-        pRT->GetFactory(&pFactory);
-        if (pFactory && SUCCEEDED(pFactory->CreatePathGeometry(&pSparkle))) {
-            Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
-            if (SUCCEEDED(pSparkle->Open(&sink))) {
-                sink->BeginFigure(D2D1::Point2F(scx, scy - sr), D2D1_FIGURE_BEGIN_FILLED);
-                sink->AddLine(D2D1::Point2F(scx + sr * 0.28f, scy - sr * 0.28f));
-                sink->AddLine(D2D1::Point2F(scx + sr, scy));
-                sink->AddLine(D2D1::Point2F(scx + sr * 0.28f, scy + sr * 0.28f));
-                sink->AddLine(D2D1::Point2F(scx, scy + sr));
-                sink->AddLine(D2D1::Point2F(scx - sr * 0.28f, scy + sr * 0.28f));
-                sink->AddLine(D2D1::Point2F(scx - sr, scy));
-                sink->AddLine(D2D1::Point2F(scx - sr * 0.28f, scy - sr * 0.28f));
-                sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-                sink->Close();
-                if (hasChangesForAi) {
-                    pRT->FillGeometry(pSparkle.Get(), theme.brushTextWhite.Get());
+        if (isGeneratingMsg) {
+            if (isGenHover) {
+                Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> bStopRed;
+                pRT->CreateSolidColorBrush(D2D1::ColorF(0.84f, 0.20f, 0.20f, 1.0f), &bStopRed);
+                if (bStopRed) pRT->FillRoundedRectangle(rrcGen, bStopRed.Get());
+                IDWriteTextFormat* pGenFmt = theme.fontMenuShortcut ? theme.fontMenuShortcut.Get() : theme.fontBody.Get();
+                if (pGenFmt && theme.brushTextWhite) {
+                    pGenFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                    pRT->DrawText(L"Stop", 4, pGenFmt, m_gitGenerateAiBounds, theme.brushTextWhite.Get());
+                    pGenFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                }
+            } else {
+                Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> bGenDisabledBg;
+                Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> bGenDisabledTxt;
+                pRT->CreateSolidColorBrush(D2D1::ColorF(0.24f, 0.27f, 0.34f, 0.90f), &bGenDisabledBg);
+                pRT->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.72f), &bGenDisabledTxt);
+                if (bGenDisabledBg) pRT->FillRoundedRectangle(rrcGen, bGenDisabledBg.Get());
+                if (theme.brushBorderSubtle) pRT->DrawRoundedRectangle(rrcGen, theme.brushBorderSubtle.Get(), 0.8f);
+                IDWriteTextFormat* pGenFmt = theme.fontMenuShortcut ? theme.fontMenuShortcut.Get() : theme.fontBody.Get();
+                if (pGenFmt && bGenDisabledTxt) {
+                    pGenFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                    pRT->DrawText(L"Generating...", 13, pGenFmt, m_gitGenerateAiBounds, bGenDisabledTxt.Get());
+                    pGenFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                }
+            }
+        } else {
+            bool hasChangesForAi = !m_gitChanges.empty();
+            if (hasChangesForAi) {
+                pRT->FillRoundedRectangle(rrcGen, theme.brushBrandAccent.Get());
+            } else {
+                // Disabled but STILL HAS COLOR: muted translucent brand blue
+                D2D1_COLOR_F disabledBlue = theme.colors.brandAccent;
+                disabledBlue.a = 0.38f;
+                Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> bDisabledBlue;
+                pRT->CreateSolidColorBrush(disabledBlue, &bDisabledBlue);
+                if (bDisabledBlue) {
+                    pRT->FillRoundedRectangle(rrcGen, bDisabledBlue.Get());
                 } else {
-                    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> bDisabledIcon;
-                    pRT->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.45f), &bDisabledIcon);
-                    if (bDisabledIcon) {
-                        pRT->FillGeometry(pSparkle.Get(), bDisabledIcon.Get());
+                    pRT->FillRoundedRectangle(rrcGen, theme.brushBrandAccent.Get());
+                }
+            }
+
+            // Vector 4-pointed Sparkle (✦) icon
+            float scx = (m_gitGenerateAiBounds.left + m_gitGenerateAiBounds.right) / 2.0f;
+            float scy = (m_gitGenerateAiBounds.top + m_gitGenerateAiBounds.bottom) / 2.0f;
+            float sr = config.ScaleF(5.0f);
+            Microsoft::WRL::ComPtr<ID2D1PathGeometry> pSparkle;
+            Microsoft::WRL::ComPtr<ID2D1Factory> pFactory;
+            pRT->GetFactory(&pFactory);
+            if (pFactory && SUCCEEDED(pFactory->CreatePathGeometry(&pSparkle))) {
+                Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
+                if (SUCCEEDED(pSparkle->Open(&sink))) {
+                    sink->BeginFigure(D2D1::Point2F(scx, scy - sr), D2D1_FIGURE_BEGIN_FILLED);
+                    sink->AddLine(D2D1::Point2F(scx + sr * 0.28f, scy - sr * 0.28f));
+                    sink->AddLine(D2D1::Point2F(scx + sr, scy));
+                    sink->AddLine(D2D1::Point2F(scx + sr * 0.28f, scy + sr * 0.28f));
+                    sink->AddLine(D2D1::Point2F(scx, scy + sr));
+                    sink->AddLine(D2D1::Point2F(scx - sr * 0.28f, scy + sr * 0.28f));
+                    sink->AddLine(D2D1::Point2F(scx - sr, scy));
+                    sink->AddLine(D2D1::Point2F(scx - sr * 0.28f, scy - sr * 0.28f));
+                    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                    sink->Close();
+                    if (hasChangesForAi) {
+                        pRT->FillGeometry(pSparkle.Get(), theme.brushTextWhite.Get());
                     } else {
-                        pRT->FillGeometry(pSparkle.Get(), theme.brushTextMuted.Get());
+                        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> bDisabledIcon;
+                        pRT->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.45f), &bDisabledIcon);
+                        if (bDisabledIcon) {
+                            pRT->FillGeometry(pSparkle.Get(), bDisabledIcon.Get());
+                        } else {
+                            pRT->FillGeometry(pSparkle.Get(), theme.brushTextMuted.Get());
+                        }
                     }
                 }
             }
@@ -17789,40 +17881,49 @@ void DrawerPanel::RenderDebugPane(ID2D1RenderTarget* pRT, Theme& theme, const ap
         m_debugHitZones.push_back({ k, i, b, s, rc });
     };
 
-    float topY = headerH + config.ScaleF(8.0f);
-    float hdrH = config.ScaleF(22.0f);
-    D2D1_RECT_F rcTitle = D2D1::RectF(leftX + padX, topY, rightX - padX - config.ScaleF(64.0f), topY + hdrH);
-    if (fmtHdr && textMuted) {
-        pRT->DrawText(L"RUN AND DEBUG", 13, fmtHdr, rcTitle, textMuted, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    float topY = headerH + config.ScaleF(10.0f);
+    float hdrH = config.ScaleF(24.0f);
+    D2D1_RECT_F rcTitle = D2D1::RectF(leftX + padX, topY, rightX - padX - config.ScaleF(68.0f), topY + hdrH);
+    if (fmtHdr && textPrimary) {
+        pRT->DrawText(L"RUN & DEBUG", 11, fmtHdr, D2D1::RectF(rcTitle.left, rcTitle.top + config.ScaleF(3.0f), rcTitle.right, rcTitle.bottom), textPrimary, D2D1_DRAW_TEXT_OPTIONS_CLIP);
     }
-    D2D1_RECT_F rcConsole = D2D1::RectF(rightX - padX - config.ScaleF(58.0f), topY + 1.0f, rightX - padX - config.ScaleF(24.0f), topY + hdrH - 1.0f);
-    D2D1_RECT_F rcLaunchJson = D2D1::RectF(rightX - padX - config.ScaleF(20.0f), topY + 1.0f, rightX - padX, topY + hdrH - 1.0f);
+    D2D1_RECT_F rcConsole = D2D1::RectF(rightX - padX - config.ScaleF(60.0f), topY + 1.0f, rightX - padX - config.ScaleF(25.0f), topY + hdrH - 1.0f);
+    D2D1_RECT_F rcLaunchJson = D2D1::RectF(rightX - padX - config.ScaleF(21.0f), topY + 1.0f, rightX - padX, topY + hdrH - 1.0f);
     if (m_pDbgBtnBrush) {
-        pRT->FillRoundedRectangle(D2D1::RoundedRect(rcConsole, 3.0f, 3.0f),
+        pRT->FillRoundedRectangle(D2D1::RoundedRect(rcConsole, 5.0f, 5.0f),
                                   isHovered(DebugHitKind::OpenConsole) && m_pDbgBtnHoverBrush ? m_pDbgBtnHoverBrush.Get() : m_pDbgBtnBrush.Get());
-        pRT->FillRoundedRectangle(D2D1::RoundedRect(rcLaunchJson, 3.0f, 3.0f),
+        pRT->FillRoundedRectangle(D2D1::RoundedRect(rcLaunchJson, 5.0f, 5.0f),
                                   isHovered(DebugHitKind::OpenLaunchJson) && m_pDbgBtnHoverBrush ? m_pDbgBtnHoverBrush.Get() : m_pDbgBtnBrush.Get());
     }
+    if (theme.brushBorderSubtle) {
+        pRT->DrawRoundedRectangle(D2D1::RoundedRect(rcConsole, 5.0f, 5.0f), theme.brushBorderSubtle.Get(), 0.8f);
+        pRT->DrawRoundedRectangle(D2D1::RoundedRect(rcLaunchJson, 5.0f, 5.0f), theme.brushBorderSubtle.Get(), 0.8f);
+    }
     if (fmtSmall && textPrimary) {
-        pRT->DrawText(L"REPL", 4, fmtSmall, D2D1::RectF(rcConsole.left + config.ScaleF(4.0f), rcConsole.top + config.ScaleF(2.0f), rcConsole.right, rcConsole.bottom), textPrimary, D2D1_DRAW_TEXT_OPTIONS_CLIP);
-        pRT->DrawText(L"{}", 2, fmtSmall, D2D1::RectF(rcLaunchJson.left + config.ScaleF(4.0f), rcLaunchJson.top + config.ScaleF(2.0f), rcLaunchJson.right, rcLaunchJson.bottom), textPrimary, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        pRT->DrawText(L"REPL", 4, fmtSmall, D2D1::RectF(rcConsole.left + config.ScaleF(5.0f), rcConsole.top + config.ScaleF(3.0f), rcConsole.right, rcConsole.bottom), textPrimary, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        pRT->DrawText(L"{}", 2, fmtSmall, D2D1::RectF(rcLaunchJson.left + config.ScaleF(5.0f), rcLaunchJson.top + config.ScaleF(3.0f), rcLaunchJson.right, rcLaunchJson.bottom), textPrimary, D2D1_DRAW_TEXT_OPTIONS_CLIP);
     }
     addZone(DebugHitKind::OpenConsole, -1, false, L"", rcConsole);
     addZone(DebugHitKind::OpenLaunchJson, -1, false, L"", rcLaunchJson);
 
-    topY += hdrH + config.ScaleF(6.0f);
+    topY += hdrH + config.ScaleF(8.0f);
 
-    // Run button + Launch config cycle chip
-    float btnH = config.ScaleF(26.0f);
-    float cfgW = cfgs.empty() ? 0.0f : (std::min)(innerW * 0.48f, config.ScaleF(126.0f));
-    D2D1_RECT_F rcStart = D2D1::RectF(leftX + padX, topY, rightX - padX - (cfgW > 0.0f ? cfgW + config.ScaleF(4.0f) : 0.0f), topY + btnH);
+    // Primary Run & Debug pill button + Launch config cycle chip
+    float btnH = config.ScaleF(28.0f);
+    float cfgW = cfgs.empty() ? 0.0f : (std::min)(innerW * 0.46f, config.ScaleF(124.0f));
+    D2D1_RECT_F rcStart = D2D1::RectF(leftX + padX, topY, rightX - padX - (cfgW > 0.0f ? cfgW + config.ScaleF(6.0f) : 0.0f), topY + btnH);
     if (theme.brushBrandAccent) {
-        pRT->FillRoundedRectangle(D2D1::RoundedRect(rcStart, 4.0f, 4.0f), theme.brushBrandAccent.Get());
+        pRT->FillRoundedRectangle(D2D1::RoundedRect(rcStart, 6.0f, 6.0f), theme.brushBrandAccent.Get());
+    }
+    if (theme.brushTextWhite) {
+        D2D1_RECT_F rcPlayIco = D2D1::RectF(rcStart.left + config.ScaleF(10.0f), rcStart.top + config.ScaleF(6.0f),
+                                            rcStart.left + config.ScaleF(24.0f), rcStart.bottom - config.ScaleF(6.0f));
+        m_icons.DrawRun(pRT, rcPlayIco, theme.brushTextWhite.Get(), 1.4f);
     }
     std::wstring startLbl = isDebugActive ? L"Restart Debug" : L"Run and Debug";
     if (fmtBody && theme.brushTextWhite) {
         pRT->DrawText(startLbl.c_str(), static_cast<UINT32>(startLbl.size()), fmtBody,
-                      D2D1::RectF(rcStart.left + config.ScaleF(10.0f), rcStart.top + config.ScaleF(4.0f), rcStart.right - config.ScaleF(6.0f), rcStart.bottom),
+                      D2D1::RectF(rcStart.left + config.ScaleF(28.0f), rcStart.top + config.ScaleF(5.0f), rcStart.right - config.ScaleF(8.0f), rcStart.bottom),
                       theme.brushTextWhite.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
     }
     addZone(isDebugActive ? DebugHitKind::ActRestart : DebugHitKind::StartDebug,
@@ -17830,22 +17931,25 @@ void DrawerPanel::RenderDebugPane(ID2D1RenderTarget* pRT, Theme& theme, const ap
 
     if (!cfgs.empty()) {
         if (m_selectedLaunchConfigIdx >= cfgs.size()) m_selectedLaunchConfigIdx = 0;
-        D2D1_RECT_F rcCfg = D2D1::RectF(rcStart.right + config.ScaleF(4.0f), topY, rightX - padX, topY + btnH);
+        D2D1_RECT_F rcCfg = D2D1::RectF(rcStart.right + config.ScaleF(6.0f), topY, rightX - padX, topY + btnH);
         if (m_pDbgBtnBrush) {
-            pRT->FillRoundedRectangle(D2D1::RoundedRect(rcCfg, 4.0f, 4.0f),
+            pRT->FillRoundedRectangle(D2D1::RoundedRect(rcCfg, 6.0f, 6.0f),
                                       isHovered(DebugHitKind::CycleConfig) && m_pDbgBtnHoverBrush ? m_pDbgBtnHoverBrush.Get() : m_pDbgBtnBrush.Get());
+        }
+        if (theme.brushBorderSubtle) {
+            pRT->DrawRoundedRectangle(D2D1::RoundedRect(rcCfg, 6.0f, 6.0f), theme.brushBorderSubtle.Get(), 0.8f);
         }
         std::wstring cName = cfgs[m_selectedLaunchConfigIdx].name;
         if (cName.empty()) cName = cfgs[m_selectedLaunchConfigIdx].type;
         if (fmtSmall && textPrimary) {
             pRT->DrawText(cName.c_str(), static_cast<UINT32>(cName.size()), fmtSmall,
-                          D2D1::RectF(rcCfg.left + config.ScaleF(6.0f), rcCfg.top + config.ScaleF(5.0f), rcCfg.right - config.ScaleF(4.0f), rcCfg.bottom),
+                          D2D1::RectF(rcCfg.left + config.ScaleF(8.0f), rcCfg.top + config.ScaleF(6.0f), rcCfg.right - config.ScaleF(6.0f), rcCfg.bottom),
                           textPrimary, D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
         addZone(DebugHitKind::CycleConfig, static_cast<int>(cfgs.size()), false, L"", rcCfg);
     }
 
-    topY += btnH + config.ScaleF(6.0f);
+    topY += btnH + config.ScaleF(10.0f);
 
     // Compact stepping bar when active (7 crisp vector buttons matching floating & terminal toolbars)
     if (isDebugActive) {
@@ -17888,23 +17992,27 @@ void DrawerPanel::RenderDebugPane(ID2D1RenderTarget* pRT, Theme& theme, const ap
     pRT->PushAxisAlignedClip(rcBodyClip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
     float curY = topY - m_debugScrollY;
-    float secH = config.ScaleF(22.0f);
-    float rowH = config.ScaleF(19.0f);
+    float secH = config.ScaleF(24.0f);
+    float rowH = config.ScaleF(21.0f);
     float totalStartY = curY;
 
     auto drawSec = [&](const wchar_t* title, bool& isOpen, DebugHitKind kind) -> bool {
-        D2D1_RECT_F rcSec = D2D1::RectF(leftX + 1.0f, curY, rightX - 1.0f, curY + secH);
+        D2D1_RECT_F rcSec = D2D1::RectF(leftX + padX * 0.5f, curY, rightX - padX * 0.5f, curY + secH);
         if (rcSec.bottom >= topY && rcSec.top <= clientHeight && m_pDbgCardBrush) {
-            pRT->FillRectangle(rcSec, m_pDbgCardBrush.Get());
-            std::wstring lbl = std::wstring(isOpen ? L"▾ " : L"▸ ") + title;
+            D2D1_ROUNDED_RECT rrcSec = D2D1::RoundedRect(rcSec, 5.0f, 5.0f);
+            pRT->FillRoundedRectangle(rrcSec, m_pDbgCardBrush.Get());
+            if (theme.brushBorderSubtle) {
+                pRT->DrawRoundedRectangle(rrcSec, theme.brushBorderSubtle.Get(), 0.7f);
+            }
+            std::wstring lbl = std::wstring(isOpen ? L"▾  " : L"▸  ") + title;
             if (fmtSmall && textPrimary) {
                 pRT->DrawText(lbl.c_str(), static_cast<UINT32>(lbl.size()), fmtSmall,
-                              D2D1::RectF(rcSec.left + padX, rcSec.top + config.ScaleF(3.0f), rcSec.right - padX, rcSec.bottom),
+                              D2D1::RectF(rcSec.left + config.ScaleF(8.0f), rcSec.top + config.ScaleF(4.0f), rcSec.right - padX, rcSec.bottom),
                               textPrimary, D2D1_DRAW_TEXT_OPTIONS_CLIP);
             }
             addZone(kind, -1, false, L"", rcSec);
         }
-        curY += secH + config.ScaleF(2.0f);
+        curY += secH + config.ScaleF(6.0f);
         return isOpen;
     };
 
@@ -18032,19 +18140,46 @@ void DrawerPanel::RenderDebugPane(ID2D1RenderTarget* pRT, Theme& theme, const ap
     // 4. BREAKPOINTS
     if (drawSec(L"BREAKPOINTS", m_dbgSecBpsOpen, DebugHitKind::SecBreakpoints)) {
         float halfW = innerW * 0.5f;
-        D2D1_RECT_F rcRaised = D2D1::RectF(leftX + padX, curY, leftX + padX + halfW - config.ScaleF(2.0f), curY + rowH);
-        D2D1_RECT_F rcUncaught = D2D1::RectF(leftX + padX + halfW, curY, rightX - padX, curY + rowH);
+        D2D1_RECT_F rcRaised = D2D1::RectF(leftX + padX, curY, leftX + padX + halfW - config.ScaleF(3.0f), curY + rowH + config.ScaleF(2.0f));
+        D2D1_RECT_F rcUncaught = D2D1::RectF(leftX + padX + halfW + config.ScaleF(3.0f), curY, rightX - padX, curY + rowH + config.ScaleF(2.0f));
         if (rcRaised.bottom >= topY && rcRaised.top <= clientHeight && fmtSmall && textPrimary) {
-            std::wstring lblR = std::wstring(snap.exceptions.breakOnRaised ? L"[x] " : L"[ ] ") + L"Raised";
-            std::wstring lblU = std::wstring(snap.exceptions.breakOnUncaught ? L"[x] " : L"[ ] ") + L"Uncaught";
-            pRT->DrawText(lblR.c_str(), static_cast<UINT32>(lblR.size()), fmtSmall, rcRaised,
-                          snap.exceptions.breakOnRaised && m_pDbgAmberBrush ? m_pDbgAmberBrush.Get() : textPrimary, D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            pRT->DrawText(lblU.c_str(), static_cast<UINT32>(lblU.size()), fmtSmall, rcUncaught,
-                          snap.exceptions.breakOnUncaught && m_pDbgAmberBrush ? m_pDbgAmberBrush.Get() : textPrimary, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            auto drawExcChip = [&](const D2D1_RECT_F& rcChip, const wchar_t* lbl, bool active) {
+                D2D1_ROUNDED_RECT rrcChip = D2D1::RoundedRect(rcChip, 5.0f, 5.0f);
+                if (active && m_pDbgAccentSubtleBrush) {
+                    pRT->FillRoundedRectangle(rrcChip, m_pDbgAccentSubtleBrush.Get());
+                } else if (m_pDbgCardBrush) {
+                    pRT->FillRoundedRectangle(rrcChip, m_pDbgCardBrush.Get());
+                }
+                if (active && m_pDbgAmberBrush) {
+                    pRT->DrawRoundedRectangle(rrcChip, m_pDbgAmberBrush.Get(), 0.9f);
+                } else if (theme.brushBorderSubtle) {
+                    pRT->DrawRoundedRectangle(rrcChip, theme.brushBorderSubtle.Get(), 0.8f);
+                }
+                const float boxSz = config.ScaleF(11.0f);
+                const float boxX = rcChip.left + config.ScaleF(7.0f);
+                const float boxY = (rcChip.top + rcChip.bottom - boxSz) * 0.5f;
+                D2D1_ROUNDED_RECT rrcBox = D2D1::RoundedRect(D2D1::RectF(boxX, boxY, boxX + boxSz, boxY + boxSz), 2.5f, 2.5f);
+                if (active && m_pDbgAmberBrush) {
+                    pRT->FillRoundedRectangle(rrcBox, m_pDbgAmberBrush.Get());
+                    if (theme.brushTextWhite) {
+                        pRT->DrawLine(D2D1::Point2F(boxX + boxSz * 0.24f, boxY + boxSz * 0.52f),
+                                      D2D1::Point2F(boxX + boxSz * 0.44f, boxY + boxSz * 0.72f), theme.brushTextWhite.Get(), 1.3f);
+                        pRT->DrawLine(D2D1::Point2F(boxX + boxSz * 0.44f, boxY + boxSz * 0.72f),
+                                      D2D1::Point2F(boxX + boxSz * 0.78f, boxY + boxSz * 0.30f), theme.brushTextWhite.Get(), 1.3f);
+                    }
+                } else if (theme.brushBorderSubtle) {
+                    pRT->DrawRoundedRectangle(rrcBox, theme.brushBorderSubtle.Get(), 1.0f);
+                }
+                pRT->DrawText(lbl, static_cast<UINT32>(wcslen(lbl)), fmtSmall,
+                              D2D1::RectF(boxX + boxSz + config.ScaleF(6.0f), rcChip.top + config.ScaleF(3.0f), rcChip.right - config.ScaleF(4.0f), rcChip.bottom),
+                              active && m_pDbgAmberBrush ? m_pDbgAmberBrush.Get() : textPrimary, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            };
+            drawExcChip(rcRaised, L"Raised", snap.exceptions.breakOnRaised);
+            drawExcChip(rcUncaught, L"Uncaught", snap.exceptions.breakOnUncaught);
             addZone(DebugHitKind::ExcRaised, snap.exceptions.breakOnRaised ? 1 : 0, snap.exceptions.breakOnUncaught, L"", rcRaised);
             addZone(DebugHitKind::ExcUncaught, snap.exceptions.breakOnUncaught ? 1 : 0, snap.exceptions.breakOnRaised, L"", rcUncaught);
         }
-        curY += rowH + config.ScaleF(2.0f);
+        curY += rowH + config.ScaleF(6.0f);
 
         for (const auto& bp : bps) {
             D2D1_RECT_F rcRow = D2D1::RectF(leftX + padX, curY, rightX - padX, curY + rowH);

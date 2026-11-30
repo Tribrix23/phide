@@ -1577,6 +1577,7 @@ private:
 
     D2D1_RECT_F m_rcStatusBarGraphView{};
     bool m_isHoveredStatusBarGraphView = false;
+    std::wstring m_lastRunnableFileName;
 
     // Status Bar Git & GitHub Cache and Interactive State
     std::wstring m_cachedGitDir;

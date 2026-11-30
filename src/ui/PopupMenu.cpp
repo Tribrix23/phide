@@ -146,16 +146,16 @@ void PopupMenu::OpenDebugMenu(float x, float y, const app::AppConfig& config,
     m_items.clear();
 
     // 1. Start Debugging (F5)
-    m_items.push_back({ MenuActionId::DebugStart, L"Start Debugging", L"F5", false, false, false, canRun, {}, {} });
+    m_items.push_back({ MenuActionId::DebugStart, L"Start Debugging", L"F5", false, false, false, canRun, {}, {}, MenuIconKind::Debug });
 
     // 2. Run Without Debugging (Ctrl+F5)
-    m_items.push_back({ MenuActionId::DebugRunWithoutDebug, L"Run Without Debugging", L"Ctrl+F5", false, false, false, canRun, {}, {} });
+    m_items.push_back({ MenuActionId::DebugRunWithoutDebug, L"Run Without Debugging", L"Ctrl+F5", false, false, false, canRun, {}, {}, MenuIconKind::Run });
 
     // 3. Stop (Shift+F5)
     m_items.push_back({ MenuActionId::DebugStop, L"Stop", L"Shift+F5", false, false, false, (isLiveServerRunning || isDebugActive), {}, {} });
 
     // 4. Restart (Ctrl+Shift+F5)
-    m_items.push_back({ MenuActionId::DebugRestart, L"Restart", L"Ctrl+Shift+F5", false, false, false, (isLiveServerRunning || isDebugActive), {}, {} });
+    m_items.push_back({ MenuActionId::DebugRestart, L"Restart", L"Ctrl+Shift+F5", false, false, false, (isLiveServerRunning || isDebugActive), {}, {}, MenuIconKind::Refresh });
 
     // --- Separator ---
     m_items.push_back({ MenuActionId::None, L"", L"", true, false, false, false, {}, {} });
@@ -164,7 +164,7 @@ void PopupMenu::OpenDebugMenu(float x, float y, const app::AppConfig& config,
     m_items.push_back({ MenuActionId::DebugStepOver, L"Step Over", L"F10", false, false, false, isDebugActive, {}, {} });
     m_items.push_back({ MenuActionId::DebugStepInto, L"Step Into", L"F11", false, false, false, isDebugActive, {}, {} });
     m_items.push_back({ MenuActionId::DebugStepOut, L"Step Out", L"Shift+F11", false, false, false, isDebugActive, {}, {} });
-    m_items.push_back({ MenuActionId::DebugContinue, L"Continue", L"F5", false, false, false, isDebugActive, {}, {} });
+    m_items.push_back({ MenuActionId::DebugContinue, L"Continue", L"F5", false, false, false, isDebugActive, {}, {}, MenuIconKind::Run });
     m_items.push_back({ MenuActionId::DebugPause, L"Pause", L"F6", false, false, false, isDebugActive, {}, {} });
 
     // --- Separator ---
@@ -172,17 +172,17 @@ void PopupMenu::OpenDebugMenu(float x, float y, const app::AppConfig& config,
 
     // 6. Breakpoint actions
     m_items.push_back({ MenuActionId::DebugToggleBreakpoint, L"Toggle Breakpoint", L"F9", false, false, false, true, {}, {} });
-    m_items.push_back({ MenuActionId::DebugConsole, L"Debug Console", L"Ctrl+Shift+Y", false, false, false, true, {}, {} });
+    m_items.push_back({ MenuActionId::DebugConsole, L"Debug Console", L"Ctrl+Shift+Y", false, false, false, true, {}, {}, MenuIconKind::Terminal });
 
     // --- Separator ---
     m_items.push_back({ MenuActionId::None, L"", L"", true, false, false, false, {}, {} });
 
     // 7. Live Server Controls
     if (!isLiveServerRunning) {
-        m_items.push_back({ MenuActionId::DebugStartLiveServer, L"⚡ Start Live Server", L"", false, false, false, true, {}, {} });
+        m_items.push_back({ MenuActionId::DebugStartLiveServer, L"Start Live Server", L"", false, false, false, true, {}, {}, MenuIconKind::Server });
     } else {
-        m_items.push_back({ MenuActionId::DebugStopLiveServer, L"⏹ Stop Live Server", L"", false, false, false, true, {}, {} });
-        m_items.push_back({ MenuActionId::DebugRestartLiveServer, L"↻ Restart Live Server", L"", false, false, false, true, {}, {} });
+        m_items.push_back({ MenuActionId::DebugStopLiveServer, L"Stop Live Server", L"", false, false, false, true, {}, {}, MenuIconKind::Server });
+        m_items.push_back({ MenuActionId::DebugRestartLiveServer, L"Restart Live Server", L"", false, false, false, true, {}, {}, MenuIconKind::Refresh });
     }
 
     const float menuW = config.ScaleF(240.0f);
@@ -237,12 +237,12 @@ void PopupMenu::OpenCodeMenu(float x, float y, const app::AppConfig& config,
     m_items.push_back({ MenuActionId::None,                 L"",                             L"",            true,  false, false, false, {}, {} });
 
     // 6. Symbol Search, References, History & Bookmarks
-    m_items.push_back({ MenuActionId::CodeFindReferences,   L"Find All References",          L"Shift+F12",   false, false, false, hasDoc, {}, {} });
+    m_items.push_back({ MenuActionId::CodeFindReferences,   L"Find All References",          L"Shift+F12",   false, false, false, hasDoc, {}, {}, MenuIconKind::FindReferences });
     m_items.push_back({ MenuActionId::CodeTypeDefinition,   L"Go to Type Definition",        L"",            false, false, false, hasDoc, {}, {} });
-    m_items.push_back({ MenuActionId::CodeTypeHierarchy,    L"Show Type Hierarchy",          L"",            false, false, false, hasDoc, {}, {} });
+    m_items.push_back({ MenuActionId::CodeTypeHierarchy,    L"Show Type Hierarchy",          L"",            false, false, false, hasDoc, {}, {}, MenuIconKind::CallHierarchy });
     m_items.push_back({ MenuActionId::CodeImplementation,   L"Go to Implementation",         L"Ctrl+F12",    false, false, false, hasDoc, {}, {} });
-    m_items.push_back({ MenuActionId::CodeGoToSymbol,       L"Go to Symbol in Editor...",    L"Ctrl+Shift+O",false, false, false, hasDoc, {}, {} });
-    m_items.push_back({ MenuActionId::NavBack,              L"Navigate Back",                L"Alt+Left",    false, false, false, true,   {}, {} });
+    m_items.push_back({ MenuActionId::CodeGoToSymbol,       L"Go to Symbol in Editor...",    L"Ctrl+Shift+O",false, false, false, hasDoc, {}, {}, MenuIconKind::DocumentOutline });
+    m_items.push_back({ MenuActionId::NavBack,              L"Navigate Back",                L"Alt+Left",    false, false, false, true,   {}, {}, MenuIconKind::Undo });
     m_items.push_back({ MenuActionId::NavForward,           L"Navigate Forward",             L"Alt+Right",   false, false, false, true,   {}, {} });
     m_items.push_back({ MenuActionId::ToggleBookmark,       L"Toggle Line Bookmark",         L"Ctrl+Alt+K",  false, false, false, hasDoc, {}, {} });
     m_items.push_back({ MenuActionId::NextBookmark,         L"Next Bookmark",                L"Ctrl+Alt+N",  false, false, false, hasDoc, {}, {} });
@@ -262,8 +262,8 @@ void PopupMenu::OpenToolsMenu(float x, float y, const app::AppConfig& config,
     m_items.clear();
 
     // 1. Build & Test Actions
-    m_items.push_back({ MenuActionId::ToolsBuildProject,        L"Build Project",                 L"Ctrl+Shift+B", false, false, false, true, {}, {} });
-    m_items.push_back({ MenuActionId::ToolsRunTests,            L"Run Verification Tests",        L"Ctrl+Alt+T",   false, false, false, true, {}, {} });
+    m_items.push_back({ MenuActionId::ToolsBuildProject,        L"Build Project",                 L"Ctrl+Shift+B", false, false, false, true, {}, {}, MenuIconKind::TaskRunner });
+    m_items.push_back({ MenuActionId::ToolsRunTests,            L"Run Verification Tests",        L"Ctrl+Alt+T",   false, false, false, true, {}, {}, MenuIconKind::TestExplorer });
 
     // --- Separator ---
     m_items.push_back({ MenuActionId::None,                     L"",                              L"",             true,  false, false, false, {}, {} });
@@ -276,25 +276,25 @@ void PopupMenu::OpenToolsMenu(float x, float y, const app::AppConfig& config,
     m_items.push_back({ MenuActionId::None,                     L"",                              L"",             true,  false, false, false, {}, {} });
 
     // 3. Modals & Palettes
-    m_items.push_back({ MenuActionId::ToolsColorThemePicker,    L"Color Theme Picker...",         L"Ctrl+K Ctrl+T",false, false, false, true, {}, {} });
+    m_items.push_back({ MenuActionId::ToolsColorThemePicker,    L"Color Theme Picker...",         L"Ctrl+K Ctrl+T",false, false, false, true, {}, {}, MenuIconKind::Settings });
     m_items.push_back({ MenuActionId::ToolsKeyboardShortcuts,   L"Keyboard Shortcuts Reference",  L"Ctrl+K Ctrl+S",false, false, false, true, {}, {} });
-    m_items.push_back({ MenuActionId::ToolsCommandPalette,      L"Command Palette / Quick Open...",L"Ctrl+P",      false, false, false, true, {}, {} });
+    m_items.push_back({ MenuActionId::ToolsCommandPalette,      L"Command Palette / Quick Open...",L"Ctrl+P",      false, false, false, true, {}, {}, MenuIconKind::Search });
 
     // --- Separator ---
     m_items.push_back({ MenuActionId::None,                     L"",                              L"",             true,  false, false, false, {}, {} });
 
     // 4. Panel & Server Toggles
     std::wstring termLabel = isTerminalOpen ? L"Close Integrated Terminal" : L"Toggle Integrated Terminal";
-    m_items.push_back({ MenuActionId::ToolsToggleTerminal,      termLabel,                        L"Ctrl+`",       false, false, false, true, {}, {} });
-    m_items.push_back({ MenuActionId::ToolsToggleGitGraph,      L"Open Source Control Git Graph", L"Ctrl+Shift+G", false, false, false, true, {}, {} });
+    m_items.push_back({ MenuActionId::ToolsToggleTerminal,      termLabel,                        L"Ctrl+`",       false, false, false, true, {}, {}, MenuIconKind::Terminal });
+    m_items.push_back({ MenuActionId::ToolsToggleGitGraph,      L"Open Source Control Git Graph", L"Ctrl+Shift+G", false, false, false, true, {}, {}, MenuIconKind::GitBranch });
     std::wstring liveLabel = isLiveServerRunning ? L"Stop Live Server" : L"Start Live Server (HTTP)";
-    m_items.push_back({ MenuActionId::ToolsLiveServerManager,   liveLabel,                        L"Ctrl+Alt+L",   false, false, false, true, {}, {} });
+    m_items.push_back({ MenuActionId::ToolsLiveServerManager,   liveLabel,                        L"Ctrl+Alt+L",   false, false, false, true, {}, {}, MenuIconKind::Server });
 
     // --- Separator ---
     m_items.push_back({ MenuActionId::None,                     L"",                              L"",             true,  false, false, false, {}, {} });
 
     // 5. Diagnostics & Memory Cache
-    m_items.push_back({ MenuActionId::ToolsCleanMemoryCache,    L"Clean Memory Cache & Run GC",   L"",             false, false, false, true, {}, {} });
+    m_items.push_back({ MenuActionId::ToolsCleanMemoryCache,    L"Clean Memory Cache & Run GC",   L"",             false, false, false, true, {}, {}, MenuIconKind::Refresh });
 
     const float toolsMenuW = CalculateOptimalMenuWidth(m_items, config, config.ScaleF(285.0f));
     LayoutMenu(m_items, x, y, toolsMenuW, config, m_mainMenuBounds);
@@ -310,7 +310,7 @@ void PopupMenu::OpenWindowMenu(float x, float y, const app::AppConfig& config,
     m_items.clear();
 
     // 1. Window Creation & Close
-    m_items.push_back({ MenuActionId::WindowNewWindow,          L"New Window",                 L"Ctrl+Shift+N",   false, false, false, true, {}, {} });
+    m_items.push_back({ MenuActionId::WindowNewWindow,          L"New Window",                 L"Ctrl+Shift+N",   false, false, false, true, {}, {}, MenuIconKind::WindowIcon });
     m_items.push_back({ MenuActionId::WindowCloseWindow,        L"Close Window",               L"Alt+F4",         false, false, false, true, {}, {} });
 
     // --- Separator ---
@@ -335,7 +335,7 @@ void PopupMenu::OpenWindowMenu(float x, float y, const app::AppConfig& config,
     // 4. Tab Navigation & Split
     m_items.push_back({ MenuActionId::WindowNextTab,            L"Next Tab",                   L"Ctrl+Tab",       false, false, false, hasDoc, {}, {} });
     m_items.push_back({ MenuActionId::WindowPrevTab,            L"Previous Tab",               L"Ctrl+Shift+Tab", false, false, false, hasDoc, {}, {} });
-    m_items.push_back({ MenuActionId::WindowSplitEditor,        L"Split Editor Right",         L"Ctrl+\\",        false, false, false, hasDoc, {}, {} });
+    m_items.push_back({ MenuActionId::WindowSplitEditor,        L"Split Editor Right",         L"Ctrl+\\",        false, false, false, hasDoc, {}, {}, MenuIconKind::SplitEditor });
     m_items.push_back({ MenuActionId::WindowCloseEditor,        L"Close Active Editor",        L"Ctrl+W",         false, false, false, hasDoc, {}, {} });
     m_items.push_back({ MenuActionId::None,                     L"",                           L"",               true,  false, false, false, {}, {} });
     m_items.push_back({ MenuActionId::WindowNextGroup,          L"Focus Next Editor Group",    L"Ctrl+K Ctrl+Right", false, false, false, true, {}, {} });
@@ -354,10 +354,10 @@ void PopupMenu::OpenHelpMenu(float x, float y, const app::AppConfig& config) {
     m_items.clear();
 
     // 1. Navigation & Interactive Guide
-    m_items.push_back({ MenuActionId::HelpShowAllCommands,    L"Show All Commands",             L"Ctrl+Shift+P",   false, false, false, true, {}, {} });
-    m_items.push_back({ MenuActionId::HelpWelcome,            L"Open Walkthrough...",           L"",               false, false, false, true, {}, {} });
-    m_items.push_back({ MenuActionId::HelpInteractiveGuide,   L"Interactive Guide",             L"",               false, false, false, true, {}, {} });
-    m_items.push_back({ MenuActionId::HelpDocumentation,      L"Documentation",                 L"F1",             false, false, false, true, {}, {} });
+    m_items.push_back({ MenuActionId::HelpShowAllCommands,    L"Show All Commands",             L"Ctrl+Shift+P",   false, false, false, true, {}, {}, MenuIconKind::Search });
+    m_items.push_back({ MenuActionId::HelpWelcome,            L"Open Walkthrough...",           L"",               false, false, false, true, {}, {}, MenuIconKind::Book });
+    m_items.push_back({ MenuActionId::HelpInteractiveGuide,   L"Interactive Guide",             L"",               false, false, false, true, {}, {}, MenuIconKind::Book });
+    m_items.push_back({ MenuActionId::HelpDocumentation,      L"Documentation",                 L"F1",             false, false, false, true, {}, {}, MenuIconKind::Help });
     m_items.push_back({ MenuActionId::HelpKeyboardShortcuts,  L"Keyboard Shortcuts",            L"Ctrl+K Ctrl+S",  false, false, false, true, {}, {} });
 
     // --- Separator ---
@@ -369,6 +369,7 @@ void PopupMenu::OpenHelpMenu(float x, float y, const app::AppConfig& config) {
     showLogsItem.label = L"Show Logs";
     showLogsItem.hasSubmenu = true;
     showLogsItem.isEnabled = true;
+    showLogsItem.icon = MenuIconKind::LogDoc;
     showLogsItem.submenuItems.push_back({ MenuActionId::HelpShowSystemLog,   L"System Log (Today)",        L"", false, false, false, true, {}, {} });
     showLogsItem.submenuItems.push_back({ MenuActionId::HelpShowErrorLog,    L"Error Log (Today)",         L"", false, false, false, true, {}, {} });
     showLogsItem.submenuItems.push_back({ MenuActionId::HelpShowCrashLog,    L"Latest Crash Log",          L"", false, false, false, true, {}, {} });
@@ -430,6 +431,25 @@ void PopupMenu::OpenMoreActionsMenu(float x, float y, const app::AppConfig& conf
     LayoutMenu(m_items, menuX, y, moreMenuW, config, m_mainMenuBounds, clientW, clientH);
 }
 
+void PopupMenu::OpenRunTargetMenu(float x, float y, const app::AppConfig& config,
+                                    int selectedIdx, const std::wstring& activeFileName,
+                                    float clientW, float clientH) {
+    m_isOpen = true;
+    m_hoveredMainIdx = -1;
+    m_activeSubmenuIdx = -1;
+    m_hoveredSubmenuIdx = -1;
+    m_runTargetFileName = activeFileName;
+
+    m_items.clear();
+    std::wstring fileLbl = activeFileName.empty() ? L"Active File" : (L"Active File (" + activeFileName + L")");
+    m_items.push_back({ MenuActionId::RunTargetActiveFile, fileLbl,                    L"Ctrl+F5", false, selectedIdx == 0, false, true, {}, {}, MenuIconKind::ActiveFileIcon });
+    m_items.push_back({ MenuActionId::RunTargetDevServer,  L"Dev Server / Live Preview", L"",        false, selectedIdx == 1, false, true, {}, {}, MenuIconKind::Server });
+    m_items.push_back({ MenuActionId::RunTargetTaskRunner, L"Task Runner (Scripts)",     L"",        false, selectedIdx == 2, false, true, {}, {}, MenuIconKind::TaskRunner });
+
+    const float menuW = CalculateOptimalMenuWidth(m_items, config, config.ScaleF(240.0f));
+    LayoutMenu(m_items, x, y, menuW, config, m_mainMenuBounds, clientW, clientH);
+}
+
 void PopupMenu::OpenEncodingMenu(float x, float y, const app::AppConfig& config,
                                  int currentEncoding, bool isCRLF, bool hasDoc,
                                  float clientW, float clientH) {
@@ -481,25 +501,25 @@ void PopupMenu::BuildEditMenuItems(bool canUndo, bool canRedo, bool hasSelection
     m_items.clear();
 
     // 1. Undo (Ctrl+Z)
-    m_items.push_back({ MenuActionId::EditUndo, L"Undo", L"Ctrl+Z", false, false, false, canUndo, {}, {} });
+    m_items.push_back({ MenuActionId::EditUndo, L"Undo", L"Ctrl+Z", false, false, false, canUndo, {}, {}, MenuIconKind::Undo });
     // 2. Redo (Ctrl+Y)
-    m_items.push_back({ MenuActionId::EditRedo, L"Redo", L"Ctrl+Y", false, false, false, canRedo, {}, {} });
+    m_items.push_back({ MenuActionId::EditRedo, L"Redo", L"Ctrl+Y", false, false, false, canRedo, {}, {}, MenuIconKind::Redo });
 
     // --- Separator ---
     m_items.push_back({ MenuActionId::None, L"", L"", true, false, false, false, {}, {} });
 
     // 3. Cut (Ctrl+X)
-    m_items.push_back({ MenuActionId::EditCut, L"Cut", L"Ctrl+X", false, false, false, true, {}, {} });
+    m_items.push_back({ MenuActionId::EditCut, L"Cut", L"Ctrl+X", false, false, false, true, {}, {}, MenuIconKind::Cut });
     // 4. Copy (Ctrl+C)
-    m_items.push_back({ MenuActionId::EditCopy, L"Copy", L"Ctrl+C", false, false, false, true, {}, {} });
+    m_items.push_back({ MenuActionId::EditCopy, L"Copy", L"Ctrl+C", false, false, false, true, {}, {}, MenuIconKind::Copy });
     // 5. Paste (Ctrl+V)
-    m_items.push_back({ MenuActionId::EditPaste, L"Paste", L"Ctrl+V", false, false, false, true, {}, {} });
+    m_items.push_back({ MenuActionId::EditPaste, L"Paste", L"Ctrl+V", false, false, false, true, {}, {}, MenuIconKind::Paste });
 
     // --- Separator ---
     m_items.push_back({ MenuActionId::None, L"", L"", true, false, false, false, {}, {} });
 
     // 6. Find (Ctrl+F)
-    m_items.push_back({ MenuActionId::EditFind, L"Find", L"Ctrl+F", false, false, false, true, {}, {} });
+    m_items.push_back({ MenuActionId::EditFind, L"Find", L"Ctrl+F", false, false, false, true, {}, {}, MenuIconKind::Search });
     // 7. Replace (Ctrl+H)
     m_items.push_back({ MenuActionId::EditReplace, L"Replace", L"Ctrl+H", false, false, false, true, {}, {} });
 
@@ -507,7 +527,7 @@ void PopupMenu::BuildEditMenuItems(bool canUndo, bool canRedo, bool hasSelection
     m_items.push_back({ MenuActionId::None, L"", L"", true, false, false, false, {}, {} });
 
     // 8. Find in Files (Ctrl+Shift+F)
-    m_items.push_back({ MenuActionId::EditFindInFiles, L"Find in Files", L"Ctrl+Shift+F", false, false, false, true, {}, {} });
+    m_items.push_back({ MenuActionId::EditFindInFiles, L"Find in Files", L"Ctrl+Shift+F", false, false, false, true, {}, {}, MenuIconKind::Search });
     // 9. Replace in Files (Ctrl+Shift+H)
     m_items.push_back({ MenuActionId::EditReplaceInFiles, L"Replace in Files", L"Ctrl+Shift+H", false, false, false, true, {}, {} });
 
@@ -762,9 +782,9 @@ void PopupMenu::BuildFileMenuItems(bool autoSave, bool hasOpenFile, bool isDirty
     m_items.push_back({ MenuActionId::None, L"", L"", true, false, false, false, {}, {} });
 
     // 5. Open File... (Ctrl+O)
-    m_items.push_back({ MenuActionId::OpenFile, L"Open File...", L"Ctrl+O", false, false, false, true, {}, {} });
+    m_items.push_back({ MenuActionId::OpenFile, L"Open File...", L"Ctrl+O", false, false, false, true, {}, {}, MenuIconKind::OpenFile });
     // 6. Open Folder... (Ctrl+K Ctrl+O)
-    m_items.push_back({ MenuActionId::OpenFolder, L"Open Folder...", L"Ctrl+K Ctrl+O", false, false, false, true, {}, {} });
+    m_items.push_back({ MenuActionId::OpenFolder, L"Open Folder...", L"Ctrl+K Ctrl+O", false, false, false, true, {}, {}, MenuIconKind::OpenFolder });
     // 7. Open Workspace from File...
     m_items.push_back({ MenuActionId::OpenWorkspaceFromFile, L"Open Workspace from File...", L"", false, false, false, true, {}, {} });
 
@@ -823,11 +843,11 @@ void PopupMenu::BuildFileMenuItems(bool autoSave, bool hasOpenFile, bool isDirty
     m_items.push_back({ MenuActionId::None, L"", L"", true, false, false, false, {}, {} });
 
     // 12. Save (Ctrl+S) - DISABLED if no file open, or if not dirty!
-    m_items.push_back({ MenuActionId::Save, L"Save", L"Ctrl+S", false, false, false, hasOpenFile && isDirty, {}, {} });
+    m_items.push_back({ MenuActionId::Save, L"Save", L"Ctrl+S", false, false, false, hasOpenFile && isDirty, {}, {}, MenuIconKind::Save });
     // 13. Save As... (Ctrl+Shift+S) - DISABLED if no file open!
     m_items.push_back({ MenuActionId::SaveAs, L"Save As...", L"Ctrl+Shift+S", false, false, false, hasOpenFile, {}, {} });
     // 14. Save All (Ctrl+K S) - DISABLED if no file open, or if not dirty!
-    m_items.push_back({ MenuActionId::SaveAll, L"Save All", L"Ctrl+K S", false, false, false, hasOpenFile && isDirty, {}, {} });
+    m_items.push_back({ MenuActionId::SaveAll, L"Save All", L"Ctrl+K S", false, false, false, hasOpenFile && isDirty, {}, {}, MenuIconKind::Save });
 
     // --- Separator ---
     m_items.push_back({ MenuActionId::None, L"", L"", true, false, false, false, {}, {} });
@@ -854,7 +874,8 @@ void PopupMenu::BuildFileMenuItems(bool autoSave, bool hasOpenFile, bool isDirty
     prefItem.label = L"Preferences";
     prefItem.hasSubmenu = true;
     prefItem.isEnabled = true;
-    prefItem.submenuItems.push_back({ MenuActionId::Settings, L"Settings", L"Ctrl+,", false, false, false, true, {}, {} });
+    prefItem.icon = MenuIconKind::Settings;
+    prefItem.submenuItems.push_back({ MenuActionId::Settings, L"Settings", L"Ctrl+,", false, false, false, true, {}, {}, MenuIconKind::Settings });
     prefItem.submenuItems.push_back({ MenuActionId::KeyboardShortcuts, L"Keyboard Shortcuts", L"Ctrl+K Ctrl+S", false, false, false, true, {}, {} });
     prefItem.submenuItems.push_back({ MenuActionId::UserSnippetsGui, L"Snippet Editor (GUI)", L"", false, false, false, true, {}, {} });
     prefItem.submenuItems.push_back({ MenuActionId::UserSnippets, L"User Snippets (JSON)", L"", false, false, false, true, {}, {} });
@@ -866,7 +887,7 @@ void PopupMenu::BuildFileMenuItems(bool autoSave, bool hasOpenFile, bool isDirty
     m_items.push_back({ MenuActionId::None, L"", L"", true, false, false, false, {}, {} });
 
     // 18. Revert File - DISABLED if no file open, or if not dirty!
-    m_items.push_back({ MenuActionId::RevertFile, L"Revert File", L"", false, false, false, hasOpenFile && isDirty, {}, {} });
+    m_items.push_back({ MenuActionId::RevertFile, L"Revert File", L"", false, false, false, hasOpenFile && isDirty, {}, {}, MenuIconKind::Refresh });
     // 19. Close Editor (Ctrl+F4) - DISABLED if no file open!
     m_items.push_back({ MenuActionId::CloseEditor, L"Close Editor", L"Ctrl+F4", false, false, false, hasOpenFile, {}, {} });
     // 20. Close Folder (Ctrl+K F) - DISABLED if no folder open!
@@ -1146,10 +1167,8 @@ void PopupMenu::RenderMenuPanel(ID2D1RenderTarget* pRT, Theme& theme, const app:
         ID2D1Brush* shortcutBrush = !item.isEnabled ? theme.brushTextMuted.Get() : (isHovered ? theme.brushTextWhite.Get() : theme.brushMenuShortcut.Get());
         ID2D1Brush* glyphBrush = !item.isEnabled ? theme.brushTextMuted.Get() : (isHovered ? theme.brushTextWhite.Get() : theme.brushMenuText.Get());
 
-        // 1. Checkmark (✓) or Menu Item Vector Icon
-        if (item.isChecked) {
-            DrawCheckmark(pRT, item.bounds, glyphBrush);
-        } else if (item.icon != MenuIconKind::None && glyphBrush) {
+        // 1. Menu Item Vector Icon (or Checkmark ✓ when no icon is assigned)
+        if (item.icon != MenuIconKind::None && glyphBrush) {
             const float icoSize = config.ScaleF(16.0f);
             const float icoLeft = item.bounds.left + config.ScaleF(7.0f);
             const float icoTop = (item.bounds.top + item.bounds.bottom - icoSize) * 0.5f;
@@ -1171,8 +1190,33 @@ void PopupMenu::RenderMenuPanel(ID2D1RenderTarget* pRT, Theme& theme, const app:
                 case MenuIconKind::DocumentOutline: m_icons.DrawDocumentOutline(pRT, rcIco, glyphBrush, sw); break;
                 case MenuIconKind::TraceCallPath:   m_icons.DrawTraceCallPath(pRT, rcIco, glyphBrush, sw); break;
                 case MenuIconKind::CodeMetrics:     m_icons.DrawCodeMetrics(pRT, rcIco, glyphBrush, sw); break;
+                case MenuIconKind::OpenFolder:      m_icons.DrawFolder(pRT, rcIco, glyphBrush, false, sw); break;
+                case MenuIconKind::OpenFile:        m_icons.DrawFile(pRT, rcIco, glyphBrush, sw); break;
+                case MenuIconKind::Save:            m_icons.DrawSave(pRT, rcIco, glyphBrush, sw); break;
+                case MenuIconKind::Settings:        m_icons.DrawSettings(pRT, D2D1::RectF(icoLeft - config.ScaleF(3.5f), icoTop - config.ScaleF(3.5f), icoLeft + icoSize + config.ScaleF(3.5f), icoTop + icoSize + config.ScaleF(3.5f)), glyphBrush, sw); break;
+                case MenuIconKind::Refresh:         m_icons.DrawRefreshCw(pRT, rcIco, glyphBrush, sw); break;
+                case MenuIconKind::Undo:            m_icons.DrawReturnBack(pRT, rcIco, glyphBrush, sw); break;
+                case MenuIconKind::Redo:            m_icons.DrawRestart(pRT, rcIco, glyphBrush, sw); break;
+                case MenuIconKind::Cut:             m_icons.DrawScissors(pRT, rcIco, glyphBrush, sw); break;
+                case MenuIconKind::Copy:            m_icons.DrawFiles(pRT, rcIco, glyphBrush, sw); break;
+                case MenuIconKind::Paste:           m_icons.DrawPaste(pRT, rcIco, glyphBrush, sw); break;
+                case MenuIconKind::Search:          m_icons.DrawSearch(pRT, D2D1::RectF(icoLeft - config.ScaleF(3.5f), icoTop - config.ScaleF(3.5f), icoLeft + icoSize + config.ScaleF(3.5f), icoTop + icoSize + config.ScaleF(3.5f)), glyphBrush, sw); break;
+                case MenuIconKind::Terminal:        m_icons.DrawTerminal(pRT, rcIco, glyphBrush, sw); break;
+                case MenuIconKind::Run:             m_icons.DrawRun(pRT, rcIco, glyphBrush, sw); break;
+                case MenuIconKind::Debug:           m_icons.DrawBug(pRT, rcIco, glyphBrush, sw); break;
+                case MenuIconKind::Help:            m_icons.DrawHelp(pRT, rcIco, glyphBrush, sw); break;
+                case MenuIconKind::Server:          m_icons.DrawServer(pRT, rcIco, glyphBrush, sw); break;
+                case MenuIconKind::ActiveFileIcon:
+                    if (!m_runTargetFileName.empty()) {
+                        m_icons.DrawFileIcon(pRT, theme, rcIco, LucideIcons::GetIconTypeForPath(m_runTargetFileName, false, false));
+                    } else {
+                        m_icons.DrawFile(pRT, rcIco, glyphBrush, sw);
+                    }
+                    break;
                 default: break;
             }
+        } else if (item.isChecked) {
+            DrawCheckmark(pRT, item.bounds, glyphBrush);
         }
 
         // 2. Strictly separate columns for Label and Shortcut to guarantee ZERO text layering/overlap
@@ -1473,8 +1517,4 @@ void PopupMenu::OpenTabContextMenu(float x, float y, const app::AppConfig& confi
     m_items.push_back({ MenuActionId::TabCopyPath,         L"Copy Path",                 L"Shift+Alt+C", false, false, false, hasFilePath, {}, {} });
     m_items.push_back({ MenuActionId::TabRevealInExplorer, L"Reveal in File Explorer",   L"Shift+Alt+R", false, false, false, hasFilePath, {}, {} });
 
-    const float menuW = CalculateOptimalMenuWidth(m_items, config, config.ScaleF(245.0f));
-    LayoutMenu(m_items, x, y, menuW, config, m_mainMenuBounds, clientW, clientH);
-}
-
-} // namespace phide::ui
+    const float menuW = CalculateOptimalMenuWidth(m_items, config, config

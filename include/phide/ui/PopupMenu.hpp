@@ -373,7 +373,12 @@ enum class MenuActionId {
 
     // Moved from Activity Rail into More Actions
     ViewApiTester,
-    ViewGraphNetwork
+    ViewGraphNetwork,
+
+    // Run Target Selector Actions
+    RunTargetActiveFile,
+    RunTargetDevServer,
+    RunTargetTaskRunner
 };
 
 enum class MenuIconKind {
@@ -392,7 +397,30 @@ enum class MenuIconKind {
     CallHierarchy,
     DocumentOutline,
     TraceCallPath,
-    CodeMetrics
+    CodeMetrics,
+    OpenFolder,
+    OpenFile,
+    Save,
+    Settings,
+    Refresh,
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    Search,
+    Terminal,
+    Run,
+    Debug,
+    Help,
+    Server,
+    ActiveFileIcon,
+    GitBranch,
+    ExtensionsGrid,
+    SplitEditor,
+    WindowIcon,
+    Book,
+    LogDoc
 };
 
 /**
@@ -518,6 +546,10 @@ public:
      * @param config Application metrics.
      */
     void OpenMoreActionsMenu(float x, float y, const app::AppConfig& config, float clientW = 0.0f, float clientH = 0.0f);
+
+    void OpenRunTargetMenu(float x, float y, const app::AppConfig& config,
+                           int selectedIdx, const std::wstring& activeFileName,
+                           float clientW = 0.0f, float clientH = 0.0f);
 
     /**
      * @brief Opens the Encoding & Line Ending switcher popup above the status bar.
@@ -645,6 +677,7 @@ private:
     int m_hoveredSubmenuIdx = -1;
     int m_activeSubmenu2Idx = -1;
     int m_hoveredSubmenu2Idx = -1;
+    std::wstring m_runTargetFileName;
     LucideIcons m_icons;
 };
 

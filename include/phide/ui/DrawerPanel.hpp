@@ -376,6 +376,7 @@ public:
     void RunGarbageCollection();
     void RunGarbageCollectionAsync();
     void GenerateAiCommitMessage();
+    void StopAiCommitMessageGeneration();
     void SetCommitMessage(const std::wstring& msg) {
         std::lock_guard<std::recursive_mutex> lock(m_gitMutex);
         m_commitMessage = msg;
@@ -1543,6 +1544,10 @@ private:
 
     D2D1_RECT_F m_gitMsgBoxBounds{};
     D2D1_RECT_F m_gitGenerateAiBounds{};
+    std::atomic<bool> m_isGeneratingCommitMsg{false};
+    std::atomic<bool> m_cancelCommitMsgGen{false};
+    std::atomic<uint64_t> m_commitGenToken{0};
+    size_t m_commitGenVariant = 0;
     D2D1_RECT_F m_gitAmendToggleBounds{};
     D2D1_RECT_F m_gitCommitBtnBounds{};
     D2D1_RECT_F m_gitSyncBtnBounds{};

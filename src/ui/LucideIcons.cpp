@@ -263,7 +263,8 @@ void LucideIcons::DrawFiles(ID2D1RenderTarget* pRT, const D2D1_RECT_F& bounds, I
 
     const float bw = bounds.right - bounds.left;
     const float bh = bounds.bottom - bounds.top;
-    const float iconSize = (std::min)(bw, bh) * 0.54f;
+    const float minDim = (std::min)(bw, bh);
+    const float iconSize = (minDim > 28.0f) ? (minDim * 0.54f) : (minDim * 0.88f);
     const float s = iconSize / 24.0f;
     const float ox = bounds.left + (bw - 24.0f * s) / 2.0f;
     const float oy = bounds.top + (bh - 24.0f * s) / 2.0f;
@@ -301,7 +302,8 @@ void LucideIcons::DrawDebug(ID2D1RenderTarget* pRT, const D2D1_RECT_F& bounds, I
 
     const float bw = bounds.right - bounds.left;
     const float bh = bounds.bottom - bounds.top;
-    const float iconSize = (std::min)(bw, bh) * 0.54f;
+    const float minDim = (std::min)(bw, bh);
+    const float iconSize = (minDim > 28.0f) ? (minDim * 0.54f) : (minDim * 0.88f);
     const float s = iconSize / 24.0f;
     const float ox = bounds.left + (bw - 24.0f * s) / 2.0f;
     const float oy = bounds.top + (bh - 24.0f * s) / 2.0f;
@@ -603,7 +605,8 @@ void LucideIcons::DrawTerminalNotebook(ID2D1RenderTarget* pRT, const D2D1_RECT_F
     if (!pRT || !pBrush) return;
     const float bw = bounds.right - bounds.left;
     const float bh = bounds.bottom - bounds.top;
-    const float iconSize = (std::min)(bw, bh) * 0.54f;
+    const float minDim = (std::min)(bw, bh);
+    const float iconSize = (minDim > 28.0f) ? (minDim * 0.54f) : (minDim * 0.88f);
     const float s = iconSize / 24.0f;
     const float ox = bounds.left + (bw - 24.0f * s) / 2.0f;
     const float oy = bounds.top + (bh - 24.0f * s) / 2.0f;
@@ -1517,7 +1520,8 @@ void LucideIcons::DrawExternalLink(ID2D1RenderTarget* pRT, const D2D1_RECT_F& bo
 
     const float bw = bounds.right - bounds.left;
     const float bh = bounds.bottom - bounds.top;
-    const float iconSize = (std::min)(bw, bh) * 0.54f;
+    const float minDim = (std::min)(bw, bh);
+    const float iconSize = (minDim > 28.0f) ? (minDim * 0.54f) : (minDim * 0.88f);
     const float s = iconSize / 24.0f;
     const float ox = bounds.left + (bw - 24.0f * s) / 2.0f;
     const float oy = bounds.top + (bh - 24.0f * s) / 2.0f;
@@ -2706,6 +2710,61 @@ void LucideIcons::DrawCodeMetrics(ID2D1RenderTarget* pRT, const D2D1_RECT_F& bou
         D2D1::RectF(ox + 10.2f * s, oy + 7.5f * s, ox + 13.7f * s, oy + 20.0f * s), 0.9f * s, 0.9f * s), pBrush, strokeWidth);
     pRT->DrawRoundedRectangle(D2D1::RoundedRect(
         D2D1::RectF(ox + 16.0f * s, oy + 4.5f * s, ox + 19.5f * s, oy + 20.0f * s), 0.9f * s, 0.9f * s), pBrush, strokeWidth);
+}
+
+void LucideIcons::DrawSave(ID2D1RenderTarget* pRT, const D2D1_RECT_F& bounds, ID2D1Brush* pBrush, float strokeWidth) const {
+    if (!pRT || !pBrush) return;
+    EnsureStrokeStyle(pRT, const_cast<ComPtr<ID2D1StrokeStyle>&>(m_pStrokeStyle));
+    ID2D1StrokeStyle* st = m_pStrokeStyle.Get();
+    const float bw = bounds.right - bounds.left;
+    const float bh = bounds.bottom - bounds.top;
+    const float iconSize = (std::min)(bw, bh) * 0.85f;
+    const float s = iconSize / 24.0f;
+    const float ox = bounds.left + (bw - 24.0f * s) * 0.5f;
+    const float oy = bounds.top + (bh - 24.0f * s) * 0.5f;
+
+    // Floppy outer chamfered outline
+    pRT->DrawLine(MapPoint(4.0f, 3.5f, ox, oy, s), MapPoint(17.0f, 3.5f, ox, oy, s), pBrush, strokeWidth, st);
+    pRT->DrawLine(MapPoint(17.0f, 3.5f, ox, oy, s), MapPoint(20.5f, 7.0f, ox, oy, s), pBrush, strokeWidth, st);
+    pRT->DrawLine(MapPoint(20.5f, 7.0f, ox, oy, s), MapPoint(20.5f, 20.5f, ox, oy, s), pBrush, strokeWidth, st);
+    pRT->DrawLine(MapPoint(20.5f, 20.5f, ox, oy, s), MapPoint(3.5f, 20.5f, ox, oy, s), pBrush, strokeWidth, st);
+    pRT->DrawLine(MapPoint(3.5f, 20.5f, ox, oy, s), MapPoint(3.5f, 3.5f, ox, oy, s), pBrush, strokeWidth, st);
+    // Top shutter & bottom label
+    pRT->DrawRectangle(D2D1::RectF(ox + 7.5f * s, oy + 3.5f * s, ox + 15.0f * s, oy + 8.5f * s), pBrush, strokeWidth * 0.85f);
+    pRT->DrawRectangle(D2D1::RectF(ox + 7.0f * s, oy + 13.5f * s, ox + 17.0f * s, oy + 20.5f * s), pBrush, strokeWidth * 0.85f);
+}
+
+void LucideIcons::DrawScissors(ID2D1RenderTarget* pRT, const D2D1_RECT_F& bounds, ID2D1Brush* pBrush, float strokeWidth) const {
+    if (!pRT || !pBrush) return;
+    EnsureStrokeStyle(pRT, const_cast<ComPtr<ID2D1StrokeStyle>&>(m_pStrokeStyle));
+    ID2D1StrokeStyle* st = m_pStrokeStyle.Get();
+    const float bw = bounds.right - bounds.left;
+    const float bh = bounds.bottom - bounds.top;
+    const float iconSize = (std::min)(bw, bh) * 0.85f;
+    const float s = iconSize / 24.0f;
+    const float ox = bounds.left + (bw - 24.0f * s) * 0.5f;
+    const float oy = bounds.top + (bh - 24.0f * s) * 0.5f;
+
+    pRT->DrawEllipse(D2D1::Ellipse(MapPoint(6.0f, 6.5f, ox, oy, s), 2.8f * s, 2.8f * s), pBrush, strokeWidth, st);
+    pRT->DrawEllipse(D2D1::Ellipse(MapPoint(6.0f, 17.5f, ox, oy, s), 2.8f * s, 2.8f * s), pBrush, strokeWidth, st);
+    pRT->DrawLine(MapPoint(8.2f, 8.2f, ox, oy, s), MapPoint(20.0f, 19.0f, ox, oy, s), pBrush, strokeWidth, st);
+    pRT->DrawLine(MapPoint(8.2f, 15.8f, ox, oy, s), MapPoint(20.0f, 5.0f, ox, oy, s), pBrush, strokeWidth, st);
+}
+
+void LucideIcons::DrawPaste(ID2D1RenderTarget* pRT, const D2D1_RECT_F& bounds, ID2D1Brush* pBrush, float strokeWidth) const {
+    if (!pRT || !pBrush) return;
+    EnsureStrokeStyle(pRT, const_cast<ComPtr<ID2D1StrokeStyle>&>(m_pStrokeStyle));
+    const float bw = bounds.right - bounds.left;
+    const float bh = bounds.bottom - bounds.top;
+    const float iconSize = (std::min)(bw, bh) * 0.85f;
+    const float s = iconSize / 24.0f;
+    const float ox = bounds.left + (bw - 24.0f * s) * 0.5f;
+    const float oy = bounds.top + (bh - 24.0f * s) * 0.5f;
+
+    pRT->DrawRoundedRectangle(D2D1::RoundedRect(
+        D2D1::RectF(ox + 8.5f * s, oy + 2.5f * s, ox + 15.5f * s, oy + 6.0f * s), 1.0f * s, 1.0f * s), pBrush, strokeWidth);
+    pRT->DrawRoundedRectangle(D2D1::RoundedRect(
+        D2D1::RectF(ox + 4.5f * s, oy + 4.5f * s, ox + 19.5f * s, oy + 21.0f * s), 2.0f * s, 2.0f * s), pBrush, strokeWidth);
 }
 
 } // namespace phide::ui

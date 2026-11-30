@@ -278,12 +278,78 @@ void TitleHeader::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
         }
     }
 
-    // 3b. Render Editor Zoom In / Zoom Out Control Widget ([-] 100% [+]) directly to left of Execution controls (Image 3)
+    // 3a2. Run Target Selector Dropdown directly to the left of Execution controls (fixed width, ellipsis trimming, transparent)
+    std::wstring displayRunLabel = m_runTargetLabel;
+    if (m_selectedRunTargetIdx == 0) {
+        displayRunLabel = m_activeFileName.empty() ? L"No File" : m_activeFileName;
+    }
+    const float runCfgW = config.ScaleF(122.0f);
+    const float runCfgGap = config.ScaleF(6.0f);
+    m_rcRunTarget = D2D1::RectF(
+        rcExecContainer.left - runCfgGap - runCfgW,
+        rcExecContainer.top,
+        rcExecContainer.left - runCfgGap,
+        rcExecContainer.bottom
+    );
+    D2D1_ROUNDED_RECT rrcRunCfg = D2D1::RoundedRect(m_rcRunTarget, 5.0f, 5.0f);
+    if (m_hoveredRunTarget) {
+        pRT->FillRoundedRectangle(rrcRunCfg, theme.brushItemHover.Get());
+    }
+    {
+        ID2D1Brush* pRunCfgBrush = theme.IsDarkMode() ? theme.brushTextWhite.Get() : theme.brushTextPrimary.Get();
+        D2D1_RECT_F rcCfgIco = D2D1::RectF(m_rcRunTarget.left + config.ScaleF(6.0f), m_rcRunTarget.top + config.ScaleF(6.0f),
+                                           m_rcRunTarget.left + config.ScaleF(22.0f), m_rcRunTarget.bottom - config.ScaleF(6.0f));
+        if (m_selectedRunTargetIdx == 1) {
+            m_icons.DrawServer(pRT, rcCfgIco, pRunCfgBrush, 1.3f);
+        } else if (m_selectedRunTargetIdx == 2) {
+            m_icons.DrawTaskRunner(pRT, rcCfgIco, pRunCfgBrush, 1.3f);
+        } else if (!m_activeFileName.empty()) {
+            m_icons.DrawFileIcon(pRT, theme, rcCfgIco, LucideIcons::GetIconTypeForPath(m_activeFileName, false, false));
+        } else {
+            m_icons.DrawFile(pRT, rcCfgIco, pRunCfgBrush, 1.3f);
+        }
+
+        D2D1_RECT_F rcCfgTxt = D2D1::RectF(m_rcRunTarget.left + config.ScaleF(25.0f), m_rcRunTarget.top + config.ScaleF(2.0f),
+                                           m_rcRunTarget.right - config.ScaleF(16.0f), m_rcRunTarget.bottom - config.ScaleF(2.0f));
+        if (theme.fontMenuItem && pRunCfgBrush) {
+            const float txtW = (std::max)(8.0f, rcCfgTxt.right - rcCfgTxt.left);
+            const float txtH = (std::max)(8.0f, rcCfgTxt.bottom - rcCfgTxt.top);
+            bool drewTrimmed = false;
+            if (theme.dwriteFactory) {
+                Microsoft::WRL::ComPtr<IDWriteTextLayout> pRunLay;
+                if (SUCCEEDED(theme.dwriteFactory->CreateTextLayout(
+                        displayRunLabel.c_str(), static_cast<UINT32>(displayRunLabel.length()),
+                        theme.fontMenuItem.Get(), txtW, txtH, &pRunLay)) && pRunLay) {
+                    pRunLay->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                    pRunLay->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                    Microsoft::WRL::ComPtr<IDWriteInlineObject> pEllipsis;
+                    if (SUCCEEDED(theme.dwriteFactory->CreateEllipsisTrimmingSign(theme.fontMenuItem.Get(), &pEllipsis)) && pEllipsis) {
+                        DWRITE_TRIMMING trim{ DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0 };
+                        pRunLay->SetTrimming(&trim, pEllipsis.Get());
+                    }
+                    pRT->DrawTextLayout(D2D1::Point2F(rcCfgTxt.left, rcCfgTxt.top), pRunLay.Get(), pRunCfgBrush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    drewTrimmed = true;
+                }
+            }
+            if (!drewTrimmed) {
+                pRT->DrawText(displayRunLabel.c_str(), static_cast<UINT32>(displayRunLabel.length()),
+                              theme.fontMenuItem.Get(), rcCfgTxt, pRunCfgBrush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+        }
+        // Down chevron
+        const float chCx = m_rcRunTarget.right - config.ScaleF(9.5f);
+        const float chCy = (m_rcRunTarget.top + m_rcRunTarget.bottom) * 0.5f;
+        const float chSz = config.ScaleF(3.2f);
+        pRT->DrawLine(D2D1::Point2F(chCx - chSz, chCy - chSz * 0.4f), D2D1::Point2F(chCx, chCy + chSz * 0.6f), pRunCfgBrush, 1.3f);
+        pRT->DrawLine(D2D1::Point2F(chCx, chCy + chSz * 0.6f), D2D1::Point2F(chCx + chSz, chCy - chSz * 0.4f), pRunCfgBrush, 1.3f);
+    }
+
+    // 3b. Render Editor Zoom In / Zoom Out Control Widget ([-] 100% [+]) directly to left of Run Target pill (Image 3)
     const float zoomBtnW = config.ScaleF(22.0f);
     const float zoomTextW = config.ScaleF(44.0f);
     const float zoomTotalW = zoomBtnW * 2.0f + zoomTextW;
     const float zoomGap = config.ScaleF(10.0f);
-    const float zoomRight = rcExecContainer.left - zoomGap;
+    const float zoomRight = m_rcRunTarget.left - zoomGap;
     const float zoomLeft = zoomRight - zoomTotalW;
     const float zoomTop = execY - config.ScaleF(2.0f);
     const float zoomBottom = execY + execBtnH + config.ScaleF(2.0f);
@@ -1322,6 +1388,19 @@ bool TitleHeader::SetHoveredSettings(bool hovered) noexcept {
     return false;
 }
 
+bool TitleHeader::HitTestRunTarget(POINT pt) const noexcept {
+    return (pt.x >= m_rcRunTarget.left && pt.x <= m_rcRunTarget.right &&
+            pt.y >= m_rcRunTarget.top && pt.y <= m_rcRunTarget.bottom);
+}
+
+bool TitleHeader::SetHoveredRunTarget(bool hovered) noexcept {
+    if (m_hoveredRunTarget != hovered) {
+        m_hoveredRunTarget = hovered;
+        return true;
+    }
+    return false;
+}
+
 bool TitleHeader::HitTestExtensions(POINT pt) const noexcept {
     return (pt.x >= m_rcExtensions.left && pt.x <= m_rcExtensions.right &&
             pt.y >= m_rcExtensions.top && pt.y <= m_rcExtensions.bottom);
@@ -1507,6 +1586,7 @@ LRESULT TitleHeader::HitTestNCHitTest(POINT pt, const app::AppConfig& config) {
     if (PtInRectF(pt, m_rcSplitEditor)) return HTCLIENT;
     if (PtInRectF(pt, m_rcQuickOpen)) return HTCLIENT;
     if (PtInRectF(pt, m_rcSettings)) return HTCLIENT;
+    if (PtInRectF(pt, m_rcRunTarget)) return HTCLIENT;
     if (HitTestExtensions(pt)) return HTCLIENT;
     if (HitTestDatabase(pt)) return HTCLIENT;
     if (HitTestServer(pt)) return HTCLIENT;

@@ -1573,6 +1573,23 @@ public:
     [[nodiscard]] bool GetSplitLockScroll() const noexcept { return m_splitLockScroll; }
     [[nodiscard]] const D2D1_RECT_F& GetSplitLockScrollBtnBounds() const noexcept { return m_rcSplitLockScrollBtn; }
     [[nodiscard]] const D2D1_RECT_F& GetSplitSwapPanesBtnBounds() const noexcept { return m_rcSplitSwapPanesBtn; }
+    bool SetHoveredSplitTrayBtn(POINT pt) noexcept {
+        int next = -1;
+        if (m_rcSplitLockScrollBtn.right > m_rcSplitLockScrollBtn.left &&
+            pt.x >= m_rcSplitLockScrollBtn.left && pt.x <= m_rcSplitLockScrollBtn.right &&
+            pt.y >= m_rcSplitLockScrollBtn.top && pt.y <= m_rcSplitLockScrollBtn.bottom) {
+            next = 0;
+        } else if (m_rcSplitSwapPanesBtn.right > m_rcSplitSwapPanesBtn.left &&
+                   pt.x >= m_rcSplitSwapPanesBtn.left && pt.x <= m_rcSplitSwapPanesBtn.right &&
+                   pt.y >= m_rcSplitSwapPanesBtn.top && pt.y <= m_rcSplitSwapPanesBtn.bottom) {
+            next = 1;
+        }
+        if (next != m_hoveredSplitTrayBtn) {
+            m_hoveredSplitTrayBtn = next;
+            return true;
+        }
+        return false;
+    }
 
     InlineFindBarState& GetFindBar() noexcept { return m_findBar; }
     const InlineFindBarState& GetFindBar() const noexcept { return m_findBar; }
@@ -1733,6 +1750,7 @@ private:
     bool m_splitLockScroll = false;
     D2D1_RECT_F m_rcSplitLockScrollBtn{};
     D2D1_RECT_F m_rcSplitSwapPanesBtn{};
+    int m_hoveredSplitTrayBtn = -1;
 
     // #28 Test Explorer state
     std::vector<phide::dev::TestItem> m_testItems;

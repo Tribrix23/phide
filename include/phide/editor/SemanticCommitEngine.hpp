@@ -19,7 +19,7 @@ public:
      * @param diffOutput Standard git diff output (diff -U1 / diff --cached).
      * @return Synthesized conventional commit message (e.g. "feat(Test): update JSX render return in Test component").
      */
-    static std::wstring Generate(const std::vector<GitChangeInfo>& changes, const std::wstring& diffOutput);
+    static std::wstring Generate(const std::vector<GitChangeInfo>& changes, const std::wstring& diffOutput, size_t variantSeed = 0);
 };
 
 } // namespace phide::editor
