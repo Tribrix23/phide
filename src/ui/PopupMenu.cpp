@@ -598,9 +598,9 @@ void PopupMenu::BuildViewMenuItems(const app::AppConfig& config, bool isSidebarO
     m_items.clear();
 
     // 1. Command Palette... (Ctrl+Shift+P)
-    m_items.push_back({ MenuActionId::CommandPalette, L"Command Palette...", L"Ctrl+Shift+P", false, false, false, true, {}, {} });
+    m_items.push_back({ MenuActionId::CommandPalette, L"Command Palette...", L"Ctrl+Shift+P", false, false, false, true, {}, {}, MenuIconKind::Search });
     // 2. Open View...
-    m_items.push_back({ MenuActionId::OpenView,       L"Open View...",       L"",             false, false, false, true, {}, {} });
+    m_items.push_back({ MenuActionId::OpenView,       L"Open View...",       L"",             false, false, false, true, {}, {}, MenuIconKind::WindowIcon });
 
     // --- Separator ---
     m_items.push_back({ MenuActionId::None,           L"",                   L"",             true,  false, false, false, {}, {} });
@@ -1517,4 +1517,8 @@ void PopupMenu::OpenTabContextMenu(float x, float y, const app::AppConfig& confi
     m_items.push_back({ MenuActionId::TabCopyPath,         L"Copy Path",                 L"Shift+Alt+C", false, false, false, hasFilePath, {}, {} });
     m_items.push_back({ MenuActionId::TabRevealInExplorer, L"Reveal in File Explorer",   L"Shift+Alt+R", false, false, false, hasFilePath, {}, {} });
 
-    const float menuW = CalculateOptimalMenuWidth(m_items, config, config
+    const float menuW = CalculateOptimalMenuWidth(m_items, config, config.ScaleF(245.0f));
+    LayoutMenu(m_items, x, y, menuW, config, m_mainMenuBounds, clientW, clientH);
+}
+
+} // namespace phide::ui
