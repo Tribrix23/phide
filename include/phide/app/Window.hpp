@@ -1348,6 +1348,7 @@ private:
     void ToggleProblemsPanel(bool forceOpen = false);
     void CloseProblemsPanel();
     void SwitchBottomDockToTerminal();
+    void ToggleBottomDebugPanel();
     void RebuildProblemsCache();
     void NavigateNextProblem(bool backward = false);
     void ApplyQuickFixForProblem(const editor::ProblemEntry& prob);
@@ -1358,6 +1359,143 @@ private:
     bool HandleProblemsPanelMouseWheel(POINT pt, short delta);
     bool HandleProblemsPanelChar(wchar_t ch);
     bool HandleProblemsPanelKeyDown(WPARAM vk);
+
+    // --- Bottom Remote Explorer Panel (JetBrains-tier bottom tool window) ---
+    bool m_bottomRemoteActive = false;
+    float m_remotePanelHeight = 236.0f;
+    bool m_isResizingRemotePanel = false;
+    int m_remoteFilterTab = 0; // 0 = All, 1 = SSH, 2 = Dev Containers, 3 = WSL
+    float m_remoteScrollY = 0.0f;
+    float m_remoteMaxScrollY = 0.0f;
+    D2D1_RECT_F m_rcRemotePanel{};
+    D2D1_RECT_F m_rcRemoteResizeBorder{};
+    D2D1_RECT_F m_rcRemoteCloseBtn{};
+    D2D1_RECT_F m_rcRemoteOpenWinBtn{};
+    D2D1_RECT_F m_rcRemoteRefreshBtn{};
+    D2D1_RECT_F m_rcRemoteFilterTabs[4]{};
+    struct BottomRemoteHitZone {
+        enum class Kind {
+            OpenSshConfig,
+            SetupSshKey,
+            OpenDevContainer,
+            InstallWsl,
+            ConnectSsh,
+            AttachContainer,
+            ConnectWsl,
+            OpenWslFolder
+        };
+        Kind kind{};
+        int index = -1;
+        D2D1_RECT_F bounds{};
+    };
+    std::vector<BottomRemoteHitZone> m_remoteHitZones;
+    int m_hoveredRemoteZoneIdx = -1;
+    [[nodiscard]] bool IsBottomRemoteVisible() const noexcept {
+        if (m_activeFloatingWindow) return false;
+        return !m_config.zenMode && m_bottomRemoteActive;
+    }
+    void ToggleBottomRemotePanel(bool forceOpen = false);
+    void RenderBottomRemotePanel(ID2D1RenderTarget* pRT, float clientW, float clientH, float statusBarH, float railLeft);
+    bool HandleBottomRemoteMouseDown(POINT pt);
+    bool HandleBottomRemoteMouseMove(POINT pt);
+    bool HandleBottomRemoteMouseWheel(POINT pt, short delta);
+
+    // --- Bottom Logcat Panel (Android Studio-style live log stream) ---
+    bool m_bottomLogcatActive = false;
+    float m_logcatPanelHeight = 236.0f;
+    bool m_isResizingLogcatPanel = false;
+    float m_logcatScrollY = 0.0f;
+    float m_logcatMaxScrollY = 0.0f;
+    bool m_logcatAutoScroll = true;
+    int m_logcatMinLevel = 0; // 0=All/Debug, 1=Info, 2=Warn, 3=Error
+    int m_logcatCategoryFilter = -1; // -1=All, else LogCategory
+    std::wstring m_logcatFilterQuery;
+    bool m_logcatFilterFocused = false;
+    D2D1_RECT_F m_rcLogcatPanel{};
+    D2D1_RECT_F m_rcLogcatResizeBorder{};
+    D2D1_RECT_F m_rcLogcatCloseBtn{};
+    D2D1_RECT_F m_rcLogcatClearBtn{};
+    D2D1_RECT_F m_rcLogcatAutoScrollBtn{};
+    D2D1_RECT_F m_rcLogcatFilterBox{};
+    D2D1_RECT_F m_rcLogcatCatChip{};
+    D2D1_RECT_F m_rcLogcatLvlChips[4]{};
+    [[nodiscard]] bool IsBottomLogcatVisible() const noexcept {
+        if (m_activeFloatingWindow) return false;
+        return !m_config.zenMode && m_bottomLogcatActive;
+    }
+    void ToggleBottomLogcatPanel(bool forceOpen = false);
+    void RenderBottomLogcatPanel(ID2D1RenderTarget* pRT, float clientW, float clientH, float statusBarH, float railLeft);
+    bool HandleBottomLogcatMouseDown(POINT pt);
+    bool HandleBottomLogcatMouseWheel(POINT pt, short delta);
+    bool HandleBottomLogcatChar(wchar_t ch);
+    bool HandleBottomLogcatKeyDown(WPARAM vk);
+
+    // --- Lower-Right Notification Toast Cards (JetBrains/Android Studio style) ---
+    struct IdeNotificationCard {
+        uint64_t id = 0;
+        int kind = 0; // 0=Info, 1=Warn, 2=Error, 3=Success
+        std::wstring title;
+        std::wstring body;
+        std::wstring action1Label;
+        std::function<void()> action1;
+        std::wstring action2Label;
+        std::function<void()> action2;
+        ULONGLONG createdAtMs = 0;
+        D2D1_RECT_F cardBounds{};
+        D2D1_RECT_F closeBounds{};
+        D2D1_RECT_F action1Bounds{};
+        D2D1_RECT_F action2Bounds{};
+    };
+    std::vector<IdeNotificationCard> m_notifications;
+    uint64_t m_nextNotificationId = 1;
+    void PushNotification(int kind, const std::wstring& title, const std::wstring& body,
+                          const std::wstring& act1Lbl = L"", std::function<void()> act1 = nullptr,
+                          const std::wstring& act2Lbl = L"", std::function<void()> act2 = nullptr);
+    void DismissNotification(uint64_t id);
+    void RenderNotifications(ID2D1RenderTarget* pRT, float clientW, float clientH, float statusBarH);
+    bool HandleNotificationMouseDown(POINT pt);
+
+    // --- Merge Conflicts Popup Modal & 3-Way Merge Revisions Modal ---
+    bool m_showConflictsModal = false;
+    D2D1_RECT_F m_rcConflictsModal{};
+    D2D1_RECT_F m_rcConflictsCloseBtn{};
+    D2D1_RECT_F m_rcConflictsResolveSimpleBtn{};
+    D2D1_RECT_F m_rcConflictsAcceptFinishBtn{};
+    D2D1_RECT_F m_rcConflictsResolveManualBtn{};
+    struct ConflictModalRowHit {
+        std::wstring filePath;
+        D2D1_RECT_F rowBounds{};
+        D2D1_RECT_F acceptYoursBounds{};
+        D2D1_RECT_F acceptTheirsBounds{};
+    };
+    std::vector<ConflictModalRowHit> m_conflictModalRows;
+    int m_selectedConflictRow = 0;
+    void OpenConflictsModal();
+    void RenderConflictsModal(ID2D1RenderTarget* pRT, float clientW, float clientH);
+    bool HandleConflictsModalMouseDown(POINT pt);
+
+    bool m_showMerge3WayModal = false;
+    std::wstring m_merge3WayFilePath;
+    D2D1_RECT_F m_rcMerge3WayModal{};
+    D2D1_RECT_F m_rcMerge3WayAcceptLeft{};
+    D2D1_RECT_F m_rcMerge3WayAcceptRight{};
+    D2D1_RECT_F m_rcMerge3WayApply{};
+    D2D1_RECT_F m_rcMerge3WayCancel{};
+    void OpenMerge3WayModal(const std::wstring& filePath);
+    void RenderMerge3WayModal(ID2D1RenderTarget* pRT, float clientW, float clientH);
+    bool HandleMerge3WayModalMouseDown(POINT pt);
+
+    // --- Project Structure Modal (opened from config gutter gear or menu) ---
+    bool m_showProjectStructureModal = false;
+    int m_projectStructureTab = 0; // 0=Project, 1=SDK/Runtime, 2=Environment, 3=Directories
+    D2D1_RECT_F m_rcProjStructModal{};
+    D2D1_RECT_F m_rcProjStructClose{};
+    D2D1_RECT_F m_rcProjStructOk{};
+    D2D1_RECT_F m_rcProjStructCancel{};
+    D2D1_RECT_F m_rcProjStructTabs[4]{};
+    void OpenProjectStructureModal();
+    void RenderProjectStructureModal(ID2D1RenderTarget* pRT, float clientW, float clientH);
+    bool HandleProjectStructureModalMouseDown(POINT pt);
 
     // --- #26-#30 Dev Workflow Integration (DAP / Tasks DAG / Test Explorer / Conditional BPs) ---
     enum class InlinePromptMode {
@@ -1537,6 +1675,12 @@ private:
         if (m_activeFloatingWindow) return 0.0f;
         if (IsBottomProblemsVisible()) {
             return (std::clamp)(m_problemsPanelHeight, m_config.ScaleF(130.0f), (std::max)(m_config.ScaleF(150.0f), clientH * 0.55f));
+        }
+        if (IsBottomRemoteVisible()) {
+            return (std::clamp)(m_remotePanelHeight, m_config.ScaleF(150.0f), (std::max)(m_config.ScaleF(170.0f), clientH * 0.55f));
+        }
+        if (IsBottomLogcatVisible()) {
+            return (std::clamp)(m_logcatPanelHeight, m_config.ScaleF(150.0f), (std::max)(m_config.ScaleF(170.0f), clientH * 0.55f));
         }
         return GetCurrentTerminalHeight(clientH);
     }

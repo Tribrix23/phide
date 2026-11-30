@@ -450,6 +450,20 @@ public:
     void SetOnMinimize(std::function<void()> cb) { m_onMinimize = std::move(cb); }
     void SetOnOpenSettings(std::function<void()> cb) { m_onOpenSettings = std::move(cb); }
     void SetOnMoveToPosition(std::function<void(int)> cb) { m_onMoveToPosition = std::move(cb); }
+    [[nodiscard]] bool IsDebugConsoleActive() const noexcept {
+        if (!m_isOpen || m_activeTabIdx < 0 || m_activeTabIdx >= static_cast<int>(m_tabs.size())) return false;
+        const auto& t = m_tabs[m_activeTabIdx];
+        return t && t->shellType == TerminalShellType::DebugConsole;
+    }
+    void SetDebugLauncherCallbacks(
+        std::function<void(std::vector<phide::dev::LaunchConfig>& outConfigs, size_t& outSelectedIdx)> fetchConfigs,
+        std::function<void(int cfgIdx)> onStartDebug,
+        std::function<void()> onOpenLaunchJson
+    ) {
+        m_fetchLaunchConfigs = std::move(fetchConfigs);
+        m_onStartDebug = std::move(onStartDebug);
+        m_onOpenLaunchJson = std::move(onOpenLaunchJson);
+    }
     [[nodiscard]] bool IsToolbarVisible() const noexcept { return m_showToolbar; }
     void SetToolbarVisible(bool v) noexcept { m_showToolbar = v; }
     [[nodiscard]] const std::vector<D2D1_RECT_F>& GetOptionsItemBounds() const noexcept { return m_optionsItemBounds; }
@@ -798,6 +812,10 @@ private:
     D2D1_RECT_F m_dbgFilterAllBounds{};
     D2D1_RECT_F m_dbgFilterInfoBounds{};
     D2D1_RECT_F m_dbgFilterErrorsBounds{};
+    D2D1_RECT_F m_dbgFilterInputBounds{};
+    bool m_dbgFilterInputFocused = false;
+    std::wstring m_dbgFilterQuery;
+    D2D1_RECT_F m_dbgEvalBarBounds{};
     D2D1_RECT_F m_clearConsoleBtnBounds{};
     bool m_hoverClearConsole = false;
     mutable std::vector<TerminalUrlHit> m_visibleUrls;
@@ -830,6 +848,32 @@ private:
     std::vector<DebugInspectorWatchDelHit> m_debugWatchDelHits;
     void RenderDebugInspector(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfig& config,
                               const D2D1_RECT_F& inspectorBounds);
+    void RenderDebugActionRail(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfig& config,
+                               const D2D1_RECT_F& railBounds);
+    std::function<void(std::vector<phide::dev::LaunchConfig>&, size_t&)> m_fetchLaunchConfigs;
+    std::function<void(int)> m_onStartDebug;
+    std::function<void()> m_onOpenLaunchJson;
+    size_t m_selectedLaunchConfigIdx = 0;
+    D2D1_RECT_F m_dbgRailBounds{};
+    D2D1_RECT_F m_dbgRailStartBounds{};
+    D2D1_RECT_F m_dbgRailStopBounds{};
+    D2D1_RECT_F m_dbgRailContBounds{};
+    D2D1_RECT_F m_dbgRailPauseBounds{};
+    D2D1_RECT_F m_dbgRailOverBounds{};
+    D2D1_RECT_F m_dbgRailIntoBounds{};
+    D2D1_RECT_F m_dbgRailOutBounds{};
+    D2D1_RECT_F m_dbgRailConfigBounds{};
+    int m_hoveredDbgRailBtn = -1;
+    D2D1_RECT_F m_dbgStartBtnBounds{};
+    D2D1_RECT_F m_dbgConfigChipBounds{};
+    bool m_dbgSecVarsOpen = true;
+    bool m_dbgSecWatchOpen = true;
+    bool m_dbgSecStackOpen = true;
+    bool m_dbgSecBpsOpen = true;
+    D2D1_RECT_F m_dbgSecVarsHdrBounds{};
+    D2D1_RECT_F m_dbgSecWatchHdrBounds{};
+    D2D1_RECT_F m_dbgSecStackHdrBounds{};
+    D2D1_RECT_F m_dbgSecBpsHdrBounds{};
     std::function<void(const std::wstring&)> m_onLiveServerTabClosed;
     std::function<void(const std::wstring&, const std::wstring&)> m_onServerError;
     std::function<void(const std::wstring&, int, const std::wstring&, const std::wstring&)> m_onExecutionError;

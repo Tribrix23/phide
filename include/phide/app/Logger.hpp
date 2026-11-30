@@ -143,6 +143,16 @@ public:
     /** @brief Writes a crash report synchronously without terminating (for automated tests). */
     std::wstring WriteSyntheticCrashReportForTest(const wchar_t* reason);
 
+    struct RecentLogEntry {
+        std::wstring timestamp;
+        uint32_t tid = 0;
+        LogCategory category = LogCategory::System;
+        LogLevel level = LogLevel::Info;
+        std::wstring message;
+    };
+    void CopyRecentLogs(std::vector<RecentLogEntry>& out) const;
+    void ClearRecentLogs();
+
 private:
     Logger();
     ~Logger();

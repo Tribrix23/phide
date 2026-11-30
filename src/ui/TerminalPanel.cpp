@@ -3439,11 +3439,14 @@ void TerminalPanel::RenderHeader(ID2D1RenderTarget* pRT, Theme& theme, const app
 
     float curX = x + (cornerRadius > 0.0f ? config.ScaleF(18.0f) : config.ScaleF(12.0f));
 
-    // "Terminal" Title Label (Image 1)
-    D2D1_RECT_F rcTitle = D2D1::RectF(curX, y, curX + config.ScaleF(60.0f), y + h);
-    pRT->DrawText(L"Terminal", 8, theme.fontButtonCenter.Get() ? theme.fontButtonCenter.Get() : theme.fontMenuItem.Get(),
+    // "Debug" or "Terminal" Title Label
+    const bool isDbgHdr = IsDebugConsoleActive();
+    const wchar_t* hdrLbl = isDbgHdr ? L"Debug" : L"Terminal";
+    const UINT32 hdrLen = isDbgHdr ? 5u : 8u;
+    D2D1_RECT_F rcTitle = D2D1::RectF(curX, y, curX + config.ScaleF(isDbgHdr ? 48.0f : 60.0f), y + h);
+    pRT->DrawText(hdrLbl, hdrLen, theme.fontButtonCenter.Get() ? theme.fontButtonCenter.Get() : theme.fontMenuItem.Get(),
                   rcTitle, theme.brushTextPrimary.Get());
-    curX += config.ScaleF(68.0f);
+    curX += config.ScaleF(isDbgHdr ? 54.0f : 68.0f);
 
     float btnSize = config.ScaleF(20.0f);
     float btnY = y + (h - btnSize) / 2.0f;
@@ -3806,13 +3809,26 @@ void TerminalPanel::RenderSinglePane(ID2D1RenderTarget* pRT, Theme& theme, const
 
     D2D1_RECT_F bounds = fullBounds;
     D2D1_RECT_F inspectorBounds{};
-    bool showInspector = (tab->shellType == TerminalShellType::DebugConsole) &&
-                         ((fullBounds.right - fullBounds.left) >= config.ScaleF(520.0f));
+    D2D1_RECT_F railBounds{};
+    const bool isDbgTab = (tab->shellType == TerminalShellType::DebugConsole);
+    if (isDbgTab && (fullBounds.right - fullBounds.left) >= config.ScaleF(200.0f)) {
+        float railW = config.ScaleF(34.0f);
+        railBounds = D2D1::RectF(fullBounds.left, fullBounds.top, fullBounds.left + railW, fullBounds.bottom);
+        bounds.left = railBounds.right;
+        RenderDebugActionRail(pRT, theme, config, railBounds);
+    } else if (isDbgTab) {
+        m_dbgRailBounds = {};
+    }
+    if (!isDbgTab) {
+        m_dbgRailBounds = {};
+        m_debugInspectorBounds = {};
+    }
+    bool showInspector = isDbgTab && ((bounds.right - bounds.left) >= config.ScaleF(460.0f));
     if (showInspector) {
-        float inspW = (std::clamp)((fullBounds.right - fullBounds.left) * 0.44f, config.ScaleF(230.0f), config.ScaleF(420.0f));
-        inspectorBounds = D2D1::RectF(fullBounds.right - inspW, fullBounds.top, fullBounds.right, fullBounds.bottom);
-        bounds.right = inspectorBounds.left - 1.0f;
-    } else if (tab->shellType == TerminalShellType::DebugConsole) {
+        float inspW = (std::clamp)((bounds.right - bounds.left) * 0.38f, config.ScaleF(230.0f), config.ScaleF(430.0f));
+        inspectorBounds = D2D1::RectF(bounds.left, bounds.top, bounds.left + inspW, bounds.bottom);
+        bounds.left = inspectorBounds.right + 1.0f;
+    } else if (isDbgTab) {
         m_debugInspectorBounds = {};
     }
 
@@ -3871,18 +3887,30 @@ void TerminalPanel::RenderSinglePane(ID2D1RenderTarget* pRT, Theme& theme, const
                       D2D1::Point2F(bounds.right, bounds.top + debugBarH),
                       theme.brushBorderSubtle.Get(), 0.8f);
 
+        IDWriteTextFormat* uiFmt = theme.fontMenuItem ? theme.fontMenuItem.Get() : theme.fontBody.Get();
         // Filter search input
-        float filterW = config.ScaleF(140.0f);
+        float filterW = config.ScaleF(156.0f);
         D2D1_ROUNDED_RECT rrcFilter = D2D1::RoundedRect(
             D2D1::RectF(bounds.left + config.ScaleF(10.0f), bounds.top + config.ScaleF(3.0f),
                         bounds.left + config.ScaleF(10.0f) + filterW, bounds.top + debugBarH - config.ScaleF(3.0f)),
-            3.0f, 3.0f);
-        pRT->DrawRoundedRectangle(rrcFilter, theme.brushBorderSubtle.Get(), 0.8f);
-        std::wstring filterPlaceholder = L"🔍 Filter output...";
-        pRT->DrawText(filterPlaceholder.c_str(), static_cast<UINT32>(filterPlaceholder.length()),
-                      theme.fontHint.Get(),
-                      D2D1::RectF(rrcFilter.rect.left + 6.0f, rrcFilter.rect.top + 2.0f, rrcFilter.rect.right - 4.0f, rrcFilter.rect.bottom),
-                      theme.brushTextMuted.Get());
+            4.0f, 4.0f);
+        m_dbgFilterInputBounds = rrcFilter.rect;
+        if (m_dbgFilterInputFocused && theme.brushBrandAccent) {
+            pRT->DrawRoundedRectangle(rrcFilter, theme.brushBrandAccent.Get(), 1.1f);
+        } else {
+            pRT->DrawRoundedRectangle(rrcFilter, theme.brushBorderSubtle.Get(), 0.8f);
+        }
+        std::wstring filterText = m_dbgFilterQuery.empty()
+            ? (m_dbgFilterInputFocused ? L"|" : L"Filter output...")
+            : (m_dbgFilterInputFocused ? (m_dbgFilterQuery + L"|") : m_dbgFilterQuery);
+        if (uiFmt) {
+            pRT->DrawText(filterText.c_str(), static_cast<UINT32>(filterText.length()),
+                          uiFmt,
+                          D2D1::RectF(rrcFilter.rect.left + config.ScaleF(8.0f), rrcFilter.rect.top + config.ScaleF(2.0f),
+                                      rrcFilter.rect.right - config.ScaleF(6.0f), rrcFilter.rect.bottom),
+                          m_dbgFilterQuery.empty() ? theme.brushTextMuted.Get() : theme.brushTextPrimary.Get(),
+                          D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
 
         // Category chips: All (●), Info, Errors (dynamic live count + clickable filter)
         size_t dbgErrorCount = 0;
@@ -3895,20 +3923,23 @@ void TerminalPanel::RenderSinglePane(ID2D1RenderTarget* pRT, Theme& theme, const
         }
         std::wstring errChipLabel = L"Errors (" + std::to_wstring(dbgErrorCount) + L")";
 
-        float chipX = bounds.left + config.ScaleF(160.0f);
+        float chipX = rrcFilter.rect.right + config.ScaleF(10.0f);
         auto drawChip = [&](const std::wstring& txt, D2D1_COLOR_F dotCol, bool active, D2D1_RECT_F& outBounds) {
-            float cW = config.ScaleF(static_cast<float>(txt.length() * 7 + 16));
+            float cW = config.ScaleF(static_cast<float>(txt.length() * 6.8f + 22.0f));
             D2D1_RECT_F rcChip = D2D1::RectF(chipX, bounds.top + config.ScaleF(3.0f), chipX + cW, bounds.top + debugBarH - config.ScaleF(3.0f));
             outBounds = rcChip;
             if (active) {
-                pRT->FillRoundedRectangle(D2D1::RoundedRect(rcChip, 3.0f, 3.0f), theme.brushTreeSelected.Get());
+                pRT->FillRoundedRectangle(D2D1::RoundedRect(rcChip, 4.0f, 4.0f), theme.brushTreeSelected.Get());
             }
             Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> dotBrush;
             pRT->CreateSolidColorBrush(dotCol, &dotBrush);
-            pRT->FillEllipse(D2D1::Ellipse(D2D1::Point2F(chipX + 7.0f, bounds.top + debugBarH / 2.0f), 2.5f, 2.5f), dotBrush.Get());
-            pRT->DrawText(txt.c_str(), static_cast<UINT32>(txt.length()), theme.fontHint.Get(),
-                          D2D1::RectF(chipX + 13.0f, rcChip.top + 2.0f, rcChip.right, rcChip.bottom),
-                          active ? theme.brushTextWhite.Get() : theme.brushTextSecondary.Get());
+            pRT->FillEllipse(D2D1::Ellipse(D2D1::Point2F(chipX + config.ScaleF(8.0f), bounds.top + debugBarH / 2.0f), 2.5f, 2.5f), dotBrush.Get());
+            if (uiFmt) {
+                pRT->DrawText(txt.c_str(), static_cast<UINT32>(txt.length()), uiFmt,
+                              D2D1::RectF(chipX + config.ScaleF(15.0f), rcChip.top + config.ScaleF(2.0f), rcChip.right - config.ScaleF(4.0f), rcChip.bottom),
+                              active ? theme.brushTextWhite.Get() : theme.brushTextSecondary.Get(),
+                              D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
             chipX += cW + config.ScaleF(6.0f);
         };
         drawChip(L"All", D2D1::ColorF(0.35f, 0.82f, 0.98f), m_debugConsoleFilterMode == 0, m_dbgFilterAllBounds);
@@ -3916,37 +3947,50 @@ void TerminalPanel::RenderSinglePane(ID2D1RenderTarget* pRT, Theme& theme, const
         drawChip(errChipLabel, D2D1::ColorF(0.92f, 0.35f, 0.35f), m_debugConsoleFilterMode == 2, m_dbgFilterErrorsBounds);
 
         // Clear console button on right
-        float clrW = config.ScaleF(100.0f);
+        float clrW = config.ScaleF(108.0f);
         m_clearConsoleBtnBounds = D2D1::RectF(bounds.right - clrW - config.ScaleF(10.0f), bounds.top + config.ScaleF(3.0f),
                                              bounds.right - config.ScaleF(10.0f), bounds.top + debugBarH - config.ScaleF(3.0f));
         if (m_hoverClearConsole) {
-            pRT->FillRoundedRectangle(D2D1::RoundedRect(m_clearConsoleBtnBounds, 3.0f, 3.0f), theme.brushItemHover.Get());
+            pRT->FillRoundedRectangle(D2D1::RoundedRect(m_clearConsoleBtnBounds, 4.0f, 4.0f), theme.brushItemHover.Get());
         }
-        std::wstring clrText = L"⊘ Clear Console";
-        pRT->DrawText(clrText.c_str(), static_cast<UINT32>(clrText.length()), theme.fontHint.Get(),
-                      D2D1::RectF(m_clearConsoleBtnBounds.left + 4.0f, m_clearConsoleBtnBounds.top + 2.0f, m_clearConsoleBtnBounds.right, m_clearConsoleBtnBounds.bottom),
-                      m_hoverClearConsole ? theme.brushTextWhite.Get() : theme.brushTextSecondary.Get());
+        std::wstring clrText = L"Clear Console";
+        if (uiFmt) {
+            pRT->DrawText(clrText.c_str(), static_cast<UINT32>(clrText.length()), uiFmt,
+                          D2D1::RectF(m_clearConsoleBtnBounds.left + config.ScaleF(8.0f), m_clearConsoleBtnBounds.top + config.ScaleF(2.0f),
+                                      m_clearConsoleBtnBounds.right - config.ScaleF(6.0f), m_clearConsoleBtnBounds.bottom),
+                          m_hoverClearConsole ? theme.brushTextWhite.Get() : theme.brushTextSecondary.Get(),
+                          D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
     } else {
         m_clearConsoleBtnBounds = {};
         m_dbgFilterAllBounds = {};
         m_dbgFilterInfoBounds = {};
         m_dbgFilterErrorsBounds = {};
+        m_dbgFilterInputBounds = {};
+        m_dbgEvalBarBounds = {};
     }
 
     float availableH = (bounds.bottom - bounds.top) - padY - padBottom;
     float maxVisibleLines = availableH > 0.0f ? (availableH / lineH) : 1.0f;
 
     std::vector<size_t> displayLineIndices;
-    if (isDebugConsole && m_debugConsoleFilterMode != 0) {
+    if (isDebugConsole && (m_debugConsoleFilterMode != 0 || !m_dbgFilterQuery.empty())) {
+        std::wstring qLower = m_dbgFilterQuery;
+        for (auto& ch : qLower) ch = static_cast<wchar_t>(towlower(ch));
         displayLineIndices.reserve(tab->lines.size());
         for (size_t li = 0; li < tab->lines.size(); ++li) {
             const auto& lnTxt = tab->lines[li].rawText;
             bool isErr = IsLikelyTerminalErrorLine(lnTxt) ||
                          lnTxt.find(L"Exception") != std::wstring::npos ||
                          lnTxt.find(L"[Error]") != std::wstring::npos;
-            if ((m_debugConsoleFilterMode == 2 && isErr) || (m_debugConsoleFilterMode == 1 && !isErr)) {
-                displayLineIndices.push_back(li);
+            if (m_debugConsoleFilterMode == 2 && !isErr) continue;
+            if (m_debugConsoleFilterMode == 1 && isErr) continue;
+            if (!qLower.empty()) {
+                std::wstring lLower = lnTxt;
+                for (auto& ch : lLower) ch = static_cast<wchar_t>(towlower(ch));
+                if (lLower.find(qLower) == std::wstring::npos) continue;
             }
+            displayLineIndices.push_back(li);
         }
     }
 
@@ -4054,7 +4098,7 @@ void TerminalPanel::RenderSinglePane(ID2D1RenderTarget* pRT, Theme& theme, const
             int lInt = static_cast<int>(l);
             if (lInt >= selStart.line && lInt <= selEnd.line) {
                 std::wstring fullLineText = line.rawText;
-                if (l == totalLines - 1 && !tab->currentInputLine.empty()) {
+                if (!isDebugConsole && l == totalLines - 1 && !tab->currentInputLine.empty()) {
                     fullLineText += tab->currentInputLine;
                 }
                 int startCol = 0;
@@ -4185,8 +4229,8 @@ void TerminalPanel::RenderSinglePane(ID2D1RenderTarget* pRT, Theme& theme, const
             }
         }
 
-        // Render typed command line in real-time
-        if (l == totalLines - 1 && !tab->currentInputLine.empty()) {
+        // Render typed command line in real-time (normal terminal only; DebugConsole uses bottom eval bar)
+        if (!isDebugConsole && l == totalLines - 1 && !tab->currentInputLine.empty()) {
             auto inputSpans = TokenizeCommandLineWithLinuxRules(tab->currentInputLine, tab->workingDir);
             for (const auto& span : inputSpans) {
                 float spanW = static_cast<float>(span.text.length()) * charW;
@@ -4202,8 +4246,8 @@ void TerminalPanel::RenderSinglePane(ID2D1RenderTarget* pRT, Theme& theme, const
             }
         }
 
-        // Blinking cursor '█' at active cursor position
-        if (isFocused) {
+        // Blinking cursor '█' at active cursor position (normal terminal only)
+        if (isFocused && !isDebugConsole) {
             bool blinkOn = ((GetTickCount64() / 500) % 2 == 0);
             if (tab->isConPty && tab->isAlive.load()) {
                 if (tab->conPtyCursorVisible && l == tab->conPtyCursorLine && blinkOn) {
@@ -4339,9 +4383,10 @@ void TerminalPanel::RenderSinglePane(ID2D1RenderTarget* pRT, Theme& theme, const
     if (divBrush) pRT->FillRectangle(bottomDiv, divBrush.Get());
     pRT->DrawLine(D2D1::Point2F(bounds.left, bounds.bottom - padBottom), D2D1::Point2F(bounds.right, bounds.bottom - padBottom), theme.brushBorderSubtle.Get(), 0.5f);
 
-    // Dedicated Bottom Evaluation Bar for Debug Console (Image 3)
+    // Dedicated Bottom Evaluation Bar for Debug Console
     if (isDebugConsole) {
         D2D1_RECT_F rcEval = D2D1::RectF(bounds.left, bounds.bottom - debugEvalH, bounds.right, bounds.bottom);
+        m_dbgEvalBarBounds = rcEval;
         Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> evalBg;
         pRT->CreateSolidColorBrush(theme.IsDarkMode() ? D2D1::ColorF(0.08f, 0.09f, 0.12f, 0.98f) : D2D1::ColorF(0.94f, 0.955f, 0.975f, 0.98f), &evalBg);
         pRT->FillRectangle(rcEval, evalBg.Get());
@@ -4367,8 +4412,10 @@ void TerminalPanel::RenderSinglePane(ID2D1RenderTarget* pRT, Theme& theme, const
                           termFmt,
                           D2D1::RectF(textStartX, rcEval.top + config.ScaleF(4.0f), rcEval.right - config.ScaleF(10.0f), rcEval.bottom),
                           theme.brushTextPrimary.Get());
+        }
 
-            // Blinking caret
+        // Always draw caret '|' in eval bar when eval bar has focus (including when empty!)
+        if (isFocused && !m_debugWatchInputFocused && !m_dbgFilterInputFocused) {
             int safeCursorCol = (std::max)(0, (std::min)(tab->inputCursorCol, static_cast<int>(tab->currentInputLine.length())));
             float caretX = textStartX + static_cast<float>(safeCursorCol) * charW;
             pRT->FillRectangle(D2D1::RectF(caretX, rcEval.top + config.ScaleF(5.0f), caretX + 1.6f, rcEval.bottom - config.ScaleF(5.0f)),
@@ -4857,6 +4904,120 @@ bool TerminalPanel::HitTestProblemLink(POINT pt, TerminalProblemHit* outHit) con
     return false;
 }
 
+void TerminalPanel::RenderDebugActionRail(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfig& config,
+                                          const D2D1_RECT_F& railBounds) {
+    m_dbgRailBounds = railBounds;
+    m_dbgRailStartBounds = {};
+    m_dbgRailStopBounds = {};
+    m_dbgRailContBounds = {};
+    m_dbgRailPauseBounds = {};
+    m_dbgRailOverBounds = {};
+    m_dbgRailIntoBounds = {};
+    m_dbgRailOutBounds = {};
+    m_dbgRailConfigBounds = {};
+
+    if (!pRT || railBounds.right <= railBounds.left + 4.0f) return;
+    EnsureDebugBrushes(pRT, theme);
+
+    pRT->PushAxisAlignedClip(railBounds, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    if (m_pDbgBgBrush) {
+        pRT->FillRectangle(railBounds, m_pDbgBgBrush.Get());
+    }
+    if (theme.brushBorderSubtle) {
+        pRT->DrawLine(D2D1::Point2F(railBounds.right - 0.5f, railBounds.top),
+                      D2D1::Point2F(railBounds.right - 0.5f, railBounds.bottom),
+                      theme.brushBorderSubtle.Get(), 1.0f);
+    }
+
+    const bool isPaused = IsDebugPaused();
+    const float btnSz = config.ScaleF(24.0f);
+    const float gap = config.ScaleF(4.0f);
+    const float btnX = railBounds.left + ((railBounds.right - railBounds.left) - btnSz) * 0.5f;
+    float curY = railBounds.top + config.ScaleF(8.0f);
+
+    auto drawBtn = [&](int idx, D2D1_RECT_F& outRc, auto&& drawIconFn) {
+        if (curY + btnSz > railBounds.bottom - config.ScaleF(4.0f)) return;
+        outRc = D2D1::RectF(btnX, curY, btnX + btnSz, curY + btnSz);
+        if (m_hoveredDbgRailBtn == idx && theme.brushItemHover) {
+            pRT->FillRoundedRectangle(D2D1::RoundedRect(outRc, 4.0f, 4.0f), theme.brushItemHover.Get());
+        }
+        drawIconFn(outRc);
+        curY += btnSz + gap;
+    };
+
+    // 0: Run / Restart
+    drawBtn(0, m_dbgRailStartBounds, [&](const D2D1_RECT_F& rc) {
+        if (m_isDebugActive) {
+            if (m_pDbgRestartBrush) LucideIcons::DrawDebugActionIcon(pRT, rc, 6, m_pDbgRestartBrush.Get(), 1.45f);
+        } else {
+            D2D1_RECT_F rcIco = D2D1::RectF(rc.left + config.ScaleF(4.0f), rc.top + config.ScaleF(4.0f),
+                                            rc.right - config.ScaleF(4.0f), rc.bottom - config.ScaleF(4.0f));
+            if (m_pDbgGreenBrush) m_icons.DrawRun(pRT, rcIco, m_pDbgGreenBrush.Get(), 1.55f);
+        }
+    });
+
+    // 1: Stop
+    drawBtn(1, m_dbgRailStopBounds, [&](const D2D1_RECT_F& rc) {
+        ID2D1Brush* b = m_isDebugActive ? m_pDbgStopBrush.Get() : m_pDbgDimBrush.Get();
+        if (b) LucideIcons::DrawDebugActionIcon(pRT, rc, 7, b, 1.45f);
+    });
+
+    // 2: Continue (when paused) or Pause (when running)
+    if (m_isDebugActive && isPaused) {
+        drawBtn(2, m_dbgRailContBounds, [&](const D2D1_RECT_F& rc) {
+            if (m_pDbgContinueBrush) LucideIcons::DrawDebugActionIcon(pRT, rc, 1, m_pDbgContinueBrush.Get(), 1.45f);
+        });
+    } else {
+        drawBtn(2, m_dbgRailPauseBounds, [&](const D2D1_RECT_F& rc) {
+            ID2D1Brush* b = m_isDebugActive ? m_pDbgPauseBrush.Get() : m_pDbgDimBrush.Get();
+            if (b) LucideIcons::DrawDebugActionIcon(pRT, rc, 2, b, 1.45f);
+        });
+    }
+
+    // Subtle separator
+    if (theme.brushBorderSubtle && curY + config.ScaleF(6.0f) < railBounds.bottom) {
+        pRT->DrawLine(D2D1::Point2F(railBounds.left + config.ScaleF(6.0f), curY + config.ScaleF(1.0f)),
+                      D2D1::Point2F(railBounds.right - config.ScaleF(6.0f), curY + config.ScaleF(1.0f)),
+                      theme.brushBorderSubtle.Get(), 1.0f);
+        curY += config.ScaleF(6.0f);
+    }
+
+    ID2D1Brush* stepB = (m_isDebugActive && isPaused) ? m_pDbgStepBrush.Get() : m_pDbgDimBrush.Get();
+    // 3: Step Over
+    drawBtn(3, m_dbgRailOverBounds, [&](const D2D1_RECT_F& rc) {
+        if (stepB) LucideIcons::DrawDebugActionIcon(pRT, rc, 3, stepB, 1.45f);
+    });
+    // 4: Step Into
+    drawBtn(4, m_dbgRailIntoBounds, [&](const D2D1_RECT_F& rc) {
+        if (stepB) LucideIcons::DrawDebugActionIcon(pRT, rc, 4, stepB, 1.45f);
+    });
+    // 5: Step Out
+    drawBtn(5, m_dbgRailOutBounds, [&](const D2D1_RECT_F& rc) {
+        if (stepB) LucideIcons::DrawDebugActionIcon(pRT, rc, 5, stepB, 1.45f);
+    });
+
+    // Subtle separator
+    if (theme.brushBorderSubtle && curY + config.ScaleF(6.0f) < railBounds.bottom) {
+        pRT->DrawLine(D2D1::Point2F(railBounds.left + config.ScaleF(6.0f), curY + config.ScaleF(1.0f)),
+                      D2D1::Point2F(railBounds.right - config.ScaleF(6.0f), curY + config.ScaleF(1.0f)),
+                      theme.brushBorderSubtle.Get(), 1.0f);
+        curY += config.ScaleF(6.0f);
+    }
+
+    // 6: Open launch.json ({})
+    drawBtn(6, m_dbgRailConfigBounds, [&](const D2D1_RECT_F& rc) {
+        IDWriteTextFormat* fSmall = theme.fontHint ? theme.fontHint.Get() : theme.fontCode.Get();
+        ID2D1Brush* txtB = theme.brushTextSecondary ? theme.brushTextSecondary.Get() : theme.brushTextPrimary.Get();
+        if (fSmall && txtB) {
+            pRT->DrawText(L"{}", 2, fSmall,
+                          D2D1::RectF(rc.left + config.ScaleF(6.0f), rc.top + config.ScaleF(4.0f), rc.right, rc.bottom),
+                          txtB, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
+    });
+
+    pRT->PopAxisAlignedClip();
+}
+
 void TerminalPanel::RenderDebugInspector(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfig& config,
                                          const D2D1_RECT_F& inspectorBounds) {
     m_debugInspectorBounds = inspectorBounds;
@@ -4868,6 +5029,12 @@ void TerminalPanel::RenderDebugInspector(ID2D1RenderTarget* pRT, Theme& theme, c
     m_debugWatchAddBtnBounds = {};
     m_debugExcRaisedBounds = {};
     m_debugExcUncaughtBounds = {};
+    m_dbgStartBtnBounds = {};
+    m_dbgConfigChipBounds = {};
+    m_dbgSecVarsHdrBounds = {};
+    m_dbgSecWatchHdrBounds = {};
+    m_dbgSecStackHdrBounds = {};
+    m_dbgSecBpsHdrBounds = {};
 
     if (!pRT || inspectorBounds.right <= inspectorBounds.left + 10.0f) return;
 
@@ -4886,93 +5053,163 @@ void TerminalPanel::RenderDebugInspector(ID2D1RenderTarget* pRT, Theme& theme, c
     ID2D1Brush* textPrimary = theme.brushTextPrimary ? theme.brushTextPrimary.Get() : theme.brushTextWhite.Get();
     ID2D1Brush* textMuted = theme.brushTextSecondary ? theme.brushTextSecondary.Get() : textPrimary;
     IDWriteTextFormat* fHdr = theme.fontMenuItem ? theme.fontMenuItem.Get() : theme.fontCode.Get();
-    IDWriteTextFormat* fSmall = theme.fontHint ? theme.fontHint.Get() : (theme.fontTerminal ? theme.fontTerminal.Get() : theme.fontCode.Get());
+    IDWriteTextFormat* fSmall = theme.fontMenuItem ? theme.fontMenuItem.Get() : (theme.fontBody ? theme.fontBody.Get() : theme.fontCode.Get());
 
     if (brBg) pRT->FillRectangle(inspectorBounds, brBg.Get());
     if (theme.brushBorderSubtle) {
-        pRT->DrawLine(D2D1::Point2F(inspectorBounds.left, inspectorBounds.top),
-                      D2D1::Point2F(inspectorBounds.left, inspectorBounds.bottom),
+        pRT->DrawLine(D2D1::Point2F(inspectorBounds.right - 0.5f, inspectorBounds.top),
+                      D2D1::Point2F(inspectorBounds.right - 0.5f, inspectorBounds.bottom),
                       theme.brushBorderSubtle.Get(), 1.0f);
     }
 
     auto snap = m_dap.GetSnapshot();
-    float padX = config.ScaleF(8.0f);
-    float secH = config.ScaleF(20.0f);
-    float rowH = config.ScaleF(18.0f);
-    float innerW = (std::max)(config.ScaleF(80.0f), (inspectorBounds.right - inspectorBounds.left) - padX * 2.0f);
-    float curY = inspectorBounds.top + config.ScaleF(6.0f) - m_debugInspectorScrollY;
+    std::vector<phide::dev::LaunchConfig> cfgs;
+    if (m_fetchLaunchConfigs) {
+        m_fetchLaunchConfigs(cfgs, m_selectedLaunchConfigIdx);
+    }
 
-    auto drawSectionHdr = [&](const wchar_t* title) {
-        D2D1_RECT_F rcSec = D2D1::RectF(inspectorBounds.left + 1.0f, curY, inspectorBounds.right, curY + secH);
-        if (brSecBg && rcSec.bottom > inspectorBounds.top && rcSec.top < inspectorBounds.bottom) {
-            pRT->FillRectangle(rcSec, brSecBg.Get());
+    float padX = config.ScaleF(8.0f);
+    float secH = config.ScaleF(22.0f);
+    float rowH = config.ScaleF(19.0f);
+    float innerW = (std::max)(config.ScaleF(80.0f), (inspectorBounds.right - inspectorBounds.left) - padX * 2.0f);
+    float topBarY = inspectorBounds.top + config.ScaleF(6.0f);
+
+    // Fixed Launch Bar at top of Left Inspector Pane (Run and Debug pill + Config selector)
+    {
+        float btnH = config.ScaleF(24.0f);
+        float cfgW = cfgs.empty() ? 0.0f : (std::min)(innerW * 0.44f, config.ScaleF(130.0f));
+        m_dbgStartBtnBounds = D2D1::RectF(inspectorBounds.left + padX, topBarY,
+                                          inspectorBounds.right - padX - (cfgW > 0.0f ? cfgW + config.ScaleF(6.0f) : 0.0f),
+                                          topBarY + btnH);
+        if (theme.brushBrandAccent) {
+            pRT->FillRoundedRectangle(D2D1::RoundedRect(m_dbgStartBtnBounds, 5.0f, 5.0f), theme.brushBrandAccent.Get());
+        }
+        if (theme.brushTextWhite) {
+            D2D1_RECT_F rcPlayIco = D2D1::RectF(m_dbgStartBtnBounds.left + config.ScaleF(8.0f), m_dbgStartBtnBounds.top + config.ScaleF(5.0f),
+                                                m_dbgStartBtnBounds.left + config.ScaleF(20.0f), m_dbgStartBtnBounds.bottom - config.ScaleF(5.0f));
+            m_icons.DrawRun(pRT, rcPlayIco, theme.brushTextWhite.Get(), 1.35f);
+        }
+        std::wstring startLbl = m_isDebugActive ? L"Restart Debug" : L"Run and Debug";
+        if (fSmall && theme.brushTextWhite) {
+            pRT->DrawText(startLbl.c_str(), static_cast<UINT32>(startLbl.size()), fSmall,
+                          D2D1::RectF(m_dbgStartBtnBounds.left + config.ScaleF(24.0f), m_dbgStartBtnBounds.top + config.ScaleF(4.0f),
+                                      m_dbgStartBtnBounds.right - config.ScaleF(6.0f), m_dbgStartBtnBounds.bottom),
+                          theme.brushTextWhite.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
+
+        if (!cfgs.empty()) {
+            if (m_selectedLaunchConfigIdx >= cfgs.size()) m_selectedLaunchConfigIdx = 0;
+            m_dbgConfigChipBounds = D2D1::RectF(m_dbgStartBtnBounds.right + config.ScaleF(6.0f), topBarY,
+                                                inspectorBounds.right - padX, topBarY + btnH);
+            if (brBtn) pRT->FillRoundedRectangle(D2D1::RoundedRect(m_dbgConfigChipBounds, 5.0f, 5.0f), brBtn.Get());
+            if (theme.brushBorderSubtle) {
+                pRT->DrawRoundedRectangle(D2D1::RoundedRect(m_dbgConfigChipBounds, 5.0f, 5.0f), theme.brushBorderSubtle.Get(), 0.8f);
+            }
+            std::wstring cName = cfgs[m_selectedLaunchConfigIdx].name;
+            if (cName.empty()) cName = cfgs[m_selectedLaunchConfigIdx].type;
             if (fSmall && textPrimary) {
-                pRT->DrawText(title, static_cast<UINT32>(wcslen(title)), fSmall,
-                              D2D1::RectF(rcSec.left + padX, curY + config.ScaleF(2.0f), rcSec.right - padX, curY + secH),
+                pRT->DrawText(cName.c_str(), static_cast<UINT32>(cName.size()), fSmall,
+                              D2D1::RectF(m_dbgConfigChipBounds.left + config.ScaleF(7.0f), m_dbgConfigChipBounds.top + config.ScaleF(4.0f),
+                                          m_dbgConfigChipBounds.right - config.ScaleF(6.0f), m_dbgConfigChipBounds.bottom),
                               textPrimary, D2D1_DRAW_TEXT_OPTIONS_CLIP);
             }
         }
-        curY += secH + config.ScaleF(2.0f);
+        topBarY += btnH + config.ScaleF(5.0f);
+
+        // Status Line
+        std::wstring stMsg = snap.isRunning
+            ? (snap.isPaused ? (L"PAUSED (" + snap.stoppedReason + L") L" + std::to_wstring(snap.pausedLine1Based)) : L"RUNNING")
+            : L"IDLE";
+        ID2D1Brush* stBrush = snap.isPaused
+            ? static_cast<ID2D1Brush*>(brAmber.Get())
+            : (snap.isRunning ? static_cast<ID2D1Brush*>(brGreen.Get()) : textMuted);
+        if (stBrush) {
+            float dotR = config.ScaleF(3.5f);
+            pRT->FillEllipse(D2D1::Ellipse(D2D1::Point2F(inspectorBounds.left + padX + dotR, topBarY + rowH * 0.45f), dotR, dotR), stBrush);
+            if (fSmall) {
+                pRT->DrawText(stMsg.c_str(), static_cast<UINT32>(stMsg.size()), fSmall,
+                              D2D1::RectF(inspectorBounds.left + padX + config.ScaleF(12.0f), topBarY, inspectorBounds.right - padX, topBarY + rowH),
+                              stBrush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+        }
+        topBarY += rowH + config.ScaleF(4.0f);
+        if (theme.brushBorderSubtle) {
+            pRT->DrawLine(D2D1::Point2F(inspectorBounds.left, topBarY),
+                          D2D1::Point2F(inspectorBounds.right, topBarY),
+                          theme.brushBorderSubtle.Get(), 0.8f);
+        }
+        topBarY += config.ScaleF(4.0f);
+    }
+
+    pRT->PopAxisAlignedClip();
+
+    D2D1_RECT_F rcScrollArea = D2D1::RectF(inspectorBounds.left, topBarY, inspectorBounds.right - 1.0f, inspectorBounds.bottom);
+    pRT->PushAxisAlignedClip(rcScrollArea, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+
+    float curY = topBarY + config.ScaleF(2.0f) - m_debugInspectorScrollY;
+
+    auto drawSectionHdr = [&](const wchar_t* title, bool isOpen, D2D1_RECT_F& outHdrBounds) -> bool {
+        D2D1_RECT_F rcSec = D2D1::RectF(inspectorBounds.left + padX * 0.5f, curY, inspectorBounds.right - padX * 0.5f, curY + secH);
+        if (rcSec.bottom > topBarY && rcSec.top < inspectorBounds.bottom) {
+            outHdrBounds = rcSec;
+            if (brSecBg) pRT->FillRoundedRectangle(D2D1::RoundedRect(rcSec, 4.0f, 4.0f), brSecBg.Get());
+            if (theme.brushBorderSubtle) {
+                pRT->DrawRoundedRectangle(D2D1::RoundedRect(rcSec, 4.0f, 4.0f), theme.brushBorderSubtle.Get(), 0.6f);
+            }
+            std::wstring lbl = std::wstring(isOpen ? L"▾  " : L"▸  ") + title;
+            if (fSmall && textPrimary) {
+                pRT->DrawText(lbl.c_str(), static_cast<UINT32>(lbl.size()), fSmall,
+                              D2D1::RectF(rcSec.left + config.ScaleF(7.0f), curY + config.ScaleF(3.0f), rcSec.right - padX, curY + secH),
+                              textPrimary, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+        }
+        curY += secH + config.ScaleF(4.0f);
+        return isOpen;
     };
 
-    // Status Header Pill
-    std::wstring stMsg = snap.isRunning
-        ? (snap.isPaused ? (L"PAUSED (" + snap.stoppedReason + L") L" + std::to_wstring(snap.pausedLine1Based)) : L"RUNNING")
-        : L"IDLE";
-    ID2D1Brush* stBrush = snap.isPaused
-        ? static_cast<ID2D1Brush*>(brAmber.Get())
-        : (snap.isRunning ? static_cast<ID2D1Brush*>(brGreen.Get()) : textMuted);
-    if (fHdr && stBrush) {
-        D2D1_RECT_F rcSt = D2D1::RectF(inspectorBounds.left + padX, curY, inspectorBounds.right - padX, curY + rowH);
-        if (rcSt.bottom > inspectorBounds.top && rcSt.top < inspectorBounds.bottom) {
-            pRT->DrawText(stMsg.c_str(), static_cast<UINT32>(stMsg.size()), fHdr, rcSt,
-                          stBrush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
-        }
-    }
-    curY += rowH + config.ScaleF(4.0f);
-
     // 1. VARIABLES (Locals / Globals / Closure)
-    drawSectionHdr(L"VARIABLES");
-    if (snap.scopes.empty()) {
-        D2D1_RECT_F rcEmpty = D2D1::RectF(inspectorBounds.left + padX, curY, inspectorBounds.right - padX, curY + rowH);
-        if (rcEmpty.bottom > inspectorBounds.top && rcEmpty.top < inspectorBounds.bottom && fSmall && textMuted) {
-            pRT->DrawText(L"(Pause debugger to inspect variables)", 37, fSmall, rcEmpty, textMuted, D2D1_DRAW_TEXT_OPTIONS_CLIP);
-        }
-        curY += rowH;
-    } else {
-        auto drawVarRow = [&](auto& selfRef, const phide::dev::DapVariable& v, int depth) -> void {
-            D2D1_RECT_F rcV = D2D1::RectF(inspectorBounds.left + padX, curY, inspectorBounds.right - padX, curY + rowH);
-            if (rcV.bottom > inspectorBounds.top && rcV.top < inspectorBounds.bottom) {
-                float indent = static_cast<float>(depth) * config.ScaleF(12.0f);
-                std::wstring prefix = (v.variablesReference > 0) ? (v.expanded ? L"v " : L"> ") : L"  ";
-                std::wstring lineStr = prefix + v.name + L" = " + v.value;
-                if (!v.type.empty()) lineStr += L"  [" + v.type + L"]";
-                if (fSmall && brCyan) {
-                    pRT->DrawText(lineStr.c_str(), static_cast<UINT32>(lineStr.size()), fSmall,
-                                  D2D1::RectF(rcV.left + indent, rcV.top + 1.0f, rcV.right, rcV.bottom),
-                                  textPrimary, D2D1_DRAW_TEXT_OPTIONS_CLIP);
-                }
-                if (v.variablesReference > 0) {
-                    m_debugVarHits.push_back({ v.variablesReference, rcV });
-                }
+    if (drawSectionHdr(L"VARIABLES", m_dbgSecVarsOpen, m_dbgSecVarsHdrBounds)) {
+        if (snap.scopes.empty()) {
+            D2D1_RECT_F rcEmpty = D2D1::RectF(inspectorBounds.left + padX, curY, inspectorBounds.right - padX, curY + rowH);
+            if (rcEmpty.bottom > topBarY && rcEmpty.top < inspectorBounds.bottom && fSmall && textMuted) {
+                pRT->DrawText(L"(Pause debugger to inspect variables)", 37, fSmall, rcEmpty, textMuted, D2D1_DRAW_TEXT_OPTIONS_CLIP);
             }
             curY += rowH;
-            if (v.expanded) {
-                for (const auto& ch : v.children) {
-                    selfRef(selfRef, ch, depth + 1);
+        } else {
+            auto drawVarRow = [&](auto& selfRef, const phide::dev::DapVariable& v, int depth) -> void {
+                D2D1_RECT_F rcV = D2D1::RectF(inspectorBounds.left + padX, curY, inspectorBounds.right - padX, curY + rowH);
+                if (rcV.bottom > topBarY && rcV.top < inspectorBounds.bottom) {
+                    float indent = static_cast<float>(depth) * config.ScaleF(12.0f);
+                    std::wstring prefix = (v.variablesReference > 0) ? (v.expanded ? L"v " : L"> ") : L"  ";
+                    std::wstring lineStr = prefix + v.name + L" = " + v.value;
+                    if (!v.type.empty()) lineStr += L"  [" + v.type + L"]";
+                    if (fSmall && brCyan) {
+                        pRT->DrawText(lineStr.c_str(), static_cast<UINT32>(lineStr.size()), fSmall,
+                                      D2D1::RectF(rcV.left + indent, rcV.top + 1.0f, rcV.right, rcV.bottom),
+                                      textPrimary, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    }
+                    if (v.variablesReference > 0) {
+                        m_debugVarHits.push_back({ v.variablesReference, rcV });
+                    }
                 }
-            }
-        };
+                curY += rowH;
+                if (v.expanded) {
+                    for (const auto& ch : v.children) {
+                        selfRef(selfRef, ch, depth + 1);
+                    }
+                }
+            };
 
-        for (const auto& sc : snap.scopes) {
-            D2D1_RECT_F rcSc = D2D1::RectF(inspectorBounds.left + padX, curY, inspectorBounds.right - padX, curY + rowH);
-            if (rcSc.bottom > inspectorBounds.top && rcSc.top < inspectorBounds.bottom && fSmall && brAccent) {
-                std::wstring scLbl = L"[" + sc.name + L"] (" + std::to_wstring(sc.variables.size()) + L")";
-                pRT->DrawText(scLbl.c_str(), static_cast<UINT32>(scLbl.size()), fSmall, rcSc, brAccent.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            }
-            curY += rowH;
-            for (const auto& v : sc.variables) {
-                drawVarRow(drawVarRow, v, 1);
+            for (const auto& sc : snap.scopes) {
+                D2D1_RECT_F rcSc = D2D1::RectF(inspectorBounds.left + padX, curY, inspectorBounds.right - padX, curY + rowH);
+                if (rcSc.bottom > topBarY && rcSc.top < inspectorBounds.bottom && fSmall && brAccent) {
+                    std::wstring scLbl = L"[" + sc.name + L"] (" + std::to_wstring(sc.variables.size()) + L")";
+                    pRT->DrawText(scLbl.c_str(), static_cast<UINT32>(scLbl.size()), fSmall, rcSc, brAccent.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                }
+                curY += rowH;
+                for (const auto& v : sc.variables) {
+                    drawVarRow(drawVarRow, v, 1);
+                }
             }
         }
     }
@@ -4980,72 +5217,50 @@ void TerminalPanel::RenderDebugInspector(ID2D1RenderTarget* pRT, Theme& theme, c
     curY += config.ScaleF(4.0f);
 
     // 2. WATCH EXPRESSIONS
-    drawSectionHdr(L"WATCH");
-    {
-        float addW = config.ScaleF(42.0f);
-        float inH = config.ScaleF(20.0f);
-        D2D1_RECT_F rcWatchIn = D2D1::RectF(inspectorBounds.left + padX, curY, inspectorBounds.right - padX - addW - config.ScaleF(4.0f), curY + inH);
-        D2D1_RECT_F rcWatchBtn = D2D1::RectF(rcWatchIn.right + config.ScaleF(4.0f), curY, inspectorBounds.right - padX, curY + inH);
-        if (curY + inH > inspectorBounds.top && curY < inspectorBounds.bottom) {
-            m_debugWatchInputBounds = rcWatchIn;
-            m_debugWatchAddBtnBounds = rcWatchBtn;
-            if (theme.brushBorderSubtle) {
-                pRT->DrawRoundedRectangle(D2D1::RoundedRect(rcWatchIn, 3.0f, 3.0f),
-                                          m_debugWatchInputFocused && brAccent ? brAccent.Get() : theme.brushBorderSubtle.Get(), 1.0f);
-            }
-            std::wstring wTxt = m_debugWatchInput.empty() ? L"Add watch expression..." : m_debugWatchInput;
-            if (fSmall) {
-                pRT->DrawText(wTxt.c_str(), static_cast<UINT32>(wTxt.size()), fSmall,
-                              D2D1::RectF(rcWatchIn.left + config.ScaleF(5.0f), rcWatchIn.top + config.ScaleF(2.0f), rcWatchIn.right - config.ScaleF(4.0f), rcWatchIn.bottom),
-                              m_debugWatchInput.empty() ? textMuted : textPrimary, D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            }
-            if (brBtn) pRT->FillRoundedRectangle(D2D1::RoundedRect(rcWatchBtn, 3.0f, 3.0f), brBtn.Get());
-            if (fSmall && textPrimary) {
-                pRT->DrawText(L"+ Add", 5, fSmall, D2D1::RectF(rcWatchBtn.left + config.ScaleF(6.0f), rcWatchBtn.top + config.ScaleF(2.0f), rcWatchBtn.right, rcWatchBtn.bottom), textPrimary, D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            }
-        }
-        curY += inH + config.ScaleF(3.0f);
-    }
-    for (size_t wi = 0; wi < snap.watches.size(); ++wi) {
-        const auto& w = snap.watches[wi];
-        float delW = config.ScaleF(18.0f);
-        D2D1_RECT_F rcW = D2D1::RectF(inspectorBounds.left + padX, curY, inspectorBounds.right - padX - delW, curY + rowH);
-        D2D1_RECT_F rcDel = D2D1::RectF(inspectorBounds.right - padX - delW, curY, inspectorBounds.right - padX, curY + rowH);
-        if (rcW.bottom > inspectorBounds.top && rcW.top < inspectorBounds.bottom) {
-            std::wstring wLine = w.expression + L" = " + (w.value.empty() ? L"<pending>" : w.value);
-            if (fSmall) {
-                pRT->DrawText(wLine.c_str(), static_cast<UINT32>(wLine.size()), fSmall, rcW,
-                              w.hasError && brRed ? brRed.Get() : textPrimary, D2D1_DRAW_TEXT_OPTIONS_CLIP);
-                pRT->DrawText(L"x", 1, fSmall, rcDel, textMuted, D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            }
-            m_debugWatchDelHits.push_back({ wi, rcDel });
-        }
-        curY += rowH;
-    }
-
-    curY += config.ScaleF(4.0f);
-
-    // 3. CALL STACK
-    drawSectionHdr(L"CALL STACK");
-    if (snap.callStack.empty()) {
-        D2D1_RECT_F rcEmpty = D2D1::RectF(inspectorBounds.left + padX, curY, inspectorBounds.right - padX, curY + rowH);
-        if (rcEmpty.bottom > inspectorBounds.top && rcEmpty.top < inspectorBounds.bottom && fSmall && textMuted) {
-            pRT->DrawText(L"(No active stack frames)", 24, fSmall, rcEmpty, textMuted, D2D1_DRAW_TEXT_OPTIONS_CLIP);
-        }
-        curY += rowH;
-    } else {
-        for (const auto& fr : snap.callStack) {
-            D2D1_RECT_F rcF = D2D1::RectF(inspectorBounds.left + padX, curY, inspectorBounds.right - padX, curY + rowH);
-            if (rcF.bottom > inspectorBounds.top && rcF.top < inspectorBounds.bottom) {
-                if (fr.id == snap.selectedFrameId && theme.brushTreeSelected) {
-                    pRT->FillRectangle(rcF, theme.brushTreeSelected.Get());
+    if (drawSectionHdr(L"WATCH", m_dbgSecWatchOpen, m_dbgSecWatchHdrBounds)) {
+        {
+            float addW = config.ScaleF(52.0f);
+            float inH = config.ScaleF(22.0f);
+            D2D1_RECT_F rcWatchIn = D2D1::RectF(inspectorBounds.left + padX, curY, inspectorBounds.right - padX - addW - config.ScaleF(6.0f), curY + inH);
+            D2D1_RECT_F rcWatchBtn = D2D1::RectF(rcWatchIn.right + config.ScaleF(6.0f), curY, inspectorBounds.right - padX, curY + inH);
+            if (curY + inH > topBarY && curY < inspectorBounds.bottom) {
+                m_debugWatchInputBounds = rcWatchIn;
+                m_debugWatchAddBtnBounds = rcWatchBtn;
+                if (theme.brushBorderSubtle) {
+                    pRT->DrawRoundedRectangle(D2D1::RoundedRect(rcWatchIn, 4.0f, 4.0f),
+                                              m_debugWatchInputFocused && brAccent ? brAccent.Get() : theme.brushBorderSubtle.Get(), 1.0f);
                 }
-                std::wstring fnName = std::filesystem::path(fr.sourcePath).filename().wstring();
-                std::wstring fTxt = fr.name + L"  (" + fnName + L":" + std::to_wstring(fr.line1Based) + L")";
+                std::wstring wTxt = m_debugWatchInput.empty()
+                    ? (m_debugWatchInputFocused ? L"|" : L"Add watch expression...")
+                    : (m_debugWatchInputFocused ? (m_debugWatchInput + L"|") : m_debugWatchInput);
+                if (fSmall) {
+                    pRT->DrawText(wTxt.c_str(), static_cast<UINT32>(wTxt.size()), fSmall,
+                                  D2D1::RectF(rcWatchIn.left + config.ScaleF(6.0f), rcWatchIn.top + config.ScaleF(3.0f), rcWatchIn.right - config.ScaleF(4.0f), rcWatchIn.bottom),
+                                  m_debugWatchInput.empty() ? textMuted : textPrimary, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                }
+                if (brBtn) pRT->FillRoundedRectangle(D2D1::RoundedRect(rcWatchBtn, 4.0f, 4.0f), brBtn.Get());
+                if (theme.brushBorderSubtle) {
+                    pRT->DrawRoundedRectangle(D2D1::RoundedRect(rcWatchBtn, 4.0f, 4.0f), theme.brushBorderSubtle.Get(), 0.7f);
+                }
                 if (fSmall && textPrimary) {
-                    pRT->DrawText(fTxt.c_str(), static_cast<UINT32>(fTxt.size()), fSmall, rcF, textPrimary, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    pRT->DrawText(L"+ Add", 5, fSmall, D2D1::RectF(rcWatchBtn.left + config.ScaleF(8.0f), rcWatchBtn.top + config.ScaleF(3.0f), rcWatchBtn.right - config.ScaleF(4.0f), rcWatchBtn.bottom), textPrimary, D2D1_DRAW_TEXT_OPTIONS_CLIP);
                 }
-                m_debugStackHits.push_back({ fr.id, rcF });
+            }
+            curY += inH + config.ScaleF(4.0f);
+        }
+        for (size_t wi = 0; wi < snap.watches.size(); ++wi) {
+            const auto& w = snap.watches[wi];
+            float delW = config.ScaleF(18.0f);
+            D2D1_RECT_F rcW = D2D1::RectF(inspectorBounds.left + padX, curY, inspectorBounds.right - padX - delW, curY + rowH);
+            D2D1_RECT_F rcDel = D2D1::RectF(inspectorBounds.right - padX - delW, curY, inspectorBounds.right - padX, curY + rowH);
+            if (rcW.bottom > topBarY && rcW.top < inspectorBounds.bottom) {
+                std::wstring wLine = w.expression + L" = " + (w.value.empty() ? L"<pending>" : w.value);
+                if (fSmall) {
+                    pRT->DrawText(wLine.c_str(), static_cast<UINT32>(wLine.size()), fSmall, rcW,
+                                  w.hasError && brRed ? brRed.Get() : textPrimary, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    pRT->DrawText(L"x", 1, fSmall, rcDel, textMuted, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                }
+                m_debugWatchDelHits.push_back({ wi, rcDel });
             }
             curY += rowH;
         }
@@ -5053,52 +5268,83 @@ void TerminalPanel::RenderDebugInspector(ID2D1RenderTarget* pRT, Theme& theme, c
 
     curY += config.ScaleF(4.0f);
 
-    // 4. EXCEPTION BREAKPOINTS, LINE BREAKPOINTS & LOADED SCRIPTS
-    drawSectionHdr(L"BREAKPOINTS & SCRIPTS");
-    {
-        float halfW = innerW * 0.5f;
-        D2D1_RECT_F rcRaised = D2D1::RectF(inspectorBounds.left + padX, curY, inspectorBounds.left + padX + halfW - config.ScaleF(4.0f), curY + rowH);
-        D2D1_RECT_F rcUncaught = D2D1::RectF(inspectorBounds.left + padX + halfW, curY, inspectorBounds.right - padX, curY + rowH);
-        if (curY + rowH > inspectorBounds.top && curY < inspectorBounds.bottom && fSmall && textPrimary) {
-            m_debugExcRaisedBounds = rcRaised;
-            m_debugExcUncaughtBounds = rcUncaught;
-            std::wstring lblR = std::wstring(snap.exceptions.breakOnRaised ? L"[x] " : L"[ ] ") + L"Raised";
-            std::wstring lblU = std::wstring(snap.exceptions.breakOnUncaught ? L"[x] " : L"[ ] ") + L"Uncaught";
-            pRT->DrawText(lblR.c_str(), static_cast<UINT32>(lblR.size()), fSmall, rcRaised, snap.exceptions.breakOnRaised && brAmber ? brAmber.Get() : textPrimary, D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            pRT->DrawText(lblU.c_str(), static_cast<UINT32>(lblU.size()), fSmall, rcUncaught, snap.exceptions.breakOnUncaught && brAmber ? brAmber.Get() : textPrimary, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    // 3. CALL STACK
+    if (drawSectionHdr(L"CALL STACK", m_dbgSecStackOpen, m_dbgSecStackHdrBounds)) {
+        if (snap.callStack.empty()) {
+            D2D1_RECT_F rcEmpty = D2D1::RectF(inspectorBounds.left + padX, curY, inspectorBounds.right - padX, curY + rowH);
+            if (rcEmpty.bottom > topBarY && rcEmpty.top < inspectorBounds.bottom && fSmall && textMuted) {
+                pRT->DrawText(L"(No active stack frames)", 24, fSmall, rcEmpty, textMuted, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+            curY += rowH;
+        } else {
+            for (const auto& fr : snap.callStack) {
+                D2D1_RECT_F rcF = D2D1::RectF(inspectorBounds.left + padX, curY, inspectorBounds.right - padX, curY + rowH);
+                if (rcF.bottom > topBarY && rcF.top < inspectorBounds.bottom) {
+                    if (fr.id == snap.selectedFrameId && theme.brushTreeSelected) {
+                        pRT->FillRectangle(rcF, theme.brushTreeSelected.Get());
+                    }
+                    std::wstring fnName = std::filesystem::path(fr.sourcePath).filename().wstring();
+                    std::wstring fTxt = fr.name + L"  (" + fnName + L":" + std::to_wstring(fr.line1Based) + L")";
+                    if (fSmall && textPrimary) {
+                        pRT->DrawText(fTxt.c_str(), static_cast<UINT32>(fTxt.size()), fSmall, rcF, textPrimary, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    }
+                    m_debugStackHits.push_back({ fr.id, rcF });
+                }
+                curY += rowH;
+            }
         }
-        curY += rowH + config.ScaleF(2.0f);
-    }
-    for (const auto& bp : m_activeDapBreakpoints) {
-        D2D1_RECT_F rcRow = D2D1::RectF(inspectorBounds.left + padX, curY, inspectorBounds.right - padX, curY + rowH);
-        if (rcRow.bottom > inspectorBounds.top && rcRow.top < inspectorBounds.bottom && fSmall) {
-            float chkW = config.ScaleF(22.0f);
-            float delW = config.ScaleF(16.0f);
-            D2D1_RECT_F rcChk = D2D1::RectF(rcRow.left, rcRow.top, rcRow.left + chkW, rcRow.bottom);
-            D2D1_RECT_F rcDel = D2D1::RectF(rcRow.right - delW, rcRow.top, rcRow.right, rcRow.bottom);
-            D2D1_RECT_F rcLbl = D2D1::RectF(rcChk.right + config.ScaleF(2.0f), rcRow.top, rcDel.left - config.ScaleF(2.0f), rcRow.bottom);
-            pRT->DrawText(bp.enabled ? L"[x]" : L"[ ]", 3, fSmall, rcChk, bp.enabled && brRed ? brRed.Get() : textMuted, D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            std::wstring bpTxt = std::filesystem::path(bp.filePath).filename().wstring() + L":" + std::to_wstring(bp.line1Based);
-            if (!bp.logMessage.empty()) bpTxt += L"  [log]";
-            else if (!bp.condition.empty()) bpTxt += L"  [" + bp.condition + L"]";
-            else if (bp.hitCondition > 0) bpTxt += L"  [>=" + std::to_wstring(bp.hitCondition) + L"]";
-            pRT->DrawText(bpTxt.c_str(), static_cast<UINT32>(bpTxt.size()), fSmall, rcLbl, bp.enabled ? textPrimary : textMuted, D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            pRT->DrawText(L"x", 1, fSmall, rcDel, textMuted, D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            m_debugBpHits.push_back({ bp.filePath, static_cast<int>(bp.line1Based), bp.enabled, rcChk, rcRow, rcDel });
-        }
-        curY += rowH;
-    }
-    for (const auto& scPath : snap.loadedScripts) {
-        D2D1_RECT_F rcSc = D2D1::RectF(inspectorBounds.left + padX, curY, inspectorBounds.right - padX, curY + rowH);
-        if (rcSc.bottom > inspectorBounds.top && rcSc.top < inspectorBounds.bottom && fSmall && textMuted) {
-            std::wstring shortSc = std::filesystem::path(scPath).filename().wstring() + L"  " + scPath;
-            pRT->DrawText(shortSc.c_str(), static_cast<UINT32>(shortSc.size()), fSmall, rcSc, textMuted, D2D1_DRAW_TEXT_OPTIONS_CLIP);
-        }
-        curY += rowH;
     }
 
-    float contentH = (curY + m_debugInspectorScrollY) - inspectorBounds.top;
-    float viewH = inspectorBounds.bottom - inspectorBounds.top;
+    curY += config.ScaleF(4.0f);
+
+    // 4. EXCEPTION BREAKPOINTS, LINE BREAKPOINTS & LOADED SCRIPTS
+    if (drawSectionHdr(L"BREAKPOINTS & SCRIPTS", m_dbgSecBpsOpen, m_dbgSecBpsHdrBounds)) {
+        {
+            float halfW = innerW * 0.5f;
+            D2D1_RECT_F rcRaised = D2D1::RectF(inspectorBounds.left + padX, curY, inspectorBounds.left + padX + halfW - config.ScaleF(4.0f), curY + rowH);
+            D2D1_RECT_F rcUncaught = D2D1::RectF(inspectorBounds.left + padX + halfW, curY, inspectorBounds.right - padX, curY + rowH);
+            if (curY + rowH > topBarY && curY < inspectorBounds.bottom && fSmall && textPrimary) {
+                m_debugExcRaisedBounds = rcRaised;
+                m_debugExcUncaughtBounds = rcUncaught;
+                std::wstring lblR = std::wstring(snap.exceptions.breakOnRaised ? L"[x] " : L"[ ] ") + L"Raised";
+                std::wstring lblU = std::wstring(snap.exceptions.breakOnUncaught ? L"[x] " : L"[ ] ") + L"Uncaught";
+                pRT->DrawText(lblR.c_str(), static_cast<UINT32>(lblR.size()), fSmall, rcRaised, snap.exceptions.breakOnRaised && brAmber ? brAmber.Get() : textPrimary, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                pRT->DrawText(lblU.c_str(), static_cast<UINT32>(lblU.size()), fSmall, rcUncaught, snap.exceptions.breakOnUncaught && brAmber ? brAmber.Get() : textPrimary, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+            curY += rowH + config.ScaleF(2.0f);
+        }
+        for (const auto& bp : m_activeDapBreakpoints) {
+            D2D1_RECT_F rcRow = D2D1::RectF(inspectorBounds.left + padX, curY, inspectorBounds.right - padX, curY + rowH);
+            if (rcRow.bottom > topBarY && rcRow.top < inspectorBounds.bottom && fSmall) {
+                float chkW = config.ScaleF(22.0f);
+                float delW = config.ScaleF(16.0f);
+                D2D1_RECT_F rcChk = D2D1::RectF(rcRow.left, rcRow.top, rcRow.left + chkW, rcRow.bottom);
+                D2D1_RECT_F rcDel = D2D1::RectF(rcRow.right - delW, rcRow.top, rcRow.right, rcRow.bottom);
+                D2D1_RECT_F rcLbl = D2D1::RectF(rcChk.right + config.ScaleF(2.0f), rcRow.top, rcDel.left - config.ScaleF(2.0f), rcRow.bottom);
+                pRT->DrawText(bp.enabled ? L"[x]" : L"[ ]", 3, fSmall, rcChk, bp.enabled && brRed ? brRed.Get() : textMuted, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                std::wstring bpTxt = std::filesystem::path(bp.filePath).filename().wstring() + L":" + std::to_wstring(bp.line1Based);
+                if (!bp.logMessage.empty()) bpTxt += L"  [log]";
+                else if (!bp.condition.empty()) bpTxt += L"  [" + bp.condition + L"]";
+                else if (bp.hitCondition > 0) bpTxt += L"  [>=" + std::to_wstring(bp.hitCondition) + L"]";
+                pRT->DrawText(bpTxt.c_str(), static_cast<UINT32>(bpTxt.size()), fSmall, rcLbl, bp.enabled ? textPrimary : textMuted, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                pRT->DrawText(L"x", 1, fSmall, rcDel, textMuted, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                m_debugBpHits.push_back({ bp.filePath, static_cast<int>(bp.line1Based), bp.enabled, rcChk, rcRow, rcDel });
+            }
+            curY += rowH;
+        }
+        for (const auto& scPath : snap.loadedScripts) {
+            D2D1_RECT_F rcSc = D2D1::RectF(inspectorBounds.left + padX, curY, inspectorBounds.right - padX, curY + rowH);
+            if (rcSc.bottom > topBarY && rcSc.top < inspectorBounds.bottom && fSmall && textMuted) {
+                std::wstring fn = std::filesystem::path(scPath).filename().wstring();
+                std::wstring shortSc = fn.empty() ? scPath : fn;
+                pRT->DrawText(shortSc.c_str(), static_cast<UINT32>(shortSc.size()), fSmall, rcSc, textMuted, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+            curY += rowH;
+        }
+    }
+
+    float contentH = (curY + m_debugInspectorScrollY) - topBarY;
+    float viewH = inspectorBounds.bottom - topBarY;
     m_debugInspectorMaxScrollY = (std::max)(0.0f, contentH - viewH + config.ScaleF(8.0f));
     if (m_debugInspectorScrollY > m_debugInspectorMaxScrollY) m_debugInspectorScrollY = m_debugInspectorMaxScrollY;
     if (m_debugInspectorScrollY < 0.0f) m_debugInspectorScrollY = 0.0f;
@@ -6842,7 +7088,14 @@ bool TerminalPanel::HitTestButtons(POINT pt) const noexcept {
         inRect(pt, m_splitBtnBounds) || inRect(pt, m_optionsBtnBounds) ||
         inRect(pt, m_undockBtnBounds) ||
         inRect(pt, m_fullScreenBtnBounds) || inRect(pt, m_minimizeBtnBounds) ||
-        inRect(pt, m_clearConsoleBtnBounds)) {
+        inRect(pt, m_clearConsoleBtnBounds) ||
+        inRect(pt, m_dbgRailStartBounds) || inRect(pt, m_dbgRailStopBounds) ||
+        inRect(pt, m_dbgRailContBounds) || inRect(pt, m_dbgRailPauseBounds) ||
+        inRect(pt, m_dbgRailOverBounds) || inRect(pt, m_dbgRailIntoBounds) ||
+        inRect(pt, m_dbgRailOutBounds) || inRect(pt, m_dbgRailConfigBounds) ||
+        inRect(pt, m_dbgStartBtnBounds) || inRect(pt, m_dbgConfigChipBounds) ||
+        inRect(pt, m_dbgSecVarsHdrBounds) || inRect(pt, m_dbgSecWatchHdrBounds) ||
+        inRect(pt, m_dbgSecStackHdrBounds) || inRect(pt, m_dbgSecBpsHdrBounds)) {
         return true;
     }
     for (const auto& tab : m_tabs) {
@@ -6905,8 +7158,78 @@ bool TerminalPanel::OnMouseDown(POINT pt, const app::AppConfig& config, const st
         }
     }
 
+    // Check Debug Filter Output input box
+    if (m_dbgFilterInputBounds.right > m_dbgFilterInputBounds.left && inRect(pt, m_dbgFilterInputBounds)) {
+        m_dbgFilterInputFocused = true;
+        m_debugWatchInputFocused = false;
+        if (m_outputCallback) m_outputCallback();
+        return true;
+    }
+    m_dbgFilterInputFocused = false;
+
+    // Check Debug Eval Bar click (focuses REPL input, unfocuses watch/filter)
+    if (m_dbgEvalBarBounds.right > m_dbgEvalBarBounds.left && inRect(pt, m_dbgEvalBarBounds)) {
+        m_debugWatchInputFocused = false;
+        m_dbgFilterInputFocused = false;
+        if (m_outputCallback) m_outputCallback();
+        return true;
+    }
+
+    // Check Left Vertical Debug Action Rail (#AndroidStudio bottom layout)
+    if (m_dbgRailBounds.right > m_dbgRailBounds.left && inRect(pt, m_dbgRailBounds)) {
+        if (inRect(pt, m_dbgRailStartBounds)) {
+            if (m_isDebugActive) {
+                TriggerDebugAction(DebugAction::Restart);
+            } else if (m_onStartDebug) {
+                std::vector<phide::dev::LaunchConfig> cfgs;
+                if (m_fetchLaunchConfigs) m_fetchLaunchConfigs(cfgs, m_selectedLaunchConfigIdx);
+                m_onStartDebug(cfgs.empty() ? -1 : static_cast<int>(m_selectedLaunchConfigIdx));
+            }
+        } else if (inRect(pt, m_dbgRailStopBounds) && m_isDebugActive) {
+            TriggerDebugAction(DebugAction::Stop);
+        } else if (inRect(pt, m_dbgRailContBounds) && m_isDebugActive) {
+            TriggerDebugAction(DebugAction::Continue);
+        } else if (inRect(pt, m_dbgRailPauseBounds) && m_isDebugActive) {
+            TriggerDebugAction(DebugAction::Pause);
+        } else if (inRect(pt, m_dbgRailOverBounds) && m_isDebugActive && IsDebugPaused()) {
+            TriggerDebugAction(DebugAction::StepOver);
+        } else if (inRect(pt, m_dbgRailIntoBounds) && m_isDebugActive && IsDebugPaused()) {
+            TriggerDebugAction(DebugAction::StepInto);
+        } else if (inRect(pt, m_dbgRailOutBounds) && m_isDebugActive && IsDebugPaused()) {
+            TriggerDebugAction(DebugAction::StepOut);
+        } else if (inRect(pt, m_dbgRailConfigBounds)) {
+            if (m_onOpenLaunchJson) m_onOpenLaunchJson();
+        }
+        if (m_outputCallback) m_outputCallback();
+        return true;
+    }
+
     // Check Debug Inspector Panel (#27 Variables / Watch / Call Stack / Exceptions)
     if (m_debugInspectorBounds.right > m_debugInspectorBounds.left && inRect(pt, m_debugInspectorBounds)) {
+        if (inRect(pt, m_dbgStartBtnBounds)) {
+            if (m_isDebugActive) {
+                TriggerDebugAction(DebugAction::Restart);
+            } else if (m_onStartDebug) {
+                std::vector<phide::dev::LaunchConfig> cfgs;
+                if (m_fetchLaunchConfigs) m_fetchLaunchConfigs(cfgs, m_selectedLaunchConfigIdx);
+                m_onStartDebug(cfgs.empty() ? -1 : static_cast<int>(m_selectedLaunchConfigIdx));
+            }
+            if (m_outputCallback) m_outputCallback();
+            return true;
+        }
+        if (inRect(pt, m_dbgConfigChipBounds)) {
+            std::vector<phide::dev::LaunchConfig> cfgs;
+            if (m_fetchLaunchConfigs) m_fetchLaunchConfigs(cfgs, m_selectedLaunchConfigIdx);
+            if (!cfgs.empty()) {
+                m_selectedLaunchConfigIdx = (m_selectedLaunchConfigIdx + 1) % cfgs.size();
+            }
+            if (m_outputCallback) m_outputCallback();
+            return true;
+        }
+        if (inRect(pt, m_dbgSecVarsHdrBounds)) { m_dbgSecVarsOpen = !m_dbgSecVarsOpen; if (m_outputCallback) m_outputCallback(); return true; }
+        if (inRect(pt, m_dbgSecWatchHdrBounds)) { m_dbgSecWatchOpen = !m_dbgSecWatchOpen; if (m_outputCallback) m_outputCallback(); return true; }
+        if (inRect(pt, m_dbgSecStackHdrBounds)) { m_dbgSecStackOpen = !m_dbgSecStackOpen; if (m_outputCallback) m_outputCallback(); return true; }
+        if (inRect(pt, m_dbgSecBpsHdrBounds)) { m_dbgSecBpsOpen = !m_dbgSecBpsOpen; if (m_outputCallback) m_outputCallback(); return true; }
         if (inRect(pt, m_debugWatchInputBounds)) {
             m_debugWatchInputFocused = true;
             if (m_outputCallback) m_outputCallback();
@@ -7442,6 +7765,15 @@ bool TerminalPanel::OnMouseMove(POINT pt, bool isLButtonDown, float clientH) {
     m_hoverMinimize = inRect(pt, m_minimizeBtnBounds);
     m_hoverClearConsole = inRect(pt, m_clearConsoleBtnBounds);
 
+    m_hoveredDbgRailBtn = -1;
+    if (inRect(pt, m_dbgRailStartBounds)) m_hoveredDbgRailBtn = 0;
+    else if (inRect(pt, m_dbgRailStopBounds)) m_hoveredDbgRailBtn = 1;
+    else if (inRect(pt, m_dbgRailContBounds) || inRect(pt, m_dbgRailPauseBounds)) m_hoveredDbgRailBtn = 2;
+    else if (inRect(pt, m_dbgRailOverBounds)) m_hoveredDbgRailBtn = 3;
+    else if (inRect(pt, m_dbgRailIntoBounds)) m_hoveredDbgRailBtn = 4;
+    else if (inRect(pt, m_dbgRailOutBounds)) m_hoveredDbgRailBtn = 5;
+    else if (inRect(pt, m_dbgRailConfigBounds)) m_hoveredDbgRailBtn = 6;
+
     if (m_isDebugActive) {
         m_hoveredDebugAction = HitTestDebugButtons(pt);
     } else {
@@ -7637,6 +7969,20 @@ bool TerminalPanel::OnChar(wchar_t ch) {
         } else if (ch >= 32 && m_renameBuffer.size() < 48) {
             m_renameBuffer.push_back(ch);
         }
+        return true;
+    }
+    if (m_dbgFilterInputFocused) {
+        if (ch == L'\r' || ch == L'\n') {
+            m_dbgFilterInputFocused = false;
+        } else if (ch == L'\b') {
+            if (!m_dbgFilterQuery.empty()) m_dbgFilterQuery.pop_back();
+        } else if (ch == 27) {
+            m_dbgFilterQuery.clear();
+            m_dbgFilterInputFocused = false;
+        } else if (ch >= 32 && ch != 127 && m_dbgFilterQuery.size() < 128) {
+            m_dbgFilterQuery.push_back(ch);
+        }
+        if (m_outputCallback) m_outputCallback();
         return true;
     }
     if (m_showFindBar && m_findFocused) {

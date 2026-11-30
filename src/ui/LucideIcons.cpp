@@ -264,7 +264,7 @@ void LucideIcons::DrawFiles(ID2D1RenderTarget* pRT, const D2D1_RECT_F& bounds, I
     const float bw = bounds.right - bounds.left;
     const float bh = bounds.bottom - bounds.top;
     const float minDim = (std::min)(bw, bh);
-    const float iconSize = (minDim > 28.0f) ? (minDim * 0.54f) : (minDim * 0.88f);
+    const float iconSize = (minDim > 22.0f) ? (minDim * 0.52f) : (minDim * 0.84f);
     const float s = iconSize / 24.0f;
     const float ox = bounds.left + (bw - 24.0f * s) / 2.0f;
     const float oy = bounds.top + (bh - 24.0f * s) / 2.0f;
@@ -303,7 +303,7 @@ void LucideIcons::DrawDebug(ID2D1RenderTarget* pRT, const D2D1_RECT_F& bounds, I
     const float bw = bounds.right - bounds.left;
     const float bh = bounds.bottom - bounds.top;
     const float minDim = (std::min)(bw, bh);
-    const float iconSize = (minDim > 28.0f) ? (minDim * 0.54f) : (minDim * 0.88f);
+    const float iconSize = (minDim > 22.0f) ? (minDim * 0.52f) : (minDim * 0.84f);
     const float s = iconSize / 24.0f;
     const float ox = bounds.left + (bw - 24.0f * s) / 2.0f;
     const float oy = bounds.top + (bh - 24.0f * s) / 2.0f;
@@ -606,7 +606,7 @@ void LucideIcons::DrawTerminalNotebook(ID2D1RenderTarget* pRT, const D2D1_RECT_F
     const float bw = bounds.right - bounds.left;
     const float bh = bounds.bottom - bounds.top;
     const float minDim = (std::min)(bw, bh);
-    const float iconSize = (minDim > 28.0f) ? (minDim * 0.54f) : (minDim * 0.88f);
+    const float iconSize = (minDim > 22.0f) ? (minDim * 0.52f) : (minDim * 0.84f);
     const float s = iconSize / 24.0f;
     const float ox = bounds.left + (bw - 24.0f * s) / 2.0f;
     const float oy = bounds.top + (bh - 24.0f * s) / 2.0f;
@@ -1521,7 +1521,7 @@ void LucideIcons::DrawExternalLink(ID2D1RenderTarget* pRT, const D2D1_RECT_F& bo
     const float bw = bounds.right - bounds.left;
     const float bh = bounds.bottom - bounds.top;
     const float minDim = (std::min)(bw, bh);
-    const float iconSize = (minDim > 28.0f) ? (minDim * 0.54f) : (minDim * 0.88f);
+    const float iconSize = (minDim > 22.0f) ? (minDim * 0.52f) : (minDim * 0.84f);
     const float s = iconSize / 24.0f;
     const float ox = bounds.left + (bw - 24.0f * s) / 2.0f;
     const float oy = bounds.top + (bh - 24.0f * s) / 2.0f;
@@ -1947,7 +1947,7 @@ void LucideIcons::DrawApi(ID2D1RenderTarget* pRT, const D2D1_RECT_F& bounds, ID2
     const float bw = bounds.right - bounds.left;
     const float bh = bounds.bottom - bounds.top;
     const float minDim = (std::min)(bw, bh);
-    const float iconSize = (minDim > 28.0f) ? (minDim * 0.54f) : (minDim * 0.88f);
+    const float iconSize = (minDim > 22.0f) ? (minDim * 0.52f) : (minDim * 0.84f);
     const float s = iconSize / 24.0f;
     const float ox = bounds.left + (bw - 24.0f * s) * 0.5f;
     const float oy = bounds.top + (bh - 24.0f * s) * 0.5f;

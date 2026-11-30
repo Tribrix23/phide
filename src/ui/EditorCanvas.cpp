@@ -1944,8 +1944,84 @@ void EditorCanvas::RenderSinglePane(ID2D1RenderTarget* pRT, Theme& theme, const 
                 RenderDiffView(pRT, theme, config, activeDoc, canvasLeft, canvasWidth, contentTopY, clientHeight, isPaneFocused);
             }
         } else {
-            RenderCode(pRT, theme, config, activeDoc, canvasLeft, canvasWidth, contentTopY, clientHeight, isPaneFocused,
+            if (isPaneFocused) {
+                m_conflictBannerResolveBounds = {};
+                m_conflictBannerAcceptCurBounds = {};
+                m_conflictBannerAcceptIncBounds = {};
+                m_gutterConfigGearBounds = {};
+            }
+            float codeTopY = contentTopY;
+            if (!activeDoc.mergeConflicts.empty()) {
+                const float bannerH = config.ScaleF(28.0f);
+                D2D1_RECT_F rcBanner = D2D1::RectF(canvasLeft + config.ScaleF(8.0f), contentTopY + config.ScaleF(4.0f),
+                                                   canvasLeft + canvasWidth - config.ScaleF(8.0f), contentTopY + bannerH);
+                Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> banBg, banBorder, banAmber, banLink;
+                pRT->CreateSolidColorBrush(theme.IsDarkMode() ? D2D1::ColorF(0.24f, 0.17f, 0.06f, 0.94f)
+                                                              : D2D1::ColorF(1.00f, 0.95f, 0.84f, 0.96f), &banBg);
+                pRT->CreateSolidColorBrush(theme.IsDarkMode() ? D2D1::ColorF(0.55f, 0.39f, 0.12f, 0.85f)
+                                                              : D2D1::ColorF(0.85f, 0.65f, 0.25f, 0.85f), &banBorder);
+                pRT->CreateSolidColorBrush(theme.IsDarkMode() ? D2D1::ColorF(0.96f, 0.72f, 0.22f, 1.0f)
+                                                              : D2D1::ColorF(0.75f, 0.48f, 0.05f, 1.0f), &banAmber);
+                pRT->CreateSolidColorBrush(theme.IsDarkMode() ? D2D1::ColorF(0.38f, 0.68f, 0.98f, 1.0f)
+                                                              : D2D1::ColorF(0.08f, 0.42f, 0.82f, 1.0f), &banLink);
+
+                D2D1_ROUNDED_RECT rrcBan = D2D1::RoundedRect(rcBanner, 5.0f, 5.0f);
+                if (banBg) pRT->FillRoundedRectangle(rrcBan, banBg.Get());
+                if (banBorder) pRT->DrawRoundedRectangle(rrcBan, banBorder.Get(), 0.9f);
+
+                IDWriteTextFormat* uiFmt = theme.fontMenuItem ? theme.fontMenuItem.Get() : theme.fontBody.Get();
+                if (uiFmt) {
+                    std::wstring msg = L"File has unresolved merge conflicts (" + std::to_wstring(activeDoc.mergeConflicts.size()) + L")";
+                    pRT->DrawText(msg.c_str(), static_cast<UINT32>(msg.size()), uiFmt,
+                                  D2D1::RectF(rcBanner.left + config.ScaleF(12.0f), rcBanner.top + config.ScaleF(4.0f),
+                                              rcBanner.right - config.ScaleF(280.0f), rcBanner.bottom),
+                                  banAmber ? banAmber.Get() : theme.brushTextPrimary.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+
+                    float linkY1 = rcBanner.top + config.ScaleF(4.0f);
+                    float linkY2 = rcBanner.bottom - config.ScaleF(2.0f);
+                    float rx = rcBanner.right - config.ScaleF(10.0f);
+
+                    D2D1_RECT_F rcInc = D2D1::RectF(rx - config.ScaleF(96.0f), linkY1, rx, linkY2);
+                    rx = rcInc.left - config.ScaleF(12.0f);
+                    D2D1_RECT_F rcCur = D2D1::RectF(rx - config.ScaleF(90.0f), linkY1, rx, linkY2);
+                    rx = rcCur.left - config.ScaleF(12.0f);
+                    D2D1_RECT_F rcRes = D2D1::RectF(rx - config.ScaleF(110.0f), linkY1, rx, linkY2);
+
+                    if (banLink) {
+                        pRT->DrawText(L"Resolve conflicts...", 18, uiFmt, rcRes, banLink.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                        pRT->DrawText(L"Accept Current", 14, uiFmt, rcCur, banLink.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                        pRT->DrawText(L"Accept Incoming", 15, uiFmt, rcInc, banLink.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    }
+                    if (isPaneFocused) {
+                        m_conflictBannerResolveBounds = rcRes;
+                        m_conflictBannerAcceptCurBounds = rcCur;
+                        m_conflictBannerAcceptIncBounds = rcInc;
+                    }
+                }
+                codeTopY += bannerH + config.ScaleF(2.0f);
+            }
+
+            RenderCode(pRT, theme, config, activeDoc, canvasLeft, canvasWidth, codeTopY, clientHeight, isPaneFocused,
                        highlightQuery, highlightMatchCase, highlightWholeWord, highlightUseRegex, isRenaming, groupIdx);
+
+            // Subtle Project Structure / Config Gear in gutter for config files (Image 6)
+            if (isPaneFocused && !activeDoc.fileName.empty()) {
+                std::wstring fnLower = activeDoc.fileName;
+                for (auto& c : fnLower) c = static_cast<wchar_t>(towlower(c));
+                bool isConfigFile = (fnLower == L"local.properties" || fnLower == L".env" ||
+                                     fnLower == L"package.json" || fnLower == L"tsconfig.json" ||
+                                     fnLower == L"launch.json" || fnLower == L"settings.json");
+                if (isConfigFile) {
+                    float gearSz = config.ScaleF(16.0f);
+                    float gearX = canvasLeft + config.ScaleF(4.0f);
+                    float gearY = codeTopY + config.ScaleF(6.0f);
+                    m_gutterConfigGearBounds = D2D1::RectF(gearX, gearY, gearX + gearSz, gearY + gearSz);
+                    ID2D1Brush* gearBrush = theme.brushTextMuted ? theme.brushTextMuted.Get() : theme.brushTextSecondary.Get();
+                    if (gearBrush) {
+                        m_icons.DrawSettings(pRT, m_gutterConfigGearBounds, gearBrush, 1.2f);
+                    }
+                }
+            }
         }
     }
 }
@@ -2201,6 +2277,10 @@ void EditorCanvas::RenderTabs(ID2D1RenderTarget* pRT, Theme& theme, const app::A
     }
     const float tabH = config.ScaleF(34.0f);
     const float cornerRadius = hasLeftDrawer ? 0.0f : config.ScaleF(14.0f);
+    const float tabPadY = config.ScaleF(4.0f);
+    const float tabGap = config.ScaleF(4.0f);
+    const float tabLeftPad = config.ScaleF(6.0f);
+    const float tabPillRadius = config.ScaleF(6.0f);
 
     // 1. Tab Bar Background (#181818 in dark, #ECECEC in light)
     D2D1_RECT_F rcTabBar = D2D1::RectF(canvasLeft, headerH, canvasLeft + canvasWidth, headerH + tabH);
@@ -2230,11 +2310,9 @@ void EditorCanvas::RenderTabs(ID2D1RenderTarget* pRT, Theme& theme, const app::A
 
     m_scratchTabWidths.resize(docs.size());
     auto& tabWidths = m_scratchTabWidths;
-    float sumW = 0.0f;
+    float sumW = tabLeftPad;
     for (size_t i = 0; i < docs.size(); ++i) {
         auto& doc = docs[i];
-        bool isFirstTab = (i == 0);
-        float tabCurve = (isFirstTab && !hasLeftDrawer) ? cornerRadius : 0.0f;
 
         std::wstring title = doc.fileName.empty() ? L"Untitled-1" : doc.fileName;
         float textW = static_cast<float>(title.length()) * config.ScaleF(7.5f);
@@ -2242,14 +2320,11 @@ void EditorCanvas::RenderTabs(ID2D1RenderTarget* pRT, Theme& theme, const app::A
             textW += static_cast<float>(tabDisambigSuffixes[i].length() + 3) * config.ScaleF(6.5f);
         }
 
-        float tabW = config.ScaleF(16.0f + 16.0f + 58.0f) + textW;
-        if (tabCurve > 0.0f) {
-            tabW += config.ScaleF(6.0f);
-        }
+        float tabW = config.ScaleF(16.0f + 16.0f + 56.0f) + textW;
         const float maxTabW = !tabDisambigSuffixes[i].empty() ? config.ScaleF(300.0f) : config.ScaleF(244.0f);
-        tabW = (std::clamp)(tabW, config.ScaleF(122.0f), maxTabW);
+        tabW = (std::clamp)(tabW, config.ScaleF(118.0f), maxTabW);
         tabWidths[i] = tabW;
-        sumW += tabW;
+        sumW += tabW + tabGap;
     }
     totalTabsWidth = sumW;
 
@@ -2271,8 +2346,8 @@ void EditorCanvas::RenderTabs(ID2D1RenderTarget* pRT, Theme& theme, const app::A
             }
         }
         if (shouldAutoScroll) {
-            float activeStart = 0.0f;
-            for (int i = 0; i < activeDocIdx; ++i) activeStart += tabWidths[i];
+            float activeStart = tabLeftPad;
+            for (int i = 0; i < activeDocIdx; ++i) activeStart += tabWidths[i] + tabGap;
             float activeEnd = activeStart + tabWidths[activeDocIdx];
 
             if (activeStart < tabScrollOffset) {
@@ -2287,60 +2362,98 @@ void EditorCanvas::RenderTabs(ID2D1RenderTarget* pRT, Theme& theme, const app::A
     D2D1_RECT_F rcTabsClip = D2D1::RectF(canvasLeft, headerH, canvasLeft + tabsAvailW, headerH + tabH);
     pRT->PushAxisAlignedClip(rcTabsClip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
-    float curX = canvasLeft - tabScrollOffset;
+    const bool showPhantomInBar = m_isDraggingTab && m_tabDropTargetGroup == groupIdx &&
+                                  m_tabDropTargetIdx >= 0 && m_tabSnapZone == editor::TabSnapZone::TabBar;
+    float phantomW = config.ScaleF(138.0f);
+    if (showPhantomInBar) {
+        if (m_dragTabGroup == groupIdx && m_dragTabIdx >= 0 && m_dragTabIdx < static_cast<int>(tabWidths.size())) {
+            phantomW = tabWidths[static_cast<size_t>(m_dragTabIdx)];
+        } else if (!m_dragTabTitle.empty()) {
+            float tw = config.ScaleF(16.0f + 16.0f + 56.0f) + static_cast<float>(m_dragTabTitle.length()) * config.ScaleF(7.5f);
+            phantomW = (std::clamp)(tw, config.ScaleF(118.0f), config.ScaleF(244.0f));
+        }
+    }
+    float curX = canvasLeft + tabLeftPad - tabScrollOffset;
+    bool phantomDrawn = false;
+    auto drawPhantomTab = [&]() {
+        phantomDrawn = true;
+        D2D1_RECT_F rcPh = D2D1::RectF(curX, headerH + tabPadY, curX + phantomW, headerH + tabH - tabPadY);
+        D2D1_ROUNDED_RECT rrcPh = D2D1::RoundedRect(rcPh, tabPillRadius, tabPillRadius);
+
+        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> phFill, phBorder, phSkel;
+        pRT->CreateSolidColorBrush(theme.IsDarkMode() ? D2D1::ColorF(0.24f, 0.52f, 0.96f, 0.10f)
+                                                      : D2D1::ColorF(0.12f, 0.45f, 0.85f, 0.08f), &phFill);
+        pRT->CreateSolidColorBrush(theme.IsDarkMode() ? D2D1::ColorF(0.35f, 0.65f, 0.98f, 0.65f)
+                                                      : D2D1::ColorF(0.12f, 0.45f, 0.85f, 0.60f), &phBorder);
+        pRT->CreateSolidColorBrush(theme.IsDarkMode() ? D2D1::ColorF(0.60f, 0.72f, 0.90f, 0.22f)
+                                                      : D2D1::ColorF(0.30f, 0.45f, 0.68f, 0.18f), &phSkel);
+        if (phFill) pRT->FillRoundedRectangle(rrcPh, phFill.Get());
+
+        Microsoft::WRL::ComPtr<ID2D1Factory> pFac;
+        pRT->GetFactory(&pFac);
+        Microsoft::WRL::ComPtr<ID2D1StrokeStyle> dashStyle;
+        if (pFac) {
+            D2D1_STROKE_STYLE_PROPERTIES props = D2D1::StrokeStyleProperties(
+                D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
+                D2D1_LINE_JOIN_ROUND, 10.0f, D2D1_DASH_STYLE_DASH, 0.0f);
+            pFac->CreateStrokeStyle(props, nullptr, 0, &dashStyle);
+        }
+        if (phBorder) {
+            pRT->DrawRoundedRectangle(rrcPh, phBorder.Get(), 1.3f, dashStyle.Get());
+        }
+
+        // Skeleton icon + skeleton label bar inside the phantom tab
+        if (phSkel) {
+            float cyPh = (rcPh.top + rcPh.bottom) * 0.5f;
+            float icoSz = config.ScaleF(13.0f);
+            D2D1_RECT_F rcSkelIco = D2D1::RectF(rcPh.left + config.ScaleF(10.0f), cyPh - icoSz * 0.5f,
+                                                rcPh.left + config.ScaleF(10.0f) + icoSz, cyPh + icoSz * 0.5f);
+            pRT->FillRoundedRectangle(D2D1::RoundedRect(rcSkelIco, 3.0f, 3.0f), phSkel.Get());
+
+            float barH = config.ScaleF(7.0f);
+            float barLeft = rcSkelIco.right + config.ScaleF(8.0f);
+            float barRight = (std::max)(barLeft + config.ScaleF(20.0f), rcPh.right - config.ScaleF(24.0f));
+            D2D1_RECT_F rcSkelTxt = D2D1::RectF(barLeft, cyPh - barH * 0.5f, barRight, cyPh + barH * 0.5f);
+            pRT->FillRoundedRectangle(D2D1::RoundedRect(rcSkelTxt, 3.5f, 3.5f), phSkel.Get());
+        }
+        curX += phantomW + tabGap;
+    };
+
     for (size_t i = 0; i < docs.size(); ++i) {
+        if (showPhantomInBar && !phantomDrawn && static_cast<int>(i) == m_tabDropTargetIdx) {
+            drawPhantomTab();
+        }
         auto& doc = docs[i];
+        // Plucked/grabbed tab disappears from its original slot while dragging
+        if (m_isDraggingTab && m_dragTabGroup == groupIdx && static_cast<int>(i) == m_dragTabIdx) {
+            doc.tabBounds = {};
+            doc.closeBounds = {};
+            doc.undockBounds = {};
+            continue;
+        }
         bool isActive = (static_cast<int>(i) == activeDocIdx);
-        bool isFirstTab = (i == 0);
-        float tabCurve = (isFirstTab && !hasLeftDrawer && tabScrollOffset <= 0.0f) ? cornerRadius : 0.0f;
         float tabW = tabWidths[i];
         std::wstring title = doc.fileName.empty() ? L"Untitled-1" : doc.fileName;
 
-        D2D1_RECT_F rcTab = D2D1::RectF(curX, headerH, curX + tabW, headerH + tabH);
+        // Android Studio New UI style: compact rounded-rect pill inside the tab bar
+        D2D1_RECT_F rcTab = D2D1::RectF(curX, headerH + tabPadY, curX + tabW, headerH + tabH - tabPadY);
         doc.tabBounds = rcTab;
+        D2D1_ROUNDED_RECT rrcTab = D2D1::RoundedRect(rcTab, tabPillRadius, tabPillRadius);
 
-        // Draw tab surface
+        // Draw active tab pill surface + crisp 1px rounded border (no top blue bar, no vertical dividers)
         if (isActive) {
-            FillUpperLeftRoundedRect(pRT, theme.brushTabActiveBg.Get(), rcTab, tabCurve);
-            // Top active tab highlight border (2px Accent Blue) - ONLY on focused editor group!
-            if (isFocused) {
-                if (tabCurve > 0.0f) {
-                    Microsoft::WRL::ComPtr<ID2D1Factory> pFactory;
-                    pRT->GetFactory(&pFactory);
-                    if (pFactory) {
-                        Microsoft::WRL::ComPtr<ID2D1PathGeometry> pTopPath;
-                        if (SUCCEEDED(pFactory->CreatePathGeometry(&pTopPath))) {
-                            Microsoft::WRL::ComPtr<ID2D1GeometrySink> sinkTop;
-                            if (SUCCEEDED(pTopPath->Open(&sinkTop))) {
-                                sinkTop->BeginFigure(D2D1::Point2F(rcTab.left + 0.5f, headerH + tabCurve), D2D1_FIGURE_BEGIN_HOLLOW);
-                                D2D1_ARC_SEGMENT arcTop{};
-                                arcTop.point = D2D1::Point2F(rcTab.left + tabCurve, headerH + 1.0f);
-                                arcTop.size = D2D1::SizeF(tabCurve, tabCurve);
-                                arcTop.rotationAngle = 0.0f;
-                                arcTop.sweepDirection = D2D1_SWEEP_DIRECTION_CLOCKWISE;
-                                arcTop.arcSize = D2D1_ARC_SIZE_SMALL;
-                                sinkTop->AddArc(arcTop);
-                                sinkTop->AddLine(D2D1::Point2F(rcTab.right, headerH + 1.0f));
-                                sinkTop->EndFigure(D2D1_FIGURE_END_OPEN);
-                                sinkTop->Close();
-                                pRT->DrawGeometry(pTopPath.Get(), theme.brushBrandAccent.Get(), 2.0f);
-                            }
-                        }
-                    }
-                } else {
-                    if (theme.brushBrandAccent) {
-                        pRT->DrawLine(
-                            D2D1::Point2F(rcTab.left, headerH + 1.0f),
-                            D2D1::Point2F(rcTab.right, headerH + 1.0f),
-                            theme.brushBrandAccent.Get(),
-                            2.0f
-                        );
-                    }
-                }
+            if (theme.brushTabActiveBg) {
+                pRT->FillRoundedRectangle(rrcTab, theme.brushTabActiveBg.Get());
+            }
+            ID2D1Brush* pillBorderBrush = isFocused
+                ? (theme.brushBrandAccent ? theme.brushBrandAccent.Get() : theme.brushTabBorder.Get())
+                : (theme.brushBorderSubtle ? theme.brushBorderSubtle.Get() : theme.brushTabBorder.Get());
+            if (pillBorderBrush) {
+                pRT->DrawRoundedRectangle(rrcTab, pillBorderBrush, 1.0f);
             }
         }
 
-        // Tab Color Accent Stripe (#2 Smart Tab Hygiene: bottom 2.5px colored tag stripe)
+        // Tab Color Accent Stripe (#2 Smart Tab Hygiene: subtle inset bottom colored tag stripe)
         if (doc.tabColorTag >= 1 && doc.tabColorTag <= 4) {
             D2D1_COLOR_F tagColor = D2D1::ColorF(0.23f, 0.51f, 0.96f); // 1=Blue
             if (doc.tabColorTag == 2) tagColor = D2D1::ColorF(0.13f, 0.77f, 0.45f);      // 2=Emerald
@@ -2348,25 +2461,20 @@ void EditorCanvas::RenderTabs(ID2D1RenderTarget* pRT, Theme& theme, const app::A
             else if (doc.tabColorTag == 4) tagColor = D2D1::ColorF(0.68f, 0.38f, 0.98f); // 4=Purple
             Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> tagBrush;
             if (SUCCEEDED(pRT->CreateSolidColorBrush(tagColor, &tagBrush)) && tagBrush) {
-                pRT->FillRectangle(D2D1::RectF(rcTab.left + 1.0f, headerH + tabH - 2.5f, rcTab.right - 1.0f, headerH + tabH), tagBrush.Get());
+                pRT->FillRoundedRectangle(
+                    D2D1::RoundedRect(
+                        D2D1::RectF(rcTab.left + config.ScaleF(8.0f), rcTab.bottom - config.ScaleF(2.5f),
+                                    rcTab.right - config.ScaleF(8.0f), rcTab.bottom - config.ScaleF(0.5f)),
+                        1.0f, 1.0f),
+                    tagBrush.Get());
             }
         }
 
-        // Right tab divider line
-        if (theme.brushTabBorder) {
-            pRT->DrawLine(
-                D2D1::Point2F(rcTab.right - 0.5f, headerH),
-                D2D1::Point2F(rcTab.right - 0.5f, headerH + tabH),
-                theme.brushTabBorder.Get(),
-                1.0f
-            );
-        }
-
-        // Icon (18px)
-        const float iconPadX = (tabCurve > 0.0f) ? config.ScaleF(14.0f) : config.ScaleF(10.0f);
+        // Icon (16px)
+        const float iconPadX = config.ScaleF(10.0f);
         const float iconX = rcTab.left + iconPadX;
-        const float iconCenterY = headerH + tabH / 2.0f;
-        const float iconSz = config.ScaleF(18.0f);
+        const float iconCenterY = (rcTab.top + rcTab.bottom) * 0.5f;
+        const float iconSz = config.ScaleF(16.0f);
         const float iconHalf = iconSz * 0.5f;
         D2D1_RECT_F iconBounds = D2D1::RectF(
             iconX,
@@ -2379,9 +2487,9 @@ void EditorCanvas::RenderTabs(ID2D1RenderTarget* pRT, Theme& theme, const app::A
 
         // Close & Undock Button Layout (reserve exact horizontal width so title & status dots never overlap)
         const float closeSize = config.ScaleF(16.0f);
-        const float closeX = rcTab.right - config.ScaleF(20.0f);
-        const float closeY = headerH + (tabH - closeSize) / 2.0f;
-        const float undockX = closeX - config.ScaleF(19.0f);
+        const float closeX = rcTab.right - config.ScaleF(22.0f);
+        const float closeY = rcTab.top + ((rcTab.bottom - rcTab.top) - closeSize) * 0.5f;
+        const float undockX = closeX - config.ScaleF(18.0f);
         bool hasErrors = false;
         bool hasWarnings = false;
         for (const auto& diag : doc.diagnostics) {
@@ -2399,13 +2507,13 @@ void EditorCanvas::RenderTabs(ID2D1RenderTarget* pRT, Theme& theme, const app::A
                           : ((doc.isDirty || hasDiagDot) ? config.ScaleF(12.0f) : config.ScaleF(2.0f));
 
         // Title: preview tabs use fontTabPreview (italic), pinned tabs use fontTab (regular)
-        float textStartX = rcTab.left + ((tabCurve > 0.0f) ? config.ScaleF(36.0f) : config.ScaleF(32.0f));
+        float textStartX = rcTab.left + config.ScaleF(30.0f);
         float textMaxW   = (std::max)(10.0f, undockX - dotReserveW - textStartX);
         D2D1_RECT_F rcTitle = D2D1::RectF(
             textStartX,
-            headerH,
+            rcTab.top,
             textStartX + textMaxW,
-            headerH + tabH
+            rcTab.bottom
         );
         IDWriteTextFormat* pTextFmt = doc.isPreview ? 
             (theme.fontTabPreview ? theme.fontTabPreview.Get() : theme.fontMenuItem.Get()) :
@@ -2535,7 +2643,11 @@ void EditorCanvas::RenderTabs(ID2D1RenderTarget* pRT, Theme& theme, const app::A
             }
         }
 
-        curX += tabW;
+        curX += tabW + tabGap;
+    }
+
+    if (showPhantomInBar && !phantomDrawn) {
+        drawPhantomTab();
     }
 
     pRT->PopAxisAlignedClip();
@@ -2657,23 +2769,6 @@ void EditorCanvas::RenderTabs(ID2D1RenderTarget* pRT, Theme& theme, const app::A
     } else {
         if (outTrack) *outTrack = D2D1::RectF(0, 0, 0, 0);
         if (outThumb) *outThumb = D2D1::RectF(0, 0, 0, 0);
-    }
-
-    // 3. Tab Drag-and-Drop Insertion Line Indicator & Floating Tab Pill (Image 3: "Buffer.cpp")
-    if (m_isDraggingTab && m_tabDropTargetGroup == groupIdx) {
-        if (m_tabDropTargetIdx >= 0) {
-            float dropX = canvasLeft - tabScrollOffset;
-            for (int i = 0; i < m_tabDropTargetIdx && i < static_cast<int>(docs.size()); ++i) {
-                dropX += tabWidths[i];
-            }
-            if (dropX >= canvasLeft && dropX <= canvasLeft + canvasWidth) {
-                D2D1_RECT_F rcDropLine = D2D1::RectF(dropX - 1.5f, headerH + 1.0f, dropX + 1.5f, headerH + tabH - 1.0f);
-                ID2D1Brush* pDropBrush = theme.brushBrandAccent ? theme.brushBrandAccent.Get() : theme.brushTabBorder.Get();
-                if (pDropBrush) {
-                    pRT->FillRectangle(rcDropLine, pDropBrush);
-                }
-            }
-        }
     }
 }
 

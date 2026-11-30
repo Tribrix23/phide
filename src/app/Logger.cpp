@@ -778,6 +778,8 @@ struct Logger::Impl {
     std::condition_variable queueCv;
     std::condition_variable flushCv;
     std::deque<LogEntry> queue;
+    std::deque<RecentLogEntry> recentLogs;
+    static constexpr size_t kMaxRecentLogs = 500;
     bool stopRequested = false;
     bool flushRequested = false;
     uint64_t flushGeneration = 0;
@@ -1213,6 +1215,22 @@ void Logger::Log(LogCategory category, LogLevel level, const std::wstring& messa
             m_impl->droppedCount.fetch_add(1, std::memory_order_relaxed);
         }
 
+        // Also record in recentLogs ring buffer for Logcat UI
+        RecentLogEntry rEntry;
+        wchar_t tsBuf[32]{};
+        swprintf_s(tsBuf, L"%04d-%02d-%02d %02d:%02d:%02d.%03d",
+                   entry.st.wYear, entry.st.wMonth, entry.st.wDay,
+                   entry.st.wHour, entry.st.wMinute, entry.st.wSecond, entry.st.wMilliseconds);
+        rEntry.timestamp = tsBuf;
+        rEntry.tid = entry.tid;
+        rEntry.category = entry.category;
+        rEntry.level = entry.level;
+        rEntry.message = entry.message;
+        if (m_impl->recentLogs.size() >= Impl::kMaxRecentLogs) {
+            m_impl->recentLogs.pop_front();
+        }
+        m_impl->recentLogs.push_back(std::move(rEntry));
+
         shouldNotify = m_impl->queue.empty();
         m_impl->queue.push_back(std::move(entry));
     }
@@ -1227,6 +1245,19 @@ void Logger::LogUtf8(LogCategory category, LogLevel level, const std::string& me
         return;
     }
     Log(category, level, Utf8ToWideFast(message));
+}
+
+void Logger::CopyRecentLogs(std::vector<RecentLogEntry>& out) const {
+    out.clear();
+    if (!m_impl) return;
+    std::lock_guard<std::mutex> lock(m_impl->queueMutex);
+    out.assign(m_impl->recentLogs.begin(), m_impl->recentLogs.end());
+}
+
+void Logger::ClearRecentLogs() {
+    if (!m_impl) return;
+    std::lock_guard<std::mutex> lock(m_impl->queueMutex);
+    m_impl->recentLogs.clear();
 }
 
 void Logger::Flush(uint32_t timeoutMs) {

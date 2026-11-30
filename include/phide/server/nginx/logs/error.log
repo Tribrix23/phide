@@ -2344,3 +2344,19 @@
 2026/11/30 07:28:34 [error] 21640#22776: CreateFile() "C:\Users\Administrator\Downloads\studio\phide\include\phide\server\nginx/logs/nginx.pid" failed (2: The system cannot find the file specified)
 2026/11/30 08:41:02 [notice] 9828#22152: signal process started
 2026/11/30 08:41:02 [error] 9828#22152: CreateFile() "C:\Users\Administrator\Downloads\studio\phide\include\phide\server\nginx/logs/nginx.pid" failed (2: The system cannot find the file specified)
+2026/11/30 09:59:17 [notice] 28808#6396: signal process started
+2026/11/30 09:59:17 [error] 28808#6396: CreateFile() "C:\Users\Administrator\Downloads\studio\phide\include\phide\server\nginx/logs/nginx.pid" failed (2: The system cannot find the file specified)
+2026/11/30 10:27:11 [notice] 2316#24680: signal process started
+2026/11/30 10:27:11 [error] 2316#24680: CreateFile() "C:\Users\Administrator\Downloads\studio\phide\include\phide\server\nginx/logs/nginx.pid" failed (2: The system cannot find the file specified)
+2026/11/30 11:04:11 [notice] 26380#22008: signal process started
+2026/11/30 11:04:11 [error] 26380#22008: CreateFile() "C:\Users\Administrator\Downloads\studio\phide\include\phide\server\nginx/logs/nginx.pid" failed (2: The system cannot find the file specified)
+2026/11/30 15:35:05 [notice] 17192#28428: signal process started
+2026/11/30 15:35:05 [error] 17192#28428: CreateFile() "C:\Users\Administrator\Downloads\studio\phide\include\phide\server\nginx/logs/nginx.pid" failed (2: The system cannot find the file specified)
+2026/11/30 17:55:12 [notice] 5856#8008: signal process started
+2026/11/30 17:55:12 [error] 5856#8008: CreateFile() "C:\Users\Administrator\Downloads\studio\phide\include\phide\server\nginx/logs/nginx.pid" failed (2: The system cannot find the file specified)
+2026/11/30 18:27:04 [notice] 30364#27076: signal process started
+2026/11/30 18:27:04 [error] 30364#27076: CreateFile() "C:\Users\Administrator\Downloads\studio\phide\include\phide\server\nginx/logs/nginx.pid" failed (2: The system cannot find the file specified)
+2026/11/30 19:56:46 [notice] 7632#19412: signal process started
+2026/11/30 19:56:46 [error] 7632#19412: CreateFile() "C:\Users\Administrator\Downloads\studio\phide\include\phide\server\nginx/logs/nginx.pid" failed (2: The system cannot find the file specified)
+2026/11/30 20:45:56 [notice] 14456#26564: signal process started
+2026/11/30 20:45:56 [error] 14456#26564: CreateFile() "C:\Users\Administrator\Downloads\studio\phide\include\phide\server\nginx/logs/nginx.pid" failed (2: The system cannot find the file specified)

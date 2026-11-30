@@ -733,20 +733,20 @@ void PopupMenu::BuildViewMenuItems(const app::AppConfig& config, bool isSidebarO
     m_items.push_back({ MenuActionId::None,           L"",                   L"",             true,  false, false, false, {}, {} });
 
     // 5. Explorer, Search, Source Control, Run, Extensions
-    m_items.push_back({ MenuActionId::Explorer,       L"Explorer",           L"Ctrl+Shift+E", false, false, false, true, {}, {} });
-    m_items.push_back({ MenuActionId::Search,         L"Search",             L"Ctrl+Shift+F", false, false, false, true, {}, {} });
-    m_items.push_back({ MenuActionId::SourceControl,  L"Source Control",     L"Ctrl+Shift+G", false, false, false, true, {}, {} });
-    m_items.push_back({ MenuActionId::Run,            L"Run",                L"Ctrl+Shift+D", false, false, false, true, {}, {} });
-    m_items.push_back({ MenuActionId::Extensions,     L"Runtimes",           L"Ctrl+Shift+X", false, false, false, true, {}, {} });
+    m_items.push_back({ MenuActionId::Explorer,       L"Explorer",           L"Ctrl+Shift+E", false, false, false, true, {}, {}, MenuIconKind::Copy });
+    m_items.push_back({ MenuActionId::Search,         L"Search",             L"Ctrl+Shift+F", false, false, false, true, {}, {}, MenuIconKind::Search });
+    m_items.push_back({ MenuActionId::SourceControl,  L"Source Control",     L"Ctrl+Shift+G", false, false, false, true, {}, {}, MenuIconKind::GitBranch });
+    m_items.push_back({ MenuActionId::Run,            L"Run",                L"Ctrl+Shift+D", false, false, false, true, {}, {}, MenuIconKind::Debug });
+    m_items.push_back({ MenuActionId::Extensions,     L"Runtimes",           L"Ctrl+Shift+X", false, false, false, true, {}, {}, MenuIconKind::ExtensionsGrid });
 
     // --- Separator ---
     m_items.push_back({ MenuActionId::None,           L"",                   L"",             true,  false, false, false, {}, {} });
 
     // 6. Problems, Output, Debug Console, Terminal
-    m_items.push_back({ MenuActionId::Problems,       L"Problems",           L"Ctrl+Shift+M", false, false, false, true, {}, {} });
-    m_items.push_back({ MenuActionId::Output,         L"Output",             L"Ctrl+Shift+U", false, false, false, true, {}, {} });
-    m_items.push_back({ MenuActionId::DebugConsole,   L"Debug Console",      L"Ctrl+Shift+Y", false, false, false, true, {}, {} });
-    m_items.push_back({ MenuActionId::Terminal,       L"Terminal",           L"Ctrl+`",       false, false, false, true, {}, {} });
+    m_items.push_back({ MenuActionId::Problems,       L"Problems",           L"Ctrl+Shift+M", false, false, false, true, {}, {}, MenuIconKind::WorkspaceAudit });
+    m_items.push_back({ MenuActionId::Output,         L"Output",             L"Ctrl+Shift+U", false, false, false, true, {}, {}, MenuIconKind::LogDoc });
+    m_items.push_back({ MenuActionId::DebugConsole,   L"Debug Console",      L"Ctrl+Shift+Y", false, false, false, true, {}, {}, MenuIconKind::Terminal });
+    m_items.push_back({ MenuActionId::Terminal,       L"Terminal",           L"Ctrl+`",       false, false, false, true, {}, {}, MenuIconKind::Terminal });
 
     // --- Separator ---
     m_items.push_back({ MenuActionId::None,           L"",                   L"",             true,  false, false, false, {}, {} });
@@ -1206,6 +1206,12 @@ void PopupMenu::RenderMenuPanel(ID2D1RenderTarget* pRT, Theme& theme, const app:
                 case MenuIconKind::Debug:           m_icons.DrawBug(pRT, rcIco, glyphBrush, sw); break;
                 case MenuIconKind::Help:            m_icons.DrawHelp(pRT, rcIco, glyphBrush, sw); break;
                 case MenuIconKind::Server:          m_icons.DrawServer(pRT, rcIco, glyphBrush, sw); break;
+                case MenuIconKind::GitBranch:       m_icons.DrawGitBranch(pRT, D2D1::RectF(icoLeft - config.ScaleF(3.5f), icoTop - config.ScaleF(3.5f), icoLeft + icoSize + config.ScaleF(3.5f), icoTop + icoSize + config.ScaleF(3.5f)), glyphBrush, sw); break;
+                case MenuIconKind::ExtensionsGrid:  m_icons.DrawExtensionsGrid(pRT, rcIco, glyphBrush, sw); break;
+                case MenuIconKind::SplitEditor:     m_icons.DrawSplitEditor(pRT, rcIco, glyphBrush, sw); break;
+                case MenuIconKind::WindowIcon:      m_icons.DrawWindow(pRT, D2D1::RectF(icoLeft - config.ScaleF(3.5f), icoTop - config.ScaleF(3.5f), icoLeft + icoSize + config.ScaleF(3.5f), icoTop + icoSize + config.ScaleF(3.5f)), glyphBrush, sw); break;
+                case MenuIconKind::Book:            m_icons.DrawBook(pRT, rcIco, glyphBrush, sw); break;
+                case MenuIconKind::LogDoc:          m_icons.DrawLogIcon(pRT, rcIco, glyphBrush, sw); break;
                 case MenuIconKind::ActiveFileIcon:
                     if (!m_runTargetFileName.empty()) {
                         m_icons.DrawFileIcon(pRT, theme, rcIco, LucideIcons::GetIconTypeForPath(m_runTargetFileName, false, false));

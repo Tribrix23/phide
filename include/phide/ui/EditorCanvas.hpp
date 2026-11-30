@@ -1573,6 +1573,10 @@ public:
     [[nodiscard]] bool GetSplitLockScroll() const noexcept { return m_splitLockScroll; }
     [[nodiscard]] const D2D1_RECT_F& GetSplitLockScrollBtnBounds() const noexcept { return m_rcSplitLockScrollBtn; }
     [[nodiscard]] const D2D1_RECT_F& GetSplitSwapPanesBtnBounds() const noexcept { return m_rcSplitSwapPanesBtn; }
+    [[nodiscard]] const D2D1_RECT_F& GetConflictBannerResolveBounds() const noexcept { return m_conflictBannerResolveBounds; }
+    [[nodiscard]] const D2D1_RECT_F& GetConflictBannerAcceptCurBounds() const noexcept { return m_conflictBannerAcceptCurBounds; }
+    [[nodiscard]] const D2D1_RECT_F& GetConflictBannerAcceptIncBounds() const noexcept { return m_conflictBannerAcceptIncBounds; }
+    [[nodiscard]] const D2D1_RECT_F& GetGutterConfigGearBounds() const noexcept { return m_gutterConfigGearBounds; }
     bool SetHoveredSplitTrayBtn(POINT pt) noexcept {
         int next = -1;
         if (m_rcSplitLockScrollBtn.right > m_rcSplitLockScrollBtn.left &&
@@ -1750,6 +1754,10 @@ private:
     bool m_splitLockScroll = false;
     D2D1_RECT_F m_rcSplitLockScrollBtn{};
     D2D1_RECT_F m_rcSplitSwapPanesBtn{};
+    D2D1_RECT_F m_conflictBannerResolveBounds{};
+    D2D1_RECT_F m_conflictBannerAcceptCurBounds{};
+    D2D1_RECT_F m_conflictBannerAcceptIncBounds{};
+    D2D1_RECT_F m_gutterConfigGearBounds{};
     int m_hoveredSplitTrayBtn = -1;
 
     // #28 Test Explorer state

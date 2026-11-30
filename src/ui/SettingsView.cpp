@@ -911,8 +911,9 @@ void SettingsView::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCo
     ID2D1Brush* pBgBrush = theme.brushCanvasBg ? theme.brushCanvasBg.Get() : theme.brushRailBg.Get();
     pRT->FillRectangle(m_viewBounds, pBgBrush);
 
-    const float headerH = config.ScaleF(68.0f);
-    const float sidebarW = config.ScaleF(224.0f);
+    const bool isNarrowSplit = (width < config.ScaleF(740.0f));
+    const float headerH = isNarrowSplit ? config.ScaleF(102.0f) : config.ScaleF(68.0f);
+    const float sidebarW = (std::min)(config.ScaleF(224.0f), (std::max)(config.ScaleF(148.0f), width * 0.26f));
 
     // 2. Render Header Section (Title + Subtitle + Search Bar)
     pRT->DrawLine(
@@ -922,38 +923,34 @@ void SettingsView::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCo
         0.8f
     );
 
-    // Settings Gear Icon Badge in Header
-    const float iconBoxSize = config.ScaleF(36.0f);
-    const float iconBoxX = left + config.ScaleF(24.0f);
-    const float iconBoxY = top + (headerH - iconBoxSize) / 2.0f;
-    D2D1_RECT_F rcIconBox = D2D1::RectF(iconBoxX, iconBoxY, iconBoxX + iconBoxSize, iconBoxY + iconBoxSize);
-    D2D1_ROUNDED_RECT rrcIconBox = D2D1::RoundedRect(rcIconBox, 8.0f, 8.0f);
-
-    ID2D1Brush* pBadgeBg = theme.brushHomeBadgeBg ? theme.brushHomeBadgeBg.Get() : theme.brushItemHover.Get();
-    pRT->FillRoundedRectangle(rrcIconBox, pBadgeBg);
-    pRT->DrawRoundedRectangle(rrcIconBox, theme.brushBorderSubtle.Get(), 1.0f);
-
-    D2D1_RECT_F rcGear = D2D1::RectF(iconBoxX + 4.0f, iconBoxY + 4.0f, iconBoxX + iconBoxSize - 4.0f, iconBoxY + iconBoxSize - 4.0f);
     ID2D1Brush* pAccentBrush = theme.brushBrandAccent ? theme.brushBrandAccent.Get() : theme.brushTextWhite.Get();
-    m_icons.DrawSettings(pRT, rcGear, pAccentBrush, 1.4f);
 
-    // Search Bar on Right of Header (compute searchX first so title/subtitle never collide with it)
-    const float searchW = config.ScaleF((std::min)(420.0f, width * 0.42f));
-    const float searchH = config.ScaleF(34.0f);
-    const float searchX = left + width - searchW - config.ScaleF(28.0f);
-    const float searchY = top + (headerH - searchH) / 2.0f;
+    // Search Bar (right side on wide viewports, stacked cleanly below title/subtitle on narrow split panes)
+    const float padLeft = config.ScaleF(24.0f);
+    const float searchH = config.ScaleF(32.0f);
+    const float searchW = isNarrowSplit
+        ? (std::max)(config.ScaleF(180.0f), width - padLeft * 2.0f)
+        : config.ScaleF((std::min)(400.0f, width * 0.38f));
+    const float searchX = isNarrowSplit
+        ? (left + padLeft)
+        : (left + width - searchW - config.ScaleF(28.0f));
+    const float searchY = isNarrowSplit
+        ? (top + config.ScaleF(60.0f))
+        : (top + (headerH - searchH) / 2.0f);
     m_searchBoxBounds = D2D1::RectF(searchX, searchY, searchX + searchW, searchY + searchH);
 
-    // Header Title and Subtitle (leading-aligned to sit cleanly beside icon)
-    float textX = iconBoxX + iconBoxSize + config.ScaleF(14.0f);
-    float headerTextRight = (std::max)(textX + config.ScaleF(120.0f), searchX - config.ScaleF(18.0f));
-    D2D1_RECT_F rcTitle = D2D1::RectF(textX, top + config.ScaleF(12.0f), headerTextRight, top + config.ScaleF(36.0f));
+    // Header Title and Subtitle (leading-aligned, no blue icon box)
+    float textX = left + padLeft;
+    float headerTextRight = isNarrowSplit
+        ? (left + width - padLeft)
+        : (std::max)(textX + config.ScaleF(120.0f), searchX - config.ScaleF(18.0f));
+    D2D1_RECT_F rcTitle = D2D1::RectF(textX, top + config.ScaleF(10.0f), headerTextRight, top + config.ScaleF(34.0f));
     const wchar_t* titleStr = L"Settings";
     pRT->DrawText(titleStr, static_cast<UINT32>(wcslen(titleStr)),
                   m_pFontTitle.Get() ? m_pFontTitle.Get() : theme.fontBody.Get(),
                   rcTitle, theme.brushTextPrimary.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
 
-    D2D1_RECT_F rcSub = D2D1::RectF(textX, top + config.ScaleF(38.0f), headerTextRight, top + config.ScaleF(58.0f));
+    D2D1_RECT_F rcSub = D2D1::RectF(textX, top + config.ScaleF(36.0f), headerTextRight, top + config.ScaleF(56.0f));
     const wchar_t* subStr = L"Manage preferences, editor behavior, language tools, and appearance";
     pRT->DrawText(subStr, static_cast<UINT32>(wcslen(subStr)),
                   m_pFontDesc.Get() ? m_pFontDesc.Get() : theme.fontBody.Get(),
@@ -1241,17 +1238,20 @@ void SettingsView::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCo
 
         // Compute control width upfront so title/description never collide with the control
         std::wstring dropValStr;
-        float dropW = config.ScaleF(170.0f);
-        float ctrlReserveW = config.ScaleF(170.0f);
-        if (it.control == SettingControl::Dropdown) {
+        float dropW = config.ScaleF(160.0f);
+        float ctrlReserveW = config.ScaleF(62.0f);
+        if (it.control == SettingControl::NumberStepper) {
+            ctrlReserveW = config.ScaleF(150.0f);
+        } else if (it.control == SettingControl::Dropdown) {
             dropValStr = ReadDropdownSetting(it.id, config, theme);
             IDWriteTextFormat* pDropFmt = m_pFontDesc.Get() ? m_pFontDesc.Get() : theme.fontBody.Get();
             float maxOptW = MeasureTextWidthDWrite(theme.dwriteFactory.Get(), pDropFmt, dropValStr, config.ScaleF(7.8f));
-            dropW = (std::max)(dropW, (std::min)(config.ScaleF(300.0f), maxOptW + config.ScaleF(46.0f)));
+            dropW = (std::max)(dropW, (std::min)(config.ScaleF(280.0f), maxOptW + config.ScaleF(44.0f)));
             if (it.id == L"python.linting.linter" || it.id == L"workbench.colorTheme" || it.id == L"editor.fontFamily") {
-                dropW = (std::max)(dropW, config.ScaleF(260.0f));
+                dropW = (std::max)(dropW, config.ScaleF(220.0f));
             }
-            ctrlReserveW = dropW + config.ScaleF(20.0f);
+            dropW = (std::min)(dropW, (std::max)(config.ScaleF(120.0f), contentW * 0.36f));
+            ctrlReserveW = dropW + config.ScaleF(16.0f);
         }
 
         // Setting Title
@@ -1262,12 +1262,15 @@ void SettingsView::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCo
                       m_pFontTitle.Get() ? m_pFontTitle.Get() : theme.fontBody.Get(),
                       rcCardTitle, theme.brushTextPrimary.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
 
-        // Setting Description
-        D2D1_RECT_F rcDesc = D2D1::RectF(contentLeft + config.ScaleF(20.0f), cardY + config.ScaleF(42.0f),
-                                         ctrlRight - ctrlReserveW, cardY + cardH - config.ScaleF(10.0f));
+        // Setting Description (wrap cleanly on narrow/split panes)
+        D2D1_RECT_F rcDesc = D2D1::RectF(contentLeft + config.ScaleF(20.0f), cardY + config.ScaleF(40.0f),
+                                         ctrlRight - ctrlReserveW, cardY + cardH - config.ScaleF(6.0f));
+        IDWriteTextFormat* pDescFmt = m_pFontDesc.Get() ? m_pFontDesc.Get() : theme.fontBody.Get();
+        if (m_pFontDesc) m_pFontDesc->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
         pRT->DrawText(it.description.c_str(), static_cast<UINT32>(it.description.length()),
-                      m_pFontDesc.Get() ? m_pFontDesc.Get() : theme.fontBody.Get(),
+                      pDescFmt,
                       rcDesc, theme.brushTextSecondary.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        if (m_pFontDesc) m_pFontDesc->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
 
         if (it.control == SettingControl::Toggle) {
             const float toggleW = config.ScaleF(46.0f);

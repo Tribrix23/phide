@@ -22,7 +22,8 @@ ActivityRail::ActivityRail() {
     // 4. More Actions (3 dots) with divider line
     m_items.push_back({ RailTabId::MoreActions, L"More Actions",               {} });
 
-    // 5. Bottom-anchored rail tools: Debug, Remote Explorer, Notebook, Packages
+    // 5. Bottom-anchored rail tools: Logcat, Debug, Student, Notebook, Packages
+    m_items.push_back({ RailTabId::Logcat,         L"Logcat", {} });
     m_items.push_back({ RailTabId::Debug,          L"Run and Debug (Ctrl+Shift+D)", {} });
     m_items.push_back({ RailTabId::RemoteExplorer, L"Remote Explorer",            {} });
     m_items.push_back({ RailTabId::Notebook,       L"Interactive Notebook (Ctrl+Shift+J)", {} });
@@ -162,6 +163,9 @@ void ActivityRail::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCo
         } else if (item.id == RailTabId::RemoteExplorer) {
             float botY = clientHeight - (btnSize * 3.0f) - config.ScaleF(30.0f);
             item.bounds = D2D1::RectF(startX, botY, startX + btnSize, botY + btnSize);
+        } else if (item.id == RailTabId::Logcat) {
+            float botY = clientHeight - (btnSize * 5.0f) - config.ScaleF(46.0f);
+            item.bounds = D2D1::RectF(startX, botY, startX + btnSize, botY + btnSize);
         } else if (item.id == RailTabId::Debug) {
             float botY = clientHeight - (btnSize * 4.0f) - config.ScaleF(38.0f);
             item.bounds = D2D1::RectF(startX, botY, startX + btnSize, botY + btnSize);
@@ -175,7 +179,13 @@ void ActivityRail::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCo
         }
 
         bool isHovered = (m_hoveredTab == item.id);
-        bool isActive  = (config.activeRailTab == static_cast<int>(item.id));
+        bool isActive  = (item.id == RailTabId::Debug)
+            ? m_bottomDebugActive
+            : ((item.id == RailTabId::RemoteExplorer)
+                ? m_bottomRemoteActive
+                : ((item.id == RailTabId::Logcat)
+                    ? m_bottomLogcatActive
+                    : (config.activeRailTab == static_cast<int>(item.id))));
 
         if (isHovered) {
             hoveredItemPtr = &item;
@@ -296,6 +306,18 @@ void ActivityRail::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCo
                                   rrcBadge.rect, theme.brushTextWhite.Get());
                 }
                 break;
+            case RailTabId::Logcat: {
+                // Crisp Logcat list + badge icon
+                float pad = config.ScaleF(9.0f);
+                float lx = item.bounds.left + pad;
+                float rx = item.bounds.right - pad;
+                float cy = (item.bounds.top + item.bounds.bottom) * 0.5f;
+                float dy = config.ScaleF(4.5f);
+                pRT->DrawLine(D2D1::Point2F(lx, cy - dy), D2D1::Point2F(rx, cy - dy), iconBrush, 1.5f);
+                pRT->DrawLine(D2D1::Point2F(lx, cy),      D2D1::Point2F(rx - config.ScaleF(3.0f), cy), iconBrush, 1.5f);
+                pRT->DrawLine(D2D1::Point2F(lx, cy + dy), D2D1::Point2F(rx - config.ScaleF(1.0f), cy + dy), iconBrush, 1.5f);
+                break;
+            }
             case RailTabId::Debug:
                 m_lucide.DrawDebug(pRT, item.bounds, iconBrush, 1.45f);
                 break;

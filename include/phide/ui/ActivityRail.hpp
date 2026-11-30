@@ -40,7 +40,8 @@ enum class RailTabId {
     Settings = 8,       ///< Settings tab
     Api = 9,            ///< API action button (creates a new blank editor tab)
     MoreActions = 10,   ///< 3 dots menu button directly under Settings
-    RemoteExplorer = 11 ///< Remote Explorer (SSH, WSL, Dev Containers) directly under API
+    RemoteExplorer = 11, ///< Remote Explorer (SSH, WSL, Dev Containers) directly under API
+    Logcat = 12         ///< IDE Logcat bottom tool window
 };
 
 /**
@@ -96,6 +97,9 @@ public:
     bool SetHoveredTab(RailTabId hoveredId);
 
     [[nodiscard]] RailTabId GetHoveredTab() const noexcept { return m_hoveredTab; }
+    void SetBottomDebugActive(bool active) noexcept { m_bottomDebugActive = active; }
+    void SetBottomRemoteActive(bool active) noexcept { m_bottomRemoteActive = active; }
+    void SetBottomLogcatActive(bool active) noexcept { m_bottomLogcatActive = active; }
 
     void SetGitLoading(bool loading) noexcept { m_isGitLoading = loading; }
     [[nodiscard]] bool IsGitLoading() const noexcept { return m_isGitLoading; }
@@ -108,6 +112,9 @@ public:
 
 private:
     RailTabId m_hoveredTab = RailTabId::None;
+    bool m_bottomDebugActive = false;
+    bool m_bottomRemoteActive = false;
+    bool m_bottomLogcatActive = false;
     bool m_isGitLoading = false;
     float m_gitAnimAngle = 0.0f;
     size_t m_gitBadgeCount = 0;

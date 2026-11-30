@@ -4191,6 +4191,7 @@ void Window::OpenDiffDocument(const std::wstring& relPath, bool isPreview, bool 
 }
 
 void Window::RefreshMergeConflicts(editor::OpenDocument& doc) {
+    const bool wasEmpty = doc.mergeConflicts.empty();
     doc.mergeConflicts.clear();
     if (doc.isSpecialView || doc.isDiffView || doc.isImageView || doc.isUnsupportedBinary ||
         doc.buffer.IsMemoryMappedReadOnly() || doc.buffer.GetLineCount() > 15000) {
@@ -4213,6 +4214,12 @@ void Window::RefreshMergeConflicts(editor::OpenDocument& doc) {
         auto preview = git::GitWorkflowEngine::BuildThreeWayMergePreview(doc.buffer.GetLines());
         doc.mergeCurrentBuffer.SetText(preview.currentText);
         doc.mergeIncomingBuffer.SetText(preview.incomingText);
+    }
+    if (wasEmpty && !doc.mergeConflicts.empty() && m_hwnd) {
+        std::wstring fn = doc.fileName.empty() ? L"File" : doc.fileName;
+        PushNotification(1, L"Unresolved merge conflicts",
+                         fn + L" has " + std::to_wstring(doc.mergeConflicts.size()) + L" unresolved conflict(s).",
+                         L"Resolve...", [this]() { OpenConflictsModal(); });
     }
 }
 
@@ -7617,14 +7624,7 @@ void Window::ExecuteQuickOpenAction(const std::wstring& actionCmd) {
         return;
     }
     if (actionCmd == L"cmd_show_debug") {
-        constexpr int kDebugTab = static_cast<int>(ui::RailTabId::Debug);
-        if (m_config.isDrawerOpen && m_config.activeRailTab == kDebugTab) {
-            ToggleSidebar();
-        } else {
-            m_config.activeRailTab = kDebugTab;
-            if (!m_config.isDrawerOpen) ToggleSidebar();
-            m_terminal.SetBreakpointsSnapshot(BuildAllOpenDapBreakpoints());
-        }
+        ToggleBottomDebugPanel();
         SaveSessionState();
         InvalidateRect(m_hwnd, nullptr, FALSE);
         return;
@@ -16424,11 +16424,11 @@ void Window::OnPaint() {
     float currentTermH = GetCurrentBottomDockHeight(clientH);
     m_terminal.SetFullScreenProgress(m_termFullScreenProgress);
 
-    // Apply margin gap when bottom dock (Terminal or Problems panel) is open
-    const bool hasBottomDock = IsBottomProblemsVisible() ||
+    // Apply margin gap when bottom dock (Terminal, Problems, Remote Explorer, or Logcat panel) is open
+    const bool hasBottomDock = IsBottomProblemsVisible() || IsBottomRemoteVisible() || IsBottomLogcatVisible() ||
         (m_terminalAnimProgress > 0.001f && m_terminal.IsOpen() && m_terminal.GetDockPosition() == 0);
     const float termGap = hasBottomDock
-        ? (m_config.ScaleF(8.0f) * (1.0f - (IsBottomProblemsVisible() ? 0.0f : m_termFullScreenProgress)))
+        ? (m_config.ScaleF(8.0f) * (1.0f - ((IsBottomProblemsVisible() || IsBottomRemoteVisible() || IsBottomLogcatVisible()) ? 0.0f : m_termFullScreenProgress)))
         : 0.0f;
 
     const float effectiveRailW = m_config.zenMode ? 0.0f : railW;
@@ -16513,14 +16513,31 @@ void Window::OnPaint() {
                     size_t visualLine = m_dragDropTargetLine - doc.scrollLine;
                     float lineY = topY + m_config.ScaleF(6.0f) + visualLine * lineH;
                     if (lineY + lineH <= group.bounds.bottom) {
-                        float caretX = pLeft + gutterW + m_config.ScaleF(12.0f) + m_dragDropTargetCol * charW;
+                        float caretX = pLeft + gutterW + m_config.ScaleF(12.0f);
+                        if (m_pDWriteFactory && m_theme.fontCode && m_dragDropTargetLine < doc.buffer.GetLineCount()) {
+                            const auto& lineStr = doc.buffer.GetLine(m_dragDropTargetLine);
+                            size_t prefixLen = (std::min)(m_dragDropTargetCol, lineStr.size());
+                            if (prefixLen > 0) {
+                                std::wstring prefix = lineStr.substr(0, prefixLen);
+                                Microsoft::WRL::ComPtr<IDWriteTextLayout> pCaretsLayout;
+                                if (SUCCEEDED(m_pDWriteFactory->CreateTextLayout(
+                                        prefix.c_str(), static_cast<UINT32>(prefix.size()),
+                                        m_theme.fontCode.Get(), 4000.0f, lineH, &pCaretsLayout)) && pCaretsLayout) {
+                                    DWRITE_TEXT_METRICS tm{};
+                                    pCaretsLayout->GetMetrics(&tm);
+                                    caretX += tm.widthIncludingTrailingWhitespace;
+                                }
+                            }
+                        } else {
+                            caretX += m_dragDropTargetCol * charW;
+                        }
                         float maxCaretX = pLeft + paneW - m_config.ScaleF(20.0f);
                         if (caretX > maxCaretX) caretX = maxCaretX;
 
                         Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> lineTintBrush;
                         Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> dropTargetBrush;
-                        m_pRenderTarget->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.50f, 0.92f, 0.10f), &lineTintBrush);
-                        m_pRenderTarget->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.55f, 0.96f, 0.95f), &dropTargetBrush);
+                        m_pRenderTarget->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.50f, 0.92f, 0.08f), &lineTintBrush);
+                        m_pRenderTarget->CreateSolidColorBrush(D2D1::ColorF(0.24f, 0.58f, 0.98f, 0.95f), &dropTargetBrush);
                         if (lineTintBrush) {
                             D2D1_RECT_F rcLineTint = D2D1::RectF(
                                 pLeft + gutterW + m_config.ScaleF(4.0f), lineY,
@@ -16528,19 +16545,10 @@ void Window::OnPaint() {
                             m_pRenderTarget->FillRoundedRectangle(D2D1::RoundedRect(rcLineTint, 3.0f, 3.0f), lineTintBrush.Get());
                         }
                         if (dropTargetBrush) {
-                            // Sleek rounded insertion caret with top anchor dot & short pointer guide
-                            D2D1_RECT_F rcCaret = D2D1::RectF(caretX - 1.25f, lineY + 1.0f, caretX + 1.25f, lineY + lineH - 1.0f);
-                            m_pRenderTarget->FillRoundedRectangle(D2D1::RoundedRect(rcCaret, 1.25f, 1.25f), dropTargetBrush.Get());
-                            m_pRenderTarget->FillEllipse(D2D1::Ellipse(D2D1::Point2F(caretX, lineY + 1.0f), 3.0f, 3.0f), dropTargetBrush.Get());
-                            float guideEndX = (std::min)(pLeft + paneW - m_config.ScaleF(20.0f), caretX + m_config.ScaleF(72.0f));
-                            if (guideEndX > caretX + 4.0f) {
-                                m_pRenderTarget->DrawLine(
-                                    D2D1::Point2F(caretX, lineY + lineH),
-                                    D2D1::Point2F(guideEndX, lineY + lineH),
-                                    dropTargetBrush.Get(),
-                                    1.6f
-                                );
-                            }
+                            // Clean vertical insertion caret (no horizontal underline cutting through text)
+                            D2D1_RECT_F rcCaret = D2D1::RectF(caretX - 1.0f, lineY + 1.5f, caretX + 1.0f, lineY + lineH - 1.5f);
+                            m_pRenderTarget->FillRoundedRectangle(D2D1::RoundedRect(rcCaret, 1.0f, 1.0f), dropTargetBrush.Get());
+                            m_pRenderTarget->FillEllipse(D2D1::Ellipse(D2D1::Point2F(caretX, lineY + 1.5f), 2.5f, 2.5f), dropTargetBrush.Get());
                         }
                     }
                 }
@@ -16619,6 +16627,12 @@ void Window::OnPaint() {
     if (IsBottomProblemsVisible()) {
         const float dockRightClientW = (m_config.sideBarOnRight && !m_config.zenMode) ? (clientW - effectiveRailW) : clientW;
         RenderBottomProblemsPanel(m_pRenderTarget.Get(), dockRightClientW, clientH, statusBarH, terminalLeft);
+    } else if (IsBottomRemoteVisible()) {
+        const float dockRightClientW = (m_config.sideBarOnRight && !m_config.zenMode) ? (clientW - effectiveRailW) : clientW;
+        RenderBottomRemotePanel(m_pRenderTarget.Get(), dockRightClientW, clientH, statusBarH, terminalLeft);
+    } else if (IsBottomLogcatVisible()) {
+        const float dockRightClientW = (m_config.sideBarOnRight && !m_config.zenMode) ? (clientW - effectiveRailW) : clientW;
+        RenderBottomLogcatPanel(m_pRenderTarget.Get(), dockRightClientW, clientH, statusBarH, terminalLeft);
     } else if (m_terminal.IsOpen()) {
         if (m_terminal.GetDockPosition() == 2) {
             float termW = m_terminal.GetRightWidth();
@@ -16852,6 +16866,10 @@ void Window::OnPaint() {
     if (!m_config.zenMode) {
         m_rail.SetGitLoading(m_drawer.HasOpenFolder() ? m_drawer.IsGitLoading() : false);
         m_rail.SetGitBadgeCount(m_drawer.HasOpenFolder() ? m_drawer.GetGitChanges().size() : 0);
+        m_rail.SetBottomDebugActive(!IsBottomProblemsVisible() && !IsBottomRemoteVisible() && !IsBottomLogcatVisible() &&
+                                    m_terminal.IsOpen() && m_terminalAnimProgress > 0.01f && m_terminal.IsDebugConsoleActive());
+        m_rail.SetBottomRemoteActive(IsBottomRemoteVisible());
+        m_rail.SetBottomLogcatActive(IsBottomLogcatVisible());
         m_rail.Render(m_pRenderTarget.Get(), m_theme, m_config, clientH - statusBarH, clientW);
     }
 
@@ -17034,6 +17052,22 @@ void Window::OnPaint() {
     // 12. Render "Login to GitHub" Flat Design Modal
     if (m_drawer.IsGitHubLoginModalOpen()) {
         m_drawer.RenderGitHubLoginModal(m_pRenderTarget.Get(), m_theme, m_config, clientW, clientH);
+    }
+
+    // 13. Render Lower-Right Notification Toast Cards (Image 11)
+    if (!m_notifications.empty()) {
+        RenderNotifications(m_pRenderTarget.Get(), clientW, clientH, statusBarH);
+    }
+
+    // 14. Render Conflicts Popup Modal (Image 9), 3-Way Merge Revisions Modal (Image 8), & Project Structure Modal (Image 7)
+    if (m_showConflictsModal) {
+        RenderConflictsModal(m_pRenderTarget.Get(), clientW, clientH);
+    }
+    if (m_showMerge3WayModal) {
+        RenderMerge3WayModal(m_pRenderTarget.Get(), clientW, clientH);
+    }
+    if (m_showProjectStructureModal) {
+        RenderProjectStructureModal(m_pRenderTarget.Get(), clientW, clientH);
     }
 
     // 12.5 Render Port Conflict Detector & Pre-Commit Secret/Bloat Guard Modals
@@ -19881,6 +19915,48 @@ void Window::HandleMouseMove(POINT clientPt, WPARAM wParam) {
         m_trackingMouse = true;
     }
 
+    if (!m_activeFloatingWindow && m_isResizingLogcatPanel) {
+        if ((wParam & MK_LBUTTON) == 0) {
+            m_isResizingLogcatPanel = false;
+            ReleaseCapture();
+            SetCursor(LoadCursor(nullptr, IDC_ARROW));
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+            return;
+        }
+        RECT rc{};
+        GetClientRect(m_hwnd, &rc);
+        float clientH = static_cast<float>(rc.bottom - rc.top);
+        float statusBarH = (m_config.showStatusBar && !m_config.zenMode) ? m_config.ScaleF(22.0f) : 0.0f;
+        float desiredH = (clientH - statusBarH) - static_cast<float>(clientPt.y);
+        m_logcatPanelHeight = (std::clamp)(desiredH, m_config.ScaleF(150.0f), (std::max)(m_config.ScaleF(170.0f), clientH * 0.55f));
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+        return;
+    }
+
+    if (!m_activeFloatingWindow && m_isResizingRemotePanel) {
+        if ((wParam & MK_LBUTTON) == 0) {
+            m_isResizingRemotePanel = false;
+            ReleaseCapture();
+            SetCursor(LoadCursor(nullptr, IDC_ARROW));
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+            return;
+        }
+        RECT rc{};
+        GetClientRect(m_hwnd, &rc);
+        float clientH = static_cast<float>(rc.bottom - rc.top);
+        float statusBarH = (m_config.showStatusBar && !m_config.zenMode) ? m_config.ScaleF(22.0f) : 0.0f;
+        float desiredH = (clientH - statusBarH) - static_cast<float>(clientPt.y);
+        m_remotePanelHeight = (std::clamp)(desiredH, m_config.ScaleF(150.0f), (std::max)(m_config.ScaleF(170.0f), clientH * 0.55f));
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+        return;
+    }
+
+    if (!m_activeFloatingWindow && IsBottomRemoteVisible() && PtInRectF(clientPt, m_rcRemotePanel)) {
+        if (HandleBottomRemoteMouseMove(clientPt)) {
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+        }
+    }
+
     if (!m_activeFloatingWindow && m_isResizingProblemsPanel) {
         if ((wParam & MK_LBUTTON) == 0) {
             m_isResizingProblemsPanel = false;
@@ -20269,6 +20345,7 @@ void Window::HandleMouseMove(POINT clientPt, WPARAM wParam) {
                     }
                     for (size_t i = 0; i < targetGroup.docs.size(); ++i) {
                         const auto& b = targetGroup.docs[i].tabBounds;
+                        if (b.right <= b.left) continue;
                         float midX = (b.left + b.right) / 2.0f;
                         if (clientPt.x < midX) {
                             targetIdx = static_cast<int>(i);
@@ -23211,6 +23288,25 @@ void Window::HandleLButtonDown(POINT clientPt) {
     }
     } // end if (!m_activeFloatingWindow) main modals
 
+    if (!m_activeFloatingWindow) {
+        if (m_showMerge3WayModal && HandleMerge3WayModalMouseDown(clientPt)) {
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+            return;
+        }
+        if (m_showConflictsModal && HandleConflictsModalMouseDown(clientPt)) {
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+            return;
+        }
+        if (m_showProjectStructureModal && HandleProjectStructureModalMouseDown(clientPt)) {
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+            return;
+        }
+        if (!m_notifications.empty() && HandleNotificationMouseDown(clientPt)) {
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+            return;
+        }
+    }
+
     // Check Autocomplete Popup Click first so it is not blocked by terminal
     if (m_editor.IsAutocompleteVisible()) {
         int hitIdx = -1;
@@ -23265,13 +23361,68 @@ void Window::HandleLButtonDown(POINT clientPt) {
         m_problemsSearchFocused = false;
     }
 
+    if (!m_activeFloatingWindow && IsBottomLogcatVisible()) {
+        if (HandleBottomLogcatMouseDown(clientPt)) {
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+            return;
+        }
+        m_logcatFilterFocused = false;
+    }
+
+    if (!m_activeFloatingWindow && IsBottomRemoteVisible()) {
+        if (HandleBottomRemoteMouseDown(clientPt)) {
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+            return;
+        }
+    }
+
+    // Check Conflict Banner & Gutter Config Gear clicks in Editor
+    if (!m_activeFloatingWindow) {
+        if (PtInRectF(clientPt, m_editor.GetConflictBannerResolveBounds())) {
+            OpenConflictsModal();
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+            return;
+        }
+        if (PtInRectF(clientPt, m_editor.GetConflictBannerAcceptCurBounds())) {
+            if (auto* pDoc = GetActiveDoc(); pDoc && !pDoc->mergeConflicts.empty()) {
+                auto blocks = git::GitWorkflowEngine::ParseMergeConflicts(pDoc->buffer);
+                if (!blocks.empty()) {
+                    auto resolved = git::GitWorkflowEngine::ApplyConflictResolution(pDoc->buffer.GetLines(), blocks[0], git::ConflictResolutionChoice::AcceptCurrent);
+                    pDoc->buffer.SetLines(resolved);
+                    pDoc->isDirty = true;
+                    RefreshMergeConflicts(*pDoc);
+                }
+            }
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+            return;
+        }
+        if (PtInRectF(clientPt, m_editor.GetConflictBannerAcceptIncBounds())) {
+            if (auto* pDoc = GetActiveDoc(); pDoc && !pDoc->mergeConflicts.empty()) {
+                auto blocks = git::GitWorkflowEngine::ParseMergeConflicts(pDoc->buffer);
+                if (!blocks.empty()) {
+                    auto resolved = git::GitWorkflowEngine::ApplyConflictResolution(pDoc->buffer.GetLines(), blocks[0], git::ConflictResolutionChoice::AcceptIncoming);
+                    pDoc->buffer.SetLines(resolved);
+                    pDoc->isDirty = true;
+                    RefreshMergeConflicts(*pDoc);
+                }
+            }
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+            return;
+        }
+        if (PtInRectF(clientPt, m_editor.GetGutterConfigGearBounds())) {
+            OpenProjectStructureModal();
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+            return;
+        }
+    }
+
     // Check Terminal Panel Clicks (Image 1, 2, 3, 4) - only when docked inside main window
     if (!m_activeFloatingWindow && m_terminal.GetDockPosition() != 3) {
         bool isTermClosingDown = (m_isTerminalAnimating && m_targetTerminalProgress <= 0.001f);
         int visibleTermGrp = (m_terminal.GetDockPosition() == 1) ? FindVisibleTerminalEditorGroup() : -1;
         bool isTermTabInactive = (m_terminal.GetDockPosition() == 1 && visibleTermGrp < 0);
         if (m_terminal.IsOpen() && !isTermClosingDown && !isTermTabInactive &&
-            !(IsBottomProblemsVisible() && m_terminal.GetDockPosition() == 0) &&
+            !((IsBottomProblemsVisible() || IsBottomRemoteVisible()) && m_terminal.GetDockPosition() == 0) &&
             (m_terminal.HitTest(clientPt) || m_terminal.HitTestMenuArea(clientPt))) {
             if (m_terminal.GetDockPosition() == 1 && visibleTermGrp >= 0) {
                 m_focusedGroupIdx = visibleTermGrp;
@@ -25920,6 +26071,24 @@ void Window::HandleLButtonDown(POINT clientPt) {
         }
 
         int clickedTab = static_cast<int>(railHit);
+        if (clickedTab == static_cast<int>(ui::RailTabId::Debug)) {
+            ToggleBottomDebugPanel();
+            SaveSessionState();
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+            return;
+        }
+        if (clickedTab == static_cast<int>(ui::RailTabId::RemoteExplorer)) {
+            ToggleBottomRemotePanel();
+            SaveSessionState();
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+            return;
+        }
+        if (clickedTab == static_cast<int>(ui::RailTabId::Logcat)) {
+            ToggleBottomLogcatPanel();
+            SaveSessionState();
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+            return;
+        }
         if (m_config.activeRailTab == clickedTab && m_config.isDrawerOpen) {
             ToggleSidebar();
         } else {
@@ -25935,8 +26104,6 @@ void Window::HandleLButtonDown(POINT clientPt) {
             } else if (clickedTab == static_cast<int>(ui::RailTabId::RemoteExplorer)) {
                 m_drawer.OpenRemoteExplorer();
                 SyncRemoteModalTargetCache();
-            } else if (clickedTab == static_cast<int>(ui::RailTabId::Debug)) {
-                m_terminal.SetBreakpointsSnapshot(BuildAllOpenDapBreakpoints());
             }
         }
         UpdateDrawerErrorFiles();
@@ -26700,6 +26867,20 @@ void Window::HandleLButtonUp(POINT clientPt) {
     }
 
     (void)clientPt;
+    if (m_isResizingLogcatPanel) {
+        m_isResizingLogcatPanel = false;
+        SaveSessionState();
+        ReleaseCapture();
+        SetCursor(LoadCursor(nullptr, IDC_ARROW));
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+    }
+    if (m_isResizingRemotePanel) {
+        m_isResizingRemotePanel = false;
+        SaveSessionState();
+        ReleaseCapture();
+        SetCursor(LoadCursor(nullptr, IDC_ARROW));
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+    }
     if (m_isResizingProblemsPanel) {
         m_isResizingProblemsPanel = false;
         SaveSessionState();
@@ -27491,6 +27672,25 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                     return TRUE;
                 }
 
+                if (!m_activeFloatingWindow && IsBottomRemoteVisible() && PtInRectF(pt, m_rcRemotePanel)) {
+                    if (PtInRectF(pt, m_rcRemoteResizeBorder)) {
+                        SetCursor(LoadCursor(nullptr, IDC_SIZENS));
+                        return TRUE;
+                    }
+                    bool overClickable = PtInRectF(pt, m_rcRemoteCloseBtn) || PtInRectF(pt, m_rcRemoteOpenWinBtn) ||
+                        PtInRectF(pt, m_rcRemoteRefreshBtn);
+                    for (int ti = 0; ti < 4 && !overClickable; ++ti) {
+                        if (PtInRectF(pt, m_rcRemoteFilterTabs[ti])) overClickable = true;
+                    }
+                    if (!overClickable) {
+                        for (const auto& hz : m_remoteHitZones) {
+                            if (PtInRectF(pt, hz.bounds)) { overClickable = true; break; }
+                        }
+                    }
+                    SetCursor(LoadCursor(nullptr, overClickable ? IDC_HAND : IDC_ARROW));
+                    return TRUE;
+                }
+
                 if (!m_activeFloatingWindow && IsBottomProblemsVisible() && PtInRectF(pt, m_rcProblemsPanel)) {
                     if (PtInRectF(pt, m_rcProblemsResizeBorder)) {
                         SetCursor(LoadCursor(nullptr, IDC_SIZENS));
@@ -28055,6 +28255,14 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
             }
             m_hoverDwellPending = false;
 
+            if (!m_activeFloatingWindow && IsBottomLogcatVisible() && HandleBottomLogcatMouseWheel(pt, delta)) {
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+                return 0;
+            }
+            if (!m_activeFloatingWindow && IsBottomRemoteVisible() && HandleBottomRemoteMouseWheel(pt, delta)) {
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+                return 0;
+            }
             if (!m_activeFloatingWindow && IsBottomProblemsVisible() && HandleProblemsPanelMouseWheel(pt, delta)) {
                 InvalidateRect(m_hwnd, nullptr, FALSE);
                 return 0;
@@ -28071,7 +28279,7 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
             bool isTermWheelInactive = (m_terminal.GetDockPosition() == 1 && FindVisibleTerminalEditorGroup() < 0);
             if (!m_activeFloatingWindow && m_terminal.GetDockPosition() != 3 &&
                 m_terminal.IsOpen() && !isTermWheelInactive &&
-                !(IsBottomProblemsVisible() && m_terminal.GetDockPosition() == 0) &&
+                !((IsBottomProblemsVisible() || IsBottomRemoteVisible()) && m_terminal.GetDockPosition() == 0) &&
                 m_terminal.HitTest(pt)) {
                 if (m_terminal.OnMouseWheel(pt, delta)) {
                     InvalidateRect(m_hwnd, nullptr, FALSE);
@@ -28453,6 +28661,12 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                 m_suppressNextChar = false;
                 return 0;
             }
+            if (!m_activeFloatingWindow && IsBottomLogcatVisible() && m_logcatFilterFocused) {
+                if (HandleBottomLogcatChar(static_cast<wchar_t>(wParam))) {
+                    InvalidateRect(m_hwnd, nullptr, FALSE);
+                    return 0;
+                }
+            }
 
             if (!m_activeFloatingWindow) {
                 if (HandleWave2Char(static_cast<wchar_t>(wParam))) {
@@ -28548,6 +28762,18 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                         InvalidateRect(m_hwnd, nullptr, FALSE);
                         return 0;
                     }
+                }
+            }
+
+            if (wParam == VK_ESCAPE && !m_activeFloatingWindow) {
+                if (m_showMerge3WayModal) { m_showMerge3WayModal = false; InvalidateRect(m_hwnd, nullptr, FALSE); return 0; }
+                if (m_showConflictsModal) { m_showConflictsModal = false; InvalidateRect(m_hwnd, nullptr, FALSE); return 0; }
+                if (m_showProjectStructureModal) { m_showProjectStructureModal = false; InvalidateRect(m_hwnd, nullptr, FALSE); return 0; }
+            }
+            if (!m_activeFloatingWindow && IsBottomLogcatVisible() && m_logcatFilterFocused) {
+                if (HandleBottomLogcatKeyDown(wParam)) {
+                    InvalidateRect(m_hwnd, nullptr, FALSE);
+                    return 0;
                 }
             }
 
@@ -29278,6 +29504,18 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                         InvalidateRect(m_hwnd, nullptr, FALSE);
                         return 0;
                     }
+                }
+            }
+
+            if (wParam == VK_ESCAPE && !m_activeFloatingWindow) {
+                if (m_showMerge3WayModal) { m_showMerge3WayModal = false; InvalidateRect(m_hwnd, nullptr, FALSE); return 0; }
+                if (m_showConflictsModal) { m_showConflictsModal = false; InvalidateRect(m_hwnd, nullptr, FALSE); return 0; }
+                if (m_showProjectStructureModal) { m_showProjectStructureModal = false; InvalidateRect(m_hwnd, nullptr, FALSE); return 0; }
+            }
+            if (!m_activeFloatingWindow && IsBottomLogcatVisible() && m_logcatFilterFocused) {
+                if (HandleBottomLogcatKeyDown(wParam)) {
+                    InvalidateRect(m_hwnd, nullptr, FALSE);
+                    return 0;
                 }
             }
 
@@ -34545,6 +34783,31 @@ void Window::SetupRemoteCallbacks() {
         OpenFileDocument(launchPath.wstring(), false);
         if (m_hwnd) InvalidateRect(m_hwnd, nullptr, FALSE);
     };
+    m_terminal.SetDebugLauncherCallbacks(
+        [this, buildEffectiveDebugConfigs, lastDbgActiveFile](
+            std::vector<phide::dev::LaunchConfig>& outConfigs, size_t& outSelectedCfg) {
+            std::wstring wsRoot = m_drawer.HasOpenFolder() ? m_drawer.GetOpenFolderPath() : m_workspace.GetRootPath().wstring();
+            auto* pActive = GetActiveDoc();
+            std::wstring activePath = (pActive && !pActive->isSpecialView) ? pActive->filePath : L"";
+            outConfigs = buildEffectiveDebugConfigs(wsRoot, activePath);
+            if (activePath != *lastDbgActiveFile) {
+                *lastDbgActiveFile = activePath;
+                outSelectedCfg = 0;
+                auto expected = !activePath.empty() ? phide::dev::DapClient::DetectAdapterForFile(activePath) : phide::dev::DapAdapterType::None;
+                if (expected != phide::dev::DapAdapterType::None) {
+                    for (size_t idx = 0; idx < outConfigs.size(); ++idx) {
+                        if (phide::dev::DapClient::AdapterFromTypeString(outConfigs[idx].type) == expected) {
+                            outSelectedCfg = idx;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (outSelectedCfg >= outConfigs.size()) outSelectedCfg = 0;
+        },
+        dbgCbs.onStartDebug,
+        dbgCbs.onOpenLaunchJson
+    );
     dbgCbs.onOpenDebugConsole = [this]() {
         if (!m_terminal.IsOpen()) {
             std::wstring dir = m_drawer.HasOpenFolder() ? m_drawer.GetOpenFolderPath() : m_workspace.GetRootPath().wstring();
@@ -34628,10 +34891,8 @@ void Window::SetupRemoteCallbacks() {
         m_drawer.BrowseRemoteSshPathAsync(host, initialDir);
     };
     modalCbs.onBrowseSshFolder = [this](const ui::remote::SshHostEntry& host, const std::wstring& remotePath) {
-        m_config.activeRailTab = static_cast<int>(ui::RailTabId::RemoteExplorer);
-        if (!m_config.isDrawerOpen) {
-            ToggleSidebar();
-        }
+        m_bottomProblemsActive = false;
+        m_bottomRemoteActive = true;
         m_drawer.OpenRemoteExplorer();
         m_drawer.BrowseRemoteSshPathAsync(host, remotePath);
         SyncRemoteModalTargetCache();
@@ -37088,6 +37349,8 @@ void Window::ToggleProblemsPanel(bool forceOpen) {
         return;
     }
     if (forceOpen || !IsBottomProblemsVisible()) {
+        m_bottomRemoteActive = false;
+        m_bottomLogcatActive = false;
         m_problemsPanelOpen = true;
         m_bottomProblemsActive = true;
         m_isTerminalFocused = false;
@@ -37121,6 +37384,8 @@ void Window::CloseProblemsPanel() {
 
 void Window::SwitchBottomDockToTerminal() {
     m_bottomProblemsActive = false;
+    m_bottomRemoteActive = false;
+    m_bottomLogcatActive = false;
     m_problemsSearchFocused = false;
     if (!m_terminal.IsOpen()) {
         DoCreateTerminal();
@@ -37129,6 +37394,1312 @@ void Window::SwitchBottomDockToTerminal() {
         AnimateTerminalOpen();
     }
     InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
+void Window::ToggleBottomDebugPanel() {
+    if (!IsBottomProblemsVisible() && !IsBottomRemoteVisible() && m_terminal.IsOpen() &&
+        m_terminalAnimProgress > 0.5f && m_terminal.IsDebugConsoleActive()) {
+        m_isTerminalFocused = false;
+        if (m_terminal.GetDockPosition() == 0) {
+            AnimateTerminalClose();
+        } else {
+            m_terminal.Close();
+        }
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+        return;
+    }
+
+    m_bottomProblemsActive = false;
+    m_bottomRemoteActive = false;
+    m_bottomLogcatActive = false;
+    m_problemsSearchFocused = false;
+    if (m_terminal.GetDockPosition() != 0) {
+        m_terminal.SetDockPosition(0);
+    }
+    if (!m_terminal.IsOpen()) {
+        std::wstring dir = m_drawer.HasOpenFolder() ? m_drawer.GetOpenFolderPath() : m_workspace.GetRootPath().wstring();
+        m_terminal.Open(dir);
+    }
+    m_terminal.SetBreakpointsSnapshot(BuildAllOpenDapBreakpoints());
+    m_terminal.ShowDebugConsole();
+    AnimateTerminalOpen();
+    m_isTerminalFocused = true;
+    InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
+void Window::ToggleBottomRemotePanel(bool forceOpen) {
+    if (!forceOpen && IsBottomRemoteVisible()) {
+        m_bottomRemoteActive = false;
+        m_isResizingRemotePanel = false;
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+        return;
+    }
+    m_bottomProblemsActive = false;
+    m_bottomLogcatActive = false;
+    m_problemsSearchFocused = false;
+    m_bottomRemoteActive = true;
+    m_isTerminalFocused = false;
+    m_drawer.OpenRemoteExplorer();
+    SyncRemoteModalTargetCache();
+    InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
+void Window::RenderBottomRemotePanel(ID2D1RenderTarget* pRT, float clientW, float clientH, float statusBarH, float railLeft) {
+    if (!pRT || !IsBottomRemoteVisible()) return;
+
+    float panelH = (std::clamp)(m_remotePanelHeight, m_config.ScaleF(150.0f), (std::max)(m_config.ScaleF(170.0f), clientH * 0.55f));
+    float panelBottom = clientH - statusBarH;
+    float panelTop = panelBottom - panelH;
+    float panelRight = clientW - m_config.ScaleF(8.0f);
+    D2D1_RECT_F rcPanel = D2D1::RectF(railLeft, panelTop, panelRight, panelBottom);
+    m_rcRemotePanel = rcPanel;
+    m_rcRemoteResizeBorder = D2D1::RectF(rcPanel.left, rcPanel.top - m_config.ScaleF(3.0f), rcPanel.right, rcPanel.top + m_config.ScaleF(4.0f));
+    m_remoteHitZones.clear();
+
+    const bool dark = m_theme.IsDarkMode();
+    IDWriteTextFormat* uiFmt = m_theme.fontMenuItem ? m_theme.fontMenuItem.Get() : m_theme.fontBody.Get();
+    IDWriteTextFormat* hdrFmt = m_theme.fontButtonCenter ? m_theme.fontButtonCenter.Get() : uiFmt;
+    ID2D1Brush* textPrimary = m_theme.brushTextPrimary ? m_theme.brushTextPrimary.Get() : m_theme.brushTextWhite.Get();
+    ID2D1Brush* textMuted = m_theme.brushTextSecondary ? m_theme.brushTextSecondary.Get() : textPrimary;
+
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> bgBrush, hdrBgBrush, cardBgBrush, btnBgBrush, btnHoverBrush, badgeBrush, accentBrush;
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.082f, 0.090f, 0.114f, 1.0f) : D2D1::ColorF(0.965f, 0.972f, 0.985f, 1.0f), &bgBrush);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.105f, 0.114f, 0.145f, 1.0f) : D2D1::ColorF(0.925f, 0.938f, 0.962f, 1.0f), &hdrBgBrush);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.110f, 0.120f, 0.152f, 1.0f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), &cardBgBrush);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.155f, 0.168f, 0.210f, 1.0f) : D2D1::ColorF(0.89f, 0.91f, 0.95f, 1.0f), &btnBgBrush);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.205f, 0.222f, 0.275f, 1.0f) : D2D1::ColorF(0.83f, 0.86f, 0.92f, 1.0f), &btnHoverBrush);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.12f, 0.22f, 0.36f, 1.0f) : D2D1::ColorF(0.00f, 0.40f, 0.85f, 1.0f), &badgeBrush);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.35f, 0.68f, 0.98f, 1.0f) : D2D1::ColorF(0.12f, 0.45f, 0.85f, 1.0f), &accentBrush);
+
+    D2D1_ROUNDED_RECT rrcPanel = D2D1::RoundedRect(rcPanel, m_config.ScaleF(8.0f), m_config.ScaleF(8.0f));
+    if (bgBrush) pRT->FillRoundedRectangle(rrcPanel, bgBrush.Get());
+    if (m_theme.brushBorderSubtle) {
+        pRT->DrawRoundedRectangle(rrcPanel, m_theme.brushBorderSubtle.Get(), 1.0f);
+    }
+
+    pRT->PushAxisAlignedClip(rcPanel, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+
+    // 1. Header Bar (32px)
+    const float hdrH = m_config.ScaleF(32.0f);
+    D2D1_RECT_F rcHdr = D2D1::RectF(rcPanel.left, rcPanel.top, rcPanel.right, rcPanel.top + hdrH);
+    if (hdrBgBrush) pRT->FillRectangle(rcHdr, hdrBgBrush.Get());
+    if (m_theme.brushBorderSubtle) {
+        pRT->DrawLine(D2D1::Point2F(rcHdr.left, rcHdr.bottom), D2D1::Point2F(rcHdr.right, rcHdr.bottom), m_theme.brushBorderSubtle.Get(), 1.0f);
+    }
+
+    float curX = rcHdr.left + m_config.ScaleF(14.0f);
+    if (hdrFmt && textPrimary) {
+        pRT->DrawText(L"Remote Explorer", 15, hdrFmt,
+                      D2D1::RectF(curX, rcHdr.top, curX + m_config.ScaleF(112.0f), rcHdr.bottom),
+                      textPrimary);
+    }
+    curX += m_config.ScaleF(118.0f);
+
+    const wchar_t* filterNames[4] = { L"All Targets", L"SSH", L"Dev Containers", L"WSL" };
+    for (int ti = 0; ti < 4; ++ti) {
+        std::wstring lbl = filterNames[ti];
+        float tabW = m_config.ScaleF(static_cast<float>(lbl.size()) * 6.8f + 18.0f);
+        D2D1_RECT_F rcTab = D2D1::RectF(curX, rcHdr.top + m_config.ScaleF(5.0f), curX + tabW, rcHdr.bottom - m_config.ScaleF(5.0f));
+        m_rcRemoteFilterTabs[ti] = rcTab;
+        bool active = (m_remoteFilterTab == ti);
+        if (active && badgeBrush) {
+            pRT->FillRoundedRectangle(D2D1::RoundedRect(rcTab, 4.0f, 4.0f), badgeBrush.Get());
+        }
+        if (uiFmt) {
+            pRT->DrawText(lbl.c_str(), static_cast<UINT32>(lbl.size()), uiFmt,
+                          D2D1::RectF(rcTab.left + m_config.ScaleF(9.0f), rcTab.top + m_config.ScaleF(2.0f), rcTab.right - m_config.ScaleF(4.0f), rcTab.bottom),
+                          active ? m_theme.brushTextWhite.Get() : textMuted, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
+        curX += tabW + m_config.ScaleF(6.0f);
+    }
+
+    // Right-side controls: Close (x), Refresh, Open Remote Window...
+    float closeSz = m_config.ScaleF(22.0f);
+    float btnY = rcHdr.top + (hdrH - closeSz) * 0.5f;
+    m_rcRemoteCloseBtn = D2D1::RectF(rcHdr.right - closeSz - m_config.ScaleF(10.0f), btnY, rcHdr.right - m_config.ScaleF(10.0f), btnY + closeSz);
+    if (textMuted) {
+        float cx = (m_rcRemoteCloseBtn.left + m_rcRemoteCloseBtn.right) * 0.5f;
+        float cy = (m_rcRemoteCloseBtn.top + m_rcRemoteCloseBtn.bottom) * 0.5f;
+        float xr = m_config.ScaleF(4.0f);
+        pRT->DrawLine(D2D1::Point2F(cx - xr, cy - xr), D2D1::Point2F(cx + xr, cy + xr), textMuted, 1.3f);
+        pRT->DrawLine(D2D1::Point2F(cx + xr, cy - xr), D2D1::Point2F(cx - xr, cy + xr), textMuted, 1.3f);
+    }
+
+    float refW = m_config.ScaleF(66.0f);
+    m_rcRemoteRefreshBtn = D2D1::RectF(m_rcRemoteCloseBtn.left - refW - m_config.ScaleF(8.0f), btnY, m_rcRemoteCloseBtn.left - m_config.ScaleF(8.0f), btnY + closeSz);
+    if (btnBgBrush) pRT->FillRoundedRectangle(D2D1::RoundedRect(m_rcRemoteRefreshBtn, 4.0f, 4.0f), btnBgBrush.Get());
+    if (uiFmt && textPrimary) {
+        pRT->DrawText(L"Refresh", 7, uiFmt,
+                      D2D1::RectF(m_rcRemoteRefreshBtn.left + m_config.ScaleF(10.0f), m_rcRemoteRefreshBtn.top + m_config.ScaleF(2.0f), m_rcRemoteRefreshBtn.right, m_rcRemoteRefreshBtn.bottom),
+                      textPrimary, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    }
+
+    float openWinW = m_config.ScaleF(148.0f);
+    m_rcRemoteOpenWinBtn = D2D1::RectF(m_rcRemoteRefreshBtn.left - openWinW - m_config.ScaleF(8.0f), btnY, m_rcRemoteRefreshBtn.left - m_config.ScaleF(8.0f), btnY + closeSz);
+    if (m_theme.brushBrandAccent) {
+        pRT->FillRoundedRectangle(D2D1::RoundedRect(m_rcRemoteOpenWinBtn, 4.0f, 4.0f), m_theme.brushBrandAccent.Get());
+    }
+    if (uiFmt && m_theme.brushTextWhite) {
+        pRT->DrawText(L"Open Remote Window", 18, uiFmt,
+                      D2D1::RectF(m_rcRemoteOpenWinBtn.left + m_config.ScaleF(12.0f), m_rcRemoteOpenWinBtn.top + m_config.ScaleF(2.0f), m_rcRemoteOpenWinBtn.right - m_config.ScaleF(6.0f), m_rcRemoteOpenWinBtn.bottom),
+                      m_theme.brushTextWhite.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    }
+
+    // 2. Fetch live remote targets
+    std::vector<ui::remote::SshHostEntry> sshHosts;
+    std::vector<ui::remote::WslDistroEntry> wslDistros;
+    std::wstring wslStatus;
+    std::vector<ui::remote::DevContainerEntry> containers;
+    std::wstring containerStatus;
+    m_drawer.CopyRemoteTargetCache(sshHosts, wslDistros, wslStatus, containers, containerStatus);
+
+    // 3. Body: 3-column JetBrains-style grid (or 1 wide column if filtered)
+    D2D1_RECT_F rcBody = D2D1::RectF(rcPanel.left + m_config.ScaleF(10.0f), rcHdr.bottom + m_config.ScaleF(8.0f),
+                                     rcPanel.right - m_config.ScaleF(10.0f), rcPanel.bottom - m_config.ScaleF(8.0f));
+    pRT->PushAxisAlignedClip(rcBody, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+
+    std::vector<int> visibleCols;
+    if (m_remoteFilterTab == 0) visibleCols = { 0, 1, 2 };
+    else visibleCols = { m_remoteFilterTab - 1 };
+
+    float colGap = m_config.ScaleF(10.0f);
+    float totalBodyW = (std::max)(m_config.ScaleF(120.0f), rcBody.right - rcBody.left);
+    float colW = (totalBodyW - colGap * static_cast<float>(visibleCols.size() - 1)) / static_cast<float>(visibleCols.size());
+    float maxColBottom = rcBody.top;
+
+    auto addHit = [&](BottomRemoteHitZone::Kind k, int idx, const D2D1_RECT_F& r) -> bool {
+        int zi = static_cast<int>(m_remoteHitZones.size());
+        m_remoteHitZones.push_back({ k, idx, r });
+        return (zi == m_hoveredRemoteZoneIdx);
+    };
+
+    for (size_t ci = 0; ci < visibleCols.size(); ++ci) {
+        int colType = visibleCols[ci];
+        float colX = rcBody.left + static_cast<float>(ci) * (colW + colGap);
+        D2D1_RECT_F rcCol = D2D1::RectF(colX, rcBody.top, colX + colW, rcBody.bottom);
+        if (cardBgBrush) pRT->FillRoundedRectangle(D2D1::RoundedRect(rcCol, 6.0f, 6.0f), cardBgBrush.Get());
+        if (m_theme.brushBorderSubtle) pRT->DrawRoundedRectangle(D2D1::RoundedRect(rcCol, 6.0f, 6.0f), m_theme.brushBorderSubtle.Get(), 0.8f);
+
+        float pad = m_config.ScaleF(10.0f);
+        float cy = rcCol.top + m_config.ScaleF(8.0f) - m_remoteScrollY;
+        float rowH = m_config.ScaleF(26.0f);
+
+        const wchar_t* colTitle = (colType == 0) ? L"SSH HOSTS" : (colType == 1 ? L"DEV CONTAINERS" : L"WSL TARGETS");
+        if (uiFmt && accentBrush) {
+            pRT->DrawText(colTitle, static_cast<UINT32>(wcslen(colTitle)), uiFmt,
+                          D2D1::RectF(rcCol.left + pad, rcCol.top + m_config.ScaleF(6.0f), rcCol.right - pad, rcCol.top + m_config.ScaleF(24.0f)),
+                          accentBrush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
+        cy = rcCol.top + m_config.ScaleF(28.0f) - m_remoteScrollY;
+        if (m_theme.brushBorderSubtle) {
+            pRT->DrawLine(D2D1::Point2F(rcCol.left + pad, rcCol.top + m_config.ScaleF(25.0f)),
+                          D2D1::Point2F(rcCol.right - pad, rcCol.top + m_config.ScaleF(25.0f)),
+                          m_theme.brushBorderSubtle.Get(), 0.6f);
+        }
+
+        auto drawActionBtn = [&](const wchar_t* lbl, BottomRemoteHitZone::Kind k, int idx) {
+            D2D1_RECT_F rcBtn = D2D1::RectF(rcCol.left + pad, cy, rcCol.right - pad, cy + m_config.ScaleF(24.0f));
+            bool hov = addHit(k, idx, rcBtn);
+            if (rcBtn.bottom > rcCol.top + m_config.ScaleF(24.0f) && rcBtn.top < rcCol.bottom) {
+                ID2D1Brush* b = hov && btnHoverBrush ? btnHoverBrush.Get() : btnBgBrush.Get();
+                if (b) pRT->FillRoundedRectangle(D2D1::RoundedRect(rcBtn, 4.0f, 4.0f), b);
+                if (m_theme.brushBorderSubtle) pRT->DrawRoundedRectangle(D2D1::RoundedRect(rcBtn, 4.0f, 4.0f), m_theme.brushBorderSubtle.Get(), 0.7f);
+                if (uiFmt && textPrimary) {
+                    pRT->DrawText(lbl, static_cast<UINT32>(wcslen(lbl)), uiFmt,
+                                  D2D1::RectF(rcBtn.left + m_config.ScaleF(10.0f), rcBtn.top + m_config.ScaleF(3.0f), rcBtn.right - m_config.ScaleF(6.0f), rcBtn.bottom),
+                                  textPrimary, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                }
+            }
+            cy += m_config.ScaleF(28.0f);
+        };
+
+        if (colType == 0) {
+            if (sshHosts.empty()) {
+                if (uiFmt && textMuted) {
+                    pRT->DrawText(L"No SSH hosts configured in ~/.ssh/config.", 41, uiFmt,
+                                  D2D1::RectF(rcCol.left + pad, cy, rcCol.right - pad, cy + rowH),
+                                  textMuted, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                }
+                cy += m_config.ScaleF(24.0f);
+            } else {
+                for (size_t i = 0; i < sshHosts.size(); ++i) {
+                    D2D1_RECT_F rcItem = D2D1::RectF(rcCol.left + pad, cy, rcCol.right - pad, cy + rowH);
+                    bool hov = addHit(BottomRemoteHitZone::Kind::ConnectSsh, static_cast<int>(i), rcItem);
+                    if (rcItem.bottom > rcCol.top + m_config.ScaleF(24.0f) && rcItem.top < rcCol.bottom) {
+                        if (hov && m_theme.brushItemHover) pRT->FillRoundedRectangle(D2D1::RoundedRect(rcItem, 4.0f, 4.0f), m_theme.brushItemHover.Get());
+                        std::wstring label = sshHosts[i].alias + L"  (" + sshHosts[i].user + L"@" + sshHosts[i].hostName + L")";
+                        if (uiFmt && textPrimary) {
+                            pRT->DrawText(label.c_str(), static_cast<UINT32>(label.size()), uiFmt,
+                                          D2D1::RectF(rcItem.left + m_config.ScaleF(8.0f), rcItem.top + m_config.ScaleF(4.0f), rcItem.right - m_config.ScaleF(60.0f), rcItem.bottom),
+                                          textPrimary, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                        }
+                        if (uiFmt && accentBrush) {
+                            pRT->DrawText(L"Connect", 7, uiFmt,
+                                          D2D1::RectF(rcItem.right - m_config.ScaleF(56.0f), rcItem.top + m_config.ScaleF(4.0f), rcItem.right - m_config.ScaleF(4.0f), rcItem.bottom),
+                                          accentBrush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                        }
+                    }
+                    cy += rowH + m_config.ScaleF(2.0f);
+                }
+            }
+            drawActionBtn(L"+ Add / Edit SSH Host (~/.ssh/config)", BottomRemoteHitZone::Kind::OpenSshConfig, 0);
+            drawActionBtn(L"Setup / Generate SSH Key (Ed25519)", BottomRemoteHitZone::Kind::SetupSshKey, 0);
+        } else if (colType == 1) {
+            if (containers.empty()) {
+                std::wstring st = containerStatus.empty() ? L"No running containers found." : containerStatus;
+                if (uiFmt && textMuted) {
+                    pRT->DrawText(st.c_str(), static_cast<UINT32>(st.size()), uiFmt,
+                                  D2D1::RectF(rcCol.left + pad, cy, rcCol.right - pad, cy + m_config.ScaleF(34.0f)),
+                                  textMuted, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                }
+                cy += m_config.ScaleF(36.0f);
+            } else {
+                for (size_t i = 0; i < containers.size(); ++i) {
+                    D2D1_RECT_F rcItem = D2D1::RectF(rcCol.left + pad, cy, rcCol.right - pad, cy + rowH);
+                    bool hov = addHit(BottomRemoteHitZone::Kind::AttachContainer, static_cast<int>(i), rcItem);
+                    if (rcItem.bottom > rcCol.top + m_config.ScaleF(24.0f) && rcItem.top < rcCol.bottom) {
+                        if (hov && m_theme.brushItemHover) pRT->FillRoundedRectangle(D2D1::RoundedRect(rcItem, 4.0f, 4.0f), m_theme.brushItemHover.Get());
+                        std::wstring label = containers[i].name + L"  [" + containers[i].image + L"]";
+                        if (uiFmt && textPrimary) {
+                            pRT->DrawText(label.c_str(), static_cast<UINT32>(label.size()), uiFmt,
+                                          D2D1::RectF(rcItem.left + m_config.ScaleF(8.0f), rcItem.top + m_config.ScaleF(4.0f), rcItem.right - m_config.ScaleF(54.0f), rcItem.bottom),
+                                          textPrimary, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                        }
+                        if (uiFmt && accentBrush) {
+                            pRT->DrawText(L"Attach", 6, uiFmt,
+                                          D2D1::RectF(rcItem.right - m_config.ScaleF(50.0f), rcItem.top + m_config.ScaleF(4.0f), rcItem.right - m_config.ScaleF(4.0f), rcItem.bottom),
+                                          accentBrush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                        }
+                    }
+                    cy += rowH + m_config.ScaleF(2.0f);
+                }
+            }
+            drawActionBtn(L"Open / Create .devcontainer", BottomRemoteHitZone::Kind::OpenDevContainer, 0);
+        } else {
+            if (wslDistros.empty()) {
+                std::wstring st = wslStatus.empty() ? L"No WSL distributions installed." : wslStatus;
+                if (uiFmt && textMuted) {
+                    pRT->DrawText(st.c_str(), static_cast<UINT32>(st.size()), uiFmt,
+                                  D2D1::RectF(rcCol.left + pad, cy, rcCol.right - pad, cy + m_config.ScaleF(34.0f)),
+                                  textMuted, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                }
+                cy += m_config.ScaleF(36.0f);
+                drawActionBtn(L"Install WSL (wsl --install)", BottomRemoteHitZone::Kind::InstallWsl, 0);
+            } else {
+                for (size_t i = 0; i < wslDistros.size(); ++i) {
+                    D2D1_RECT_F rcItem = D2D1::RectF(rcCol.left + pad, cy, rcCol.right - pad, cy + rowH);
+                    bool hov = addHit(BottomRemoteHitZone::Kind::ConnectWsl, static_cast<int>(i), rcItem);
+                    if (rcItem.bottom > rcCol.top + m_config.ScaleF(24.0f) && rcItem.top < rcCol.bottom) {
+                        if (hov && m_theme.brushItemHover) pRT->FillRoundedRectangle(D2D1::RoundedRect(rcItem, 4.0f, 4.0f), m_theme.brushItemHover.Get());
+                        std::wstring label = wslDistros[i].name + L"  (" + wslDistros[i].state + L")";
+                        if (uiFmt && textPrimary) {
+                            pRT->DrawText(label.c_str(), static_cast<UINT32>(label.size()), uiFmt,
+                                          D2D1::RectF(rcItem.left + m_config.ScaleF(8.0f), rcItem.top + m_config.ScaleF(4.0f), rcItem.right - m_config.ScaleF(60.0f), rcItem.bottom),
+                                          textPrimary, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                        }
+                        if (uiFmt && accentBrush) {
+                            pRT->DrawText(L"Connect", 7, uiFmt,
+                                          D2D1::RectF(rcItem.right - m_config.ScaleF(56.0f), rcItem.top + m_config.ScaleF(4.0f), rcItem.right - m_config.ScaleF(4.0f), rcItem.bottom),
+                                          accentBrush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                        }
+                    }
+                    cy += rowH + m_config.ScaleF(2.0f);
+                }
+            }
+        }
+        maxColBottom = (std::max)(maxColBottom, cy + m_remoteScrollY);
+    }
+
+    m_remoteMaxScrollY = (std::max)(0.0f, maxColBottom - rcBody.bottom + m_config.ScaleF(6.0f));
+    if (m_remoteScrollY > m_remoteMaxScrollY) m_remoteScrollY = m_remoteMaxScrollY;
+
+    pRT->PopAxisAlignedClip();
+    pRT->PopAxisAlignedClip();
+}
+
+bool Window::HandleBottomRemoteMouseDown(POINT pt) {
+    if (!IsBottomRemoteVisible()) return false;
+    if (PtInRectF(pt, m_rcRemoteResizeBorder)) {
+        m_isResizingRemotePanel = true;
+        SetCapture(m_hwnd);
+        return true;
+    }
+    if (!PtInRectF(pt, m_rcRemotePanel)) return false;
+
+    if (PtInRectF(pt, m_rcRemoteCloseBtn)) {
+        m_bottomRemoteActive = false;
+        m_isResizingRemotePanel = false;
+        return true;
+    }
+    if (PtInRectF(pt, m_rcRemoteRefreshBtn)) {
+        m_drawer.OpenRemoteExplorer();
+        SyncRemoteModalTargetCache();
+        return true;
+    }
+    if (PtInRectF(pt, m_rcRemoteOpenWinBtn)) {
+        SyncRemoteModalTargetCache();
+        m_remoteModal.Open();
+        return true;
+    }
+    for (int ti = 0; ti < 4; ++ti) {
+        if (PtInRectF(pt, m_rcRemoteFilterTabs[ti])) {
+            m_remoteFilterTab = ti;
+            m_remoteScrollY = 0.0f;
+            return true;
+        }
+    }
+
+    std::vector<ui::remote::SshHostEntry> sshHosts;
+    std::vector<ui::remote::WslDistroEntry> wslDistros;
+    std::wstring wslStatus;
+    std::vector<ui::remote::DevContainerEntry> containers;
+    std::wstring containerStatus;
+    m_drawer.CopyRemoteTargetCache(sshHosts, wslDistros, wslStatus, containers, containerStatus);
+
+    for (const auto& hz : m_remoteHitZones) {
+        if (!PtInRectF(pt, hz.bounds)) continue;
+        switch (hz.kind) {
+            case BottomRemoteHitZone::Kind::OpenSshConfig:
+                OpenSshConfigFile();
+                return true;
+            case BottomRemoteHitZone::Kind::SetupSshKey:
+                SetupOrCopySshKey();
+                return true;
+            case BottomRemoteHitZone::Kind::OpenDevContainer:
+                OpenOrCreateDevContainerConfig();
+                return true;
+            case BottomRemoteHitZone::Kind::InstallWsl:
+                InstallWslInTerminal();
+                return true;
+            case BottomRemoteHitZone::Kind::ConnectSsh:
+                if (hz.index >= 0 && hz.index < static_cast<int>(sshHosts.size())) {
+                    ConnectRemoteSshTerminal(sshHosts[static_cast<size_t>(hz.index)], L"");
+                }
+                return true;
+            case BottomRemoteHitZone::Kind::AttachContainer:
+                if (hz.index >= 0 && hz.index < static_cast<int>(containers.size())) {
+                    AttachDevContainer(containers[static_cast<size_t>(hz.index)]);
+                }
+                return true;
+            case BottomRemoteHitZone::Kind::ConnectWsl:
+                if (hz.index >= 0 && hz.index < static_cast<int>(wslDistros.size())) {
+                    ConnectWslDistro(wslDistros[static_cast<size_t>(hz.index)].name, false);
+                }
+                return true;
+            default:
+                break;
+        }
+    }
+    return true;
+}
+
+bool Window::HandleBottomRemoteMouseMove(POINT pt) {
+    if (!IsBottomRemoteVisible()) return false;
+    int newHover = -1;
+    for (size_t i = 0; i < m_remoteHitZones.size(); ++i) {
+        if (PtInRectF(pt, m_remoteHitZones[i].bounds)) {
+            newHover = static_cast<int>(i);
+            break;
+        }
+    }
+    if (newHover != m_hoveredRemoteZoneIdx) {
+        m_hoveredRemoteZoneIdx = newHover;
+        return true;
+    }
+    return false;
+}
+
+bool Window::HandleBottomRemoteMouseWheel(POINT pt, short delta) {
+    if (!IsBottomRemoteVisible() || !PtInRectF(pt, m_rcRemotePanel)) return false;
+    m_remoteScrollY -= (static_cast<float>(delta) / 120.0f) * m_config.ScaleF(28.0f);
+    if (m_remoteScrollY < 0.0f) m_remoteScrollY = 0.0f;
+    if (m_remoteScrollY > m_remoteMaxScrollY) m_remoteScrollY = m_remoteMaxScrollY;
+    return true;
+}
+
+void Window::ToggleBottomLogcatPanel(bool forceOpen) {
+    if (!forceOpen && IsBottomLogcatVisible()) {
+        m_bottomLogcatActive = false;
+        m_isResizingLogcatPanel = false;
+        m_logcatFilterFocused = false;
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+        return;
+    }
+    m_bottomProblemsActive = false;
+    m_bottomRemoteActive = false;
+    m_problemsSearchFocused = false;
+    m_bottomLogcatActive = true;
+    m_isTerminalFocused = false;
+    InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
+void Window::RenderBottomLogcatPanel(ID2D1RenderTarget* pRT, float clientW, float clientH, float statusBarH, float railLeft) {
+    if (!pRT || !IsBottomLogcatVisible()) return;
+
+    float panelH = (std::clamp)(m_logcatPanelHeight, m_config.ScaleF(150.0f), (std::max)(m_config.ScaleF(170.0f), clientH * 0.55f));
+    float panelBottom = clientH - statusBarH;
+    float panelTop = panelBottom - panelH;
+    float panelRight = clientW - m_config.ScaleF(8.0f);
+    D2D1_RECT_F rcPanel = D2D1::RectF(railLeft, panelTop, panelRight, panelBottom);
+    m_rcLogcatPanel = rcPanel;
+    m_rcLogcatResizeBorder = D2D1::RectF(rcPanel.left, rcPanel.top - m_config.ScaleF(3.0f), rcPanel.right, rcPanel.top + m_config.ScaleF(4.0f));
+
+    const bool dark = m_theme.IsDarkMode();
+    IDWriteTextFormat* uiFmt = m_theme.fontMenuItem ? m_theme.fontMenuItem.Get() : m_theme.fontBody.Get();
+    IDWriteTextFormat* hdrFmt = m_theme.fontButtonCenter ? m_theme.fontButtonCenter.Get() : uiFmt;
+    IDWriteTextFormat* monoFmt = m_theme.fontTerminal ? m_theme.fontTerminal.Get() : (m_theme.fontCode ? m_theme.fontCode.Get() : uiFmt);
+    ID2D1Brush* textPrimary = m_theme.brushTextPrimary ? m_theme.brushTextPrimary.Get() : m_theme.brushTextWhite.Get();
+    ID2D1Brush* textMuted = m_theme.brushTextSecondary ? m_theme.brushTextSecondary.Get() : textPrimary;
+
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> bgBrush, hdrBgBrush, railBgBrush, badgeBrush, btnBgBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> dbgCol, infoCol, warnCol, errCol;
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.075f, 0.082f, 0.105f, 1.0f) : D2D1::ColorF(0.97f, 0.975f, 0.988f, 1.0f), &bgBrush);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.102f, 0.110f, 0.140f, 1.0f) : D2D1::ColorF(0.925f, 0.938f, 0.962f, 1.0f), &hdrBgBrush);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.090f, 0.098f, 0.124f, 1.0f) : D2D1::ColorF(0.945f, 0.955f, 0.975f, 1.0f), &railBgBrush);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.12f, 0.22f, 0.36f, 1.0f) : D2D1::ColorF(0.00f, 0.40f, 0.85f, 1.0f), &badgeBrush);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.155f, 0.168f, 0.210f, 1.0f) : D2D1::ColorF(0.89f, 0.91f, 0.95f, 1.0f), &btnBgBrush);
+    pRT->CreateSolidColorBrush(D2D1::ColorF(0.22f, 0.56f, 0.92f, 1.0f), &dbgCol);
+    pRT->CreateSolidColorBrush(D2D1::ColorF(0.22f, 0.72f, 0.42f, 1.0f), &infoCol);
+    pRT->CreateSolidColorBrush(D2D1::ColorF(0.92f, 0.68f, 0.16f, 1.0f), &warnCol);
+    pRT->CreateSolidColorBrush(D2D1::ColorF(0.90f, 0.30f, 0.32f, 1.0f), &errCol);
+
+    D2D1_ROUNDED_RECT rrcPanel = D2D1::RoundedRect(rcPanel, m_config.ScaleF(8.0f), m_config.ScaleF(8.0f));
+    if (bgBrush) pRT->FillRoundedRectangle(rrcPanel, bgBrush.Get());
+    if (m_theme.brushBorderSubtle) pRT->DrawRoundedRectangle(rrcPanel, m_theme.brushBorderSubtle.Get(), 1.0f);
+
+    pRT->PushAxisAlignedClip(rcPanel, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+
+    // 1. Top Header Bar (30px)
+    const float hdrH = m_config.ScaleF(30.0f);
+    D2D1_RECT_F rcHdr = D2D1::RectF(rcPanel.left, rcPanel.top, rcPanel.right, rcPanel.top + hdrH);
+    if (hdrBgBrush) pRT->FillRectangle(rcHdr, hdrBgBrush.Get());
+    if (m_theme.brushBorderSubtle) {
+        pRT->DrawLine(D2D1::Point2F(rcHdr.left, rcHdr.bottom), D2D1::Point2F(rcHdr.right, rcHdr.bottom), m_theme.brushBorderSubtle.Get(), 1.0f);
+    }
+
+    float curX = rcHdr.left + m_config.ScaleF(14.0f);
+    if (hdrFmt && textPrimary) {
+        pRT->DrawText(L"Logcat", 6, hdrFmt, D2D1::RectF(curX, rcHdr.top, curX + m_config.ScaleF(56.0f), rcHdr.bottom), textPrimary);
+    }
+    curX += m_config.ScaleF(62.0f);
+    D2D1_RECT_F rcTabPill = D2D1::RectF(curX, rcHdr.top + m_config.ScaleF(4.0f), curX + m_config.ScaleF(68.0f), rcHdr.bottom - m_config.ScaleF(4.0f));
+    if (badgeBrush) pRT->FillRoundedRectangle(D2D1::RoundedRect(rcTabPill, 4.0f, 4.0f), badgeBrush.Get());
+    if (uiFmt && m_theme.brushTextWhite) {
+        pRT->DrawText(L"IDE Logs", 8, uiFmt,
+                      D2D1::RectF(rcTabPill.left + m_config.ScaleF(8.0f), rcTabPill.top + m_config.ScaleF(2.0f), rcTabPill.right, rcTabPill.bottom),
+                      m_theme.brushTextWhite.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    }
+
+    float closeSz = m_config.ScaleF(20.0f);
+    float btnY = rcHdr.top + (hdrH - closeSz) * 0.5f;
+    m_rcLogcatCloseBtn = D2D1::RectF(rcHdr.right - closeSz - m_config.ScaleF(10.0f), btnY, rcHdr.right - m_config.ScaleF(10.0f), btnY + closeSz);
+    if (textMuted) {
+        float cx = (m_rcLogcatCloseBtn.left + m_rcLogcatCloseBtn.right) * 0.5f;
+        float cy = (m_rcLogcatCloseBtn.top + m_rcLogcatCloseBtn.bottom) * 0.5f;
+        float xr = m_config.ScaleF(4.0f);
+        pRT->DrawLine(D2D1::Point2F(cx - xr, cy - xr), D2D1::Point2F(cx + xr, cy + xr), textMuted, 1.3f);
+        pRT->DrawLine(D2D1::Point2F(cx + xr, cy - xr), D2D1::Point2F(cx - xr, cy + xr), textMuted, 1.3f);
+    }
+
+    // 2. Left Vertical Rail (34px)
+    const float railW = m_config.ScaleF(34.0f);
+    D2D1_RECT_F rcRail = D2D1::RectF(rcPanel.left, rcHdr.bottom, rcPanel.left + railW, rcPanel.bottom);
+    if (railBgBrush) pRT->FillRectangle(rcRail, railBgBrush.Get());
+    if (m_theme.brushBorderSubtle) {
+        pRT->DrawLine(D2D1::Point2F(rcRail.right - 0.5f, rcRail.top), D2D1::Point2F(rcRail.right - 0.5f, rcRail.bottom), m_theme.brushBorderSubtle.Get(), 1.0f);
+    }
+    float rBtnSz = m_config.ScaleF(24.0f);
+    float rBtnX = rcRail.left + (railW - rBtnSz) * 0.5f;
+    m_rcLogcatClearBtn = D2D1::RectF(rBtnX, rcRail.top + m_config.ScaleF(8.0f), rBtnX + rBtnSz, rcRail.top + m_config.ScaleF(8.0f) + rBtnSz);
+    m_rcLogcatAutoScrollBtn = D2D1::RectF(rBtnX, m_rcLogcatClearBtn.bottom + m_config.ScaleF(6.0f), rBtnX + rBtnSz, m_rcLogcatClearBtn.bottom + m_config.ScaleF(6.0f) + rBtnSz);
+    if (btnBgBrush) pRT->FillRoundedRectangle(D2D1::RoundedRect(m_rcLogcatClearBtn, 4.0f, 4.0f), btnBgBrush.Get());
+    if (m_logcatAutoScroll && badgeBrush) {
+        pRT->FillRoundedRectangle(D2D1::RoundedRect(m_rcLogcatAutoScrollBtn, 4.0f, 4.0f), badgeBrush.Get());
+    } else if (btnBgBrush) {
+        pRT->FillRoundedRectangle(D2D1::RoundedRect(m_rcLogcatAutoScrollBtn, 4.0f, 4.0f), btnBgBrush.Get());
+    }
+    if (uiFmt && textPrimary) {
+        pRT->DrawText(L"CLR", 3, uiFmt, D2D1::RectF(m_rcLogcatClearBtn.left + 2.0f, m_rcLogcatClearBtn.top + 4.0f, m_rcLogcatClearBtn.right, m_rcLogcatClearBtn.bottom), textPrimary);
+        pRT->DrawText(L"↓", 1, uiFmt, D2D1::RectF(m_rcLogcatAutoScrollBtn.left + 8.0f, m_rcLogcatAutoScrollBtn.top + 3.0f, m_rcLogcatAutoScrollBtn.right, m_rcLogcatAutoScrollBtn.bottom),
+                      m_logcatAutoScroll ? m_theme.brushTextWhite.Get() : textPrimary);
+    }
+
+    // 3. Filter Sub-Bar (28px)
+    const float fBarH = m_config.ScaleF(28.0f);
+    D2D1_RECT_F rcFBar = D2D1::RectF(rcRail.right, rcHdr.bottom, rcPanel.right, rcHdr.bottom + fBarH);
+    if (m_theme.brushBorderSubtle) {
+        pRT->DrawLine(D2D1::Point2F(rcFBar.left, rcFBar.bottom), D2D1::Point2F(rcFBar.right, rcFBar.bottom), m_theme.brushBorderSubtle.Get(), 0.8f);
+    }
+
+    // Category Selector Chip
+    const wchar_t* catLabel = (m_logcatCategoryFilter < 0)
+        ? L"All Categories"
+        : phide::app::Logger::CategoryDisplayName(static_cast<phide::app::LogCategory>(m_logcatCategoryFilter));
+    float catW = m_config.ScaleF(118.0f);
+    m_rcLogcatCatChip = D2D1::RectF(rcFBar.left + m_config.ScaleF(8.0f), rcFBar.top + m_config.ScaleF(4.0f),
+                                    rcFBar.left + m_config.ScaleF(8.0f) + catW, rcFBar.bottom - m_config.ScaleF(4.0f));
+    if (btnBgBrush) pRT->FillRoundedRectangle(D2D1::RoundedRect(m_rcLogcatCatChip, 4.0f, 4.0f), btnBgBrush.Get());
+    if (uiFmt && textPrimary) {
+        pRT->DrawText(catLabel, static_cast<UINT32>(wcslen(catLabel)), uiFmt,
+                      D2D1::RectF(m_rcLogcatCatChip.left + m_config.ScaleF(8.0f), m_rcLogcatCatChip.top + m_config.ScaleF(2.0f), m_rcLogcatCatChip.right - m_config.ScaleF(6.0f), m_rcLogcatCatChip.bottom),
+                      textPrimary, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    }
+
+    // Level Chips (D, I, W, E) on right
+    const wchar_t* lvlNames[4] = { L"D+", L"I+", L"W+", L"E" };
+    float lvlW = m_config.ScaleF(28.0f);
+    float rx = rcFBar.right - m_config.ScaleF(10.0f);
+    for (int li = 3; li >= 0; --li) {
+        m_rcLogcatLvlChips[li] = D2D1::RectF(rx - lvlW, rcFBar.top + m_config.ScaleF(4.0f), rx, rcFBar.bottom - m_config.ScaleF(4.0f));
+        bool active = (m_logcatMinLevel == li);
+        if (active && badgeBrush) {
+            pRT->FillRoundedRectangle(D2D1::RoundedRect(m_rcLogcatLvlChips[li], 4.0f, 4.0f), badgeBrush.Get());
+        } else if (btnBgBrush) {
+            pRT->FillRoundedRectangle(D2D1::RoundedRect(m_rcLogcatLvlChips[li], 4.0f, 4.0f), btnBgBrush.Get());
+        }
+        if (uiFmt) {
+            pRT->DrawText(lvlNames[li], static_cast<UINT32>(wcslen(lvlNames[li])), uiFmt,
+                          D2D1::RectF(m_rcLogcatLvlChips[li].left + m_config.ScaleF(6.0f), m_rcLogcatLvlChips[li].top + m_config.ScaleF(2.0f), m_rcLogcatLvlChips[li].right, m_rcLogcatLvlChips[li].bottom),
+                          active ? m_theme.brushTextWhite.Get() : textMuted, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
+        rx = m_rcLogcatLvlChips[li].left - m_config.ScaleF(4.0f);
+    }
+
+    // Filter input box
+    m_rcLogcatFilterBox = D2D1::RectF(m_rcLogcatCatChip.right + m_config.ScaleF(8.0f), rcFBar.top + m_config.ScaleF(4.0f),
+                                      (std::max)(m_rcLogcatCatChip.right + m_config.ScaleF(100.0f), rx - m_config.ScaleF(8.0f)),
+                                      rcFBar.bottom - m_config.ScaleF(4.0f));
+    pRT->DrawRoundedRectangle(D2D1::RoundedRect(m_rcLogcatFilterBox, 4.0f, 4.0f),
+                              m_logcatFilterFocused && m_theme.brushBrandAccent ? m_theme.brushBrandAccent.Get() : m_theme.brushBorderSubtle.Get(),
+                              m_logcatFilterFocused ? 1.1f : 0.8f);
+    std::wstring fDisp = m_logcatFilterQuery.empty()
+        ? (m_logcatFilterFocused ? L"|" : L"Filter logcat (tag, message)...")
+        : (m_logcatFilterFocused ? (m_logcatFilterQuery + L"|") : m_logcatFilterQuery);
+    if (uiFmt) {
+        pRT->DrawText(fDisp.c_str(), static_cast<UINT32>(fDisp.size()), uiFmt,
+                      D2D1::RectF(m_rcLogcatFilterBox.left + m_config.ScaleF(8.0f), m_rcLogcatFilterBox.top + m_config.ScaleF(2.0f),
+                                  m_rcLogcatFilterBox.right - m_config.ScaleF(6.0f), m_rcLogcatFilterBox.bottom),
+                      m_logcatFilterQuery.empty() ? textMuted : textPrimary, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    }
+
+    // 4. Logcat Entries Table
+    D2D1_RECT_F rcBody = D2D1::RectF(rcRail.right, rcFBar.bottom, rcPanel.right, rcPanel.bottom - m_config.ScaleF(4.0f));
+    pRT->PushAxisAlignedClip(rcBody, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+
+    std::vector<phide::app::Logger::RecentLogEntry> allLogs;
+    phide::app::Logger::Instance().CopyRecentLogs(allLogs);
+
+    std::wstring qLower = m_logcatFilterQuery;
+    for (auto& c : qLower) c = static_cast<wchar_t>(towlower(c));
+
+    std::vector<const phide::app::Logger::RecentLogEntry*> filtered;
+    filtered.reserve(allLogs.size());
+    for (const auto& e : allLogs) {
+        int lvlInt = static_cast<int>(e.level);
+        if (lvlInt < m_logcatMinLevel) continue;
+        if (m_logcatCategoryFilter >= 0 && static_cast<int>(e.category) != m_logcatCategoryFilter) continue;
+        if (!qLower.empty()) {
+            std::wstring mLower = e.message;
+            for (auto& c : mLower) c = static_cast<wchar_t>(towlower(c));
+            const wchar_t* catW = phide::app::Logger::CategoryDisplayName(e.category);
+            std::wstring cLower = catW ? catW : L"";
+            for (auto& c : cLower) c = static_cast<wchar_t>(towlower(c));
+            if (mLower.find(qLower) == std::wstring::npos && cLower.find(qLower) == std::wstring::npos) continue;
+        }
+        filtered.push_back(&e);
+    }
+
+    float rowH = m_config.ScaleF(18.0f);
+    float totalH = static_cast<float>(filtered.size()) * rowH;
+    float viewH = (std::max)(rowH, rcBody.bottom - rcBody.top);
+    m_logcatMaxScrollY = (std::max)(0.0f, totalH - viewH + m_config.ScaleF(6.0f));
+    if (m_logcatAutoScroll) {
+        m_logcatScrollY = m_logcatMaxScrollY;
+    } else {
+        m_logcatScrollY = (std::clamp)(m_logcatScrollY, 0.0f, m_logcatMaxScrollY);
+    }
+
+    float tsW = m_config.ScaleF(165.0f);
+    float tidW = m_config.ScaleF(58.0f);
+    float tagW = m_config.ScaleF(86.0f);
+    float lvlBadgeW = m_config.ScaleF(20.0f);
+    float msgX = rcBody.left + m_config.ScaleF(8.0f) + tsW + tidW + tagW + lvlBadgeW + m_config.ScaleF(10.0f);
+
+    float cy = rcBody.top + m_config.ScaleF(2.0f) - m_logcatScrollY;
+    for (const auto* pe : filtered) {
+        if (cy + rowH < rcBody.top) { cy += rowH; continue; }
+        if (cy > rcBody.bottom) break;
+
+        ID2D1Brush* rowBrush = infoCol.Get();
+        const wchar_t* lvlCh = L"I";
+        if (pe->level == phide::app::LogLevel::Debug) { rowBrush = dbgCol.Get(); lvlCh = L"D"; }
+        else if (pe->level == phide::app::LogLevel::Warn) { rowBrush = warnCol.Get(); lvlCh = L"W"; }
+        else if (pe->level >= phide::app::LogLevel::Error) { rowBrush = errCol.Get(); lvlCh = L"E"; }
+
+        float x0 = rcBody.left + m_config.ScaleF(8.0f);
+        if (monoFmt) {
+            pRT->DrawText(pe->timestamp.c_str(), static_cast<UINT32>(pe->timestamp.size()), monoFmt,
+                          D2D1::RectF(x0, cy, x0 + tsW, cy + rowH), textMuted, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            std::wstring tidStr = std::to_wstring(pe->tid);
+            pRT->DrawText(tidStr.c_str(), static_cast<UINT32>(tidStr.size()), monoFmt,
+                          D2D1::RectF(x0 + tsW, cy, x0 + tsW + tidW, cy + rowH), textMuted, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            const wchar_t* tagStr = phide::app::Logger::CategoryDisplayName(pe->category);
+            pRT->DrawText(tagStr, static_cast<UINT32>(wcslen(tagStr)), monoFmt,
+                          D2D1::RectF(x0 + tsW + tidW, cy, x0 + tsW + tidW + tagW, cy + rowH),
+                          dbgCol.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+
+            D2D1_RECT_F rcLvl = D2D1::RectF(x0 + tsW + tidW + tagW + m_config.ScaleF(2.0f), cy + m_config.ScaleF(1.0f),
+                                            x0 + tsW + tidW + tagW + lvlBadgeW, cy + rowH - m_config.ScaleF(1.0f));
+            if (rowBrush) pRT->FillRoundedRectangle(D2D1::RoundedRect(rcLvl, 3.0f, 3.0f), rowBrush);
+            if (m_theme.brushTextWhite) {
+                pRT->DrawText(lvlCh, 1, monoFmt,
+                              D2D1::RectF(rcLvl.left + m_config.ScaleF(5.0f), rcLvl.top, rcLvl.right, rcLvl.bottom),
+                              m_theme.brushTextWhite.Get());
+            }
+
+            pRT->DrawText(pe->message.c_str(), static_cast<UINT32>(pe->message.size()), monoFmt,
+                          D2D1::RectF(msgX, cy, rcBody.right - m_config.ScaleF(10.0f), cy + rowH),
+                          rowBrush ? rowBrush : textPrimary, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
+        cy += rowH;
+    }
+
+    pRT->PopAxisAlignedClip();
+    pRT->PopAxisAlignedClip();
+}
+
+bool Window::HandleBottomLogcatMouseDown(POINT pt) {
+    if (!IsBottomLogcatVisible()) return false;
+    if (PtInRectF(pt, m_rcLogcatResizeBorder)) {
+        m_isResizingLogcatPanel = true;
+        SetCapture(m_hwnd);
+        return true;
+    }
+    if (!PtInRectF(pt, m_rcLogcatPanel)) return false;
+
+    if (PtInRectF(pt, m_rcLogcatCloseBtn)) {
+        m_bottomLogcatActive = false;
+        m_logcatFilterFocused = false;
+        return true;
+    }
+    if (PtInRectF(pt, m_rcLogcatClearBtn)) {
+        phide::app::Logger::Instance().ClearRecentLogs();
+        m_logcatScrollY = 0.0f;
+        return true;
+    }
+    if (PtInRectF(pt, m_rcLogcatAutoScrollBtn)) {
+        m_logcatAutoScroll = !m_logcatAutoScroll;
+        return true;
+    }
+    if (PtInRectF(pt, m_rcLogcatCatChip)) {
+        m_logcatCategoryFilter++;
+        if (m_logcatCategoryFilter >= static_cast<int>(phide::app::LogCategory::Count)) {
+            m_logcatCategoryFilter = -1;
+        }
+        return true;
+    }
+    for (int li = 0; li < 4; ++li) {
+        if (PtInRectF(pt, m_rcLogcatLvlChips[li])) {
+            m_logcatMinLevel = li;
+            return true;
+        }
+    }
+    if (PtInRectF(pt, m_rcLogcatFilterBox)) {
+        m_logcatFilterFocused = true;
+        return true;
+    }
+    m_logcatFilterFocused = false;
+    return true;
+}
+
+bool Window::HandleBottomLogcatMouseWheel(POINT pt, short delta) {
+    if (!IsBottomLogcatVisible() || !PtInRectF(pt, m_rcLogcatPanel)) return false;
+    m_logcatAutoScroll = false;
+    m_logcatScrollY -= (static_cast<float>(delta) / 120.0f) * m_config.ScaleF(28.0f);
+    if (m_logcatScrollY < 0.0f) m_logcatScrollY = 0.0f;
+    if (m_logcatScrollY > m_logcatMaxScrollY) m_logcatScrollY = m_logcatMaxScrollY;
+    return true;
+}
+
+bool Window::HandleBottomLogcatChar(wchar_t ch) {
+    if (!IsBottomLogcatVisible() || !m_logcatFilterFocused) return false;
+    if (ch == L'\r' || ch == L'\n') { m_logcatFilterFocused = false; return true; }
+    if (ch == L'\b') { if (!m_logcatFilterQuery.empty()) m_logcatFilterQuery.pop_back(); return true; }
+    if (ch == 27) { m_logcatFilterQuery.clear(); m_logcatFilterFocused = false; return true; }
+    if (ch >= 32 && ch != 127 && m_logcatFilterQuery.size() < 128) {
+        m_logcatFilterQuery.push_back(ch);
+    }
+    return true;
+}
+
+bool Window::HandleBottomLogcatKeyDown(WPARAM vk) {
+    if (!IsBottomLogcatVisible() || !m_logcatFilterFocused) return false;
+    if (vk == VK_ESCAPE) { m_logcatFilterQuery.clear(); m_logcatFilterFocused = false; return true; }
+    if (vk == VK_RETURN) { m_logcatFilterFocused = false; return true; }
+    if (vk == VK_BACK && !m_logcatFilterQuery.empty()) { m_logcatFilterQuery.pop_back(); return true; }
+    return false;
+}
+
+// =============================================================================
+// Lower-Right Notification Toast Cards (Image 11)
+// =============================================================================
+
+void Window::PushNotification(int kind, const std::wstring& title, const std::wstring& body,
+                              const std::wstring& act1Lbl, std::function<void()> act1,
+                              const std::wstring& act2Lbl, std::function<void()> act2) {
+    IdeNotificationCard card;
+    card.id = m_nextNotificationId++;
+    card.kind = kind;
+    card.title = title;
+    card.body = body;
+    card.action1Label = act1Lbl;
+    card.action1 = std::move(act1);
+    card.action2Label = act2Lbl;
+    card.action2 = std::move(act2);
+    card.createdAtMs = GetTickCount64();
+    m_notifications.push_back(std::move(card));
+    if (m_notifications.size() > 4) {
+        m_notifications.erase(m_notifications.begin());
+    }
+    if (m_hwnd) InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
+void Window::DismissNotification(uint64_t id) {
+    m_notifications.erase(
+        std::remove_if(m_notifications.begin(), m_notifications.end(),
+                       [id](const IdeNotificationCard& c) { return c.id == id; }),
+        m_notifications.end());
+    if (m_hwnd) InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
+void Window::RenderNotifications(ID2D1RenderTarget* pRT, float clientW, float clientH, float statusBarH) {
+    if (!pRT || m_notifications.empty()) return;
+
+    const bool dark = m_theme.IsDarkMode();
+    IDWriteTextFormat* uiFmt = m_theme.fontMenuItem ? m_theme.fontMenuItem.Get() : m_theme.fontBody.Get();
+    IDWriteTextFormat* titleFmt = m_theme.fontButtonCenter ? m_theme.fontButtonCenter.Get() : uiFmt;
+    ID2D1Brush* textPrimary = m_theme.brushTextPrimary ? m_theme.brushTextPrimary.Get() : m_theme.brushTextWhite.Get();
+    ID2D1Brush* textMuted = m_theme.brushTextSecondary ? m_theme.brushTextSecondary.Get() : textPrimary;
+
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> cardBg, cardBorder, infoCol, warnCol, errCol, linkCol;
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.145f, 0.155f, 0.180f, 0.97f) : D2D1::ColorF(0.99f, 0.99f, 1.0f, 0.98f), &cardBg);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.25f, 0.27f, 0.32f, 0.90f) : D2D1::ColorF(0.78f, 0.81f, 0.88f, 0.95f), &cardBorder);
+    pRT->CreateSolidColorBrush(D2D1::ColorF(0.28f, 0.62f, 0.98f, 1.0f), &infoCol);
+    pRT->CreateSolidColorBrush(D2D1::ColorF(0.95f, 0.72f, 0.20f, 1.0f), &warnCol);
+    pRT->CreateSolidColorBrush(D2D1::ColorF(0.92f, 0.34f, 0.36f, 1.0f), &errCol);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.38f, 0.68f, 0.98f, 1.0f) : D2D1::ColorF(0.08f, 0.42f, 0.82f, 1.0f), &linkCol);
+
+    const float cardW = m_config.ScaleF(340.0f);
+    const float marginR = m_config.ScaleF(16.0f);
+    const float gap = m_config.ScaleF(8.0f);
+    float curBottom = clientH - statusBarH - m_config.ScaleF(12.0f);
+
+    for (int idx = static_cast<int>(m_notifications.size()) - 1; idx >= 0; --idx) {
+        auto& n = m_notifications[static_cast<size_t>(idx)];
+        bool hasActions = !n.action1Label.empty();
+        float cardH = m_config.ScaleF(hasActions ? 86.0f : 66.0f);
+        D2D1_RECT_F rcCard = D2D1::RectF(clientW - marginR - cardW, curBottom - cardH, clientW - marginR, curBottom);
+        n.cardBounds = rcCard;
+
+        D2D1_ROUNDED_RECT rrc = D2D1::RoundedRect(rcCard, m_config.ScaleF(8.0f), m_config.ScaleF(8.0f));
+        if (cardBg) pRT->FillRoundedRectangle(rrc, cardBg.Get());
+        if (cardBorder) pRT->DrawRoundedRectangle(rrc, cardBorder.Get(), 1.0f);
+
+        // Status icon dot/triangle on left
+        ID2D1Brush* stBrush = (n.kind == 1) ? warnCol.Get() : (n.kind == 2 ? errCol.Get() : infoCol.Get());
+        float icoX = rcCard.left + m_config.ScaleF(16.0f);
+        float icoY = rcCard.top + m_config.ScaleF(18.0f);
+        if (stBrush) {
+            pRT->FillEllipse(D2D1::Ellipse(D2D1::Point2F(icoX, icoY), m_config.ScaleF(6.0f), m_config.ScaleF(6.0f)), stBrush);
+        }
+
+        // Dismiss 'x' button
+        float xSz = m_config.ScaleF(18.0f);
+        n.closeBounds = D2D1::RectF(rcCard.right - xSz - m_config.ScaleF(8.0f), rcCard.top + m_config.ScaleF(8.0f),
+                                    rcCard.right - m_config.ScaleF(8.0f), rcCard.top + m_config.ScaleF(8.0f) + xSz);
+        if (textMuted) {
+            float cx = (n.closeBounds.left + n.closeBounds.right) * 0.5f;
+            float cy = (n.closeBounds.top + n.closeBounds.bottom) * 0.5f;
+            float xr = m_config.ScaleF(3.5f);
+            pRT->DrawLine(D2D1::Point2F(cx - xr, cy - xr), D2D1::Point2F(cx + xr, cy + xr), textMuted, 1.2f);
+            pRT->DrawLine(D2D1::Point2F(cx + xr, cy - xr), D2D1::Point2F(cx - xr, cy + xr), textMuted, 1.2f);
+        }
+
+        float textL = rcCard.left + m_config.ScaleF(32.0f);
+        float textR = n.closeBounds.left - m_config.ScaleF(6.0f);
+        if (titleFmt && textPrimary) {
+            pRT->DrawText(n.title.c_str(), static_cast<UINT32>(n.title.size()), titleFmt,
+                          D2D1::RectF(textL, rcCard.top + m_config.ScaleF(10.0f), textR, rcCard.top + m_config.ScaleF(28.0f)),
+                          textPrimary, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
+        if (uiFmt && textMuted) {
+            pRT->DrawText(n.body.c_str(), static_cast<UINT32>(n.body.size()), uiFmt,
+                          D2D1::RectF(textL, rcCard.top + m_config.ScaleF(30.0f), rcCard.right - m_config.ScaleF(12.0f), rcCard.top + m_config.ScaleF(58.0f)),
+                          textMuted, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
+
+        n.action1Bounds = {};
+        n.action2Bounds = {};
+        if (hasActions && uiFmt && linkCol) {
+            float ay1 = rcCard.bottom - m_config.ScaleF(26.0f);
+            float ay2 = rcCard.bottom - m_config.ScaleF(6.0f);
+            float w1 = m_config.ScaleF(static_cast<float>(n.action1Label.size()) * 7.2f + 8.0f);
+            n.action1Bounds = D2D1::RectF(textL, ay1, textL + w1, ay2);
+            pRT->DrawText(n.action1Label.c_str(), static_cast<UINT32>(n.action1Label.size()), uiFmt, n.action1Bounds, linkCol.Get());
+            if (!n.action2Label.empty()) {
+                float w2 = m_config.ScaleF(static_cast<float>(n.action2Label.size()) * 7.2f + 8.0f);
+                n.action2Bounds = D2D1::RectF(n.action1Bounds.right + m_config.ScaleF(12.0f), ay1, n.action1Bounds.right + m_config.ScaleF(12.0f) + w2, ay2);
+                pRT->DrawText(n.action2Label.c_str(), static_cast<UINT32>(n.action2Label.size()), uiFmt, n.action2Bounds, linkCol.Get());
+            }
+        }
+        curBottom = rcCard.top - gap;
+    }
+}
+
+bool Window::HandleNotificationMouseDown(POINT pt) {
+    for (const auto& n : m_notifications) {
+        if (!PtInRectF(pt, n.cardBounds)) continue;
+        if (PtInRectF(pt, n.closeBounds)) {
+            DismissNotification(n.id);
+            return true;
+        }
+        if (PtInRectF(pt, n.action1Bounds) && n.action1) {
+            auto cb = n.action1;
+            DismissNotification(n.id);
+            cb();
+            return true;
+        }
+        if (PtInRectF(pt, n.action2Bounds) && n.action2) {
+            auto cb = n.action2;
+            DismissNotification(n.id);
+            cb();
+            return true;
+        }
+        return true;
+    }
+    return false;
+}
+
+// =============================================================================
+// Merge Conflicts Popup Modal (Image 9) & 3-Way Merge Revisions Modal (Image 8)
+// =============================================================================
+
+void Window::OpenConflictsModal() {
+    m_showConflictsModal = true;
+    m_selectedConflictRow = 0;
+    if (m_hwnd) InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
+void Window::RenderConflictsModal(ID2D1RenderTarget* pRT, float clientW, float clientH) {
+    if (!pRT || !m_showConflictsModal) return;
+    m_conflictModalRows.clear();
+
+    const bool dark = m_theme.IsDarkMode();
+    IDWriteTextFormat* uiFmt = m_theme.fontMenuItem ? m_theme.fontMenuItem.Get() : m_theme.fontBody.Get();
+    IDWriteTextFormat* hdrFmt = m_theme.fontButtonCenter ? m_theme.fontButtonCenter.Get() : uiFmt;
+    ID2D1Brush* textPrimary = m_theme.brushTextPrimary ? m_theme.brushTextPrimary.Get() : m_theme.brushTextWhite.Get();
+    ID2D1Brush* textMuted = m_theme.brushTextSecondary ? m_theme.brushTextSecondary.Get() : textPrimary;
+
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> dimBg, modalBg, btnBg, accentBg, selBg;
+    pRT->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.55f), &dimBg);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.118f, 0.125f, 0.145f, 1.0f) : D2D1::ColorF(0.98f, 0.98f, 1.0f, 1.0f), &modalBg);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.17f, 0.18f, 0.21f, 1.0f) : D2D1::ColorF(0.90f, 0.92f, 0.96f, 1.0f), &btnBg);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.20f, 0.45f, 0.88f, 1.0f) : D2D1::ColorF(0.12f, 0.42f, 0.85f, 1.0f), &accentBg);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.16f, 0.24f, 0.38f, 0.70f) : D2D1::ColorF(0.84f, 0.90f, 0.98f, 0.90f), &selBg);
+
+    if (dimBg) pRT->FillRectangle(D2D1::RectF(0, 0, clientW, clientH), dimBg.Get());
+
+    float mw = (std::min)(clientW - m_config.ScaleF(40.0f), m_config.ScaleF(640.0f));
+    float mh = (std::min)(clientH - m_config.ScaleF(40.0f), m_config.ScaleF(400.0f));
+    float mx = (clientW - mw) * 0.5f;
+    float my = (clientH - mh) * 0.5f;
+    m_rcConflictsModal = D2D1::RectF(mx, my, mx + mw, my + mh);
+
+    D2D1_ROUNDED_RECT rrcM = D2D1::RoundedRect(m_rcConflictsModal, 8.0f, 8.0f);
+    if (modalBg) pRT->FillRoundedRectangle(rrcM, modalBg.Get());
+    if (m_theme.brushBorderSubtle) pRT->DrawRoundedRectangle(rrcM, m_theme.brushBorderSubtle.Get(), 1.0f);
+
+    float pad = m_config.ScaleF(16.0f);
+    if (hdrFmt && textPrimary) {
+        pRT->DrawText(L"Conflicts", 9, hdrFmt, D2D1::RectF(mx + pad, my + m_config.ScaleF(12.0f), mx + mw - pad - m_config.ScaleF(28.0f), my + m_config.ScaleF(34.0f)), textPrimary);
+    }
+    m_rcConflictsCloseBtn = D2D1::RectF(mx + mw - m_config.ScaleF(32.0f), my + m_config.ScaleF(10.0f), mx + mw - m_config.ScaleF(10.0f), my + m_config.ScaleF(32.0f));
+    if (textMuted) {
+        float cx = (m_rcConflictsCloseBtn.left + m_rcConflictsCloseBtn.right) * 0.5f;
+        float cy = (m_rcConflictsCloseBtn.top + m_rcConflictsCloseBtn.bottom) * 0.5f;
+        float xr = m_config.ScaleF(4.5f);
+        pRT->DrawLine(D2D1::Point2F(cx - xr, cy - xr), D2D1::Point2F(cx + xr, cy + xr), textMuted, 1.3f);
+        pRT->DrawLine(D2D1::Point2F(cx + xr, cy - xr), D2D1::Point2F(cx - xr, cy + xr), textMuted, 1.3f);
+    }
+
+    if (uiFmt && textMuted) {
+        pRT->DrawText(L"Resolve unresolved merge conflicts across open files:", 50, uiFmt,
+                      D2D1::RectF(mx + pad, my + m_config.ScaleF(40.0f), mx + mw - pad, my + m_config.ScaleF(60.0f)), textMuted);
+    }
+
+    m_rcConflictsResolveSimpleBtn = D2D1::RectF(mx + pad, my + m_config.ScaleF(64.0f), mx + pad + m_config.ScaleF(190.0f), my + m_config.ScaleF(90.0f));
+    if (btnBg) pRT->FillRoundedRectangle(D2D1::RoundedRect(m_rcConflictsResolveSimpleBtn, 5.0f, 5.0f), btnBg.Get());
+    if (m_theme.brushBorderSubtle) pRT->DrawRoundedRectangle(D2D1::RoundedRect(m_rcConflictsResolveSimpleBtn, 5.0f, 5.0f), m_theme.brushBorderSubtle.Get(), 0.8f);
+    if (uiFmt && textPrimary) {
+        pRT->DrawText(L"Resolve All Simple Conflicts", 28, uiFmt,
+                      D2D1::RectF(m_rcConflictsResolveSimpleBtn.left + m_config.ScaleF(10.0f), m_rcConflictsResolveSimpleBtn.top + m_config.ScaleF(5.0f),
+                                  m_rcConflictsResolveSimpleBtn.right, m_rcConflictsResolveSimpleBtn.bottom), textPrimary);
+    }
+
+    // Conflicted files list
+    D2D1_RECT_F rcList = D2D1::RectF(mx + pad, my + m_config.ScaleF(100.0f), mx + mw - pad, my + mh - m_config.ScaleF(52.0f));
+    if (m_theme.brushBorderSubtle) pRT->DrawRoundedRectangle(D2D1::RoundedRect(rcList, 4.0f, 4.0f), m_theme.brushBorderSubtle.Get(), 0.8f);
+
+    float rowY = rcList.top + m_config.ScaleF(6.0f);
+    float rowH = m_config.ScaleF(28.0f);
+    for (const auto& grp : m_editorGroups) {
+        for (const auto& doc : grp.docs) {
+            if (doc.mergeConflicts.empty()) continue;
+            if (rowY + rowH > rcList.bottom) break;
+            D2D1_RECT_F rcR = D2D1::RectF(rcList.left + m_config.ScaleF(4.0f), rowY, rcList.right - m_config.ScaleF(4.0f), rowY + rowH);
+            if (static_cast<int>(m_conflictModalRows.size()) == m_selectedConflictRow && selBg) {
+                pRT->FillRoundedRectangle(D2D1::RoundedRect(rcR, 4.0f, 4.0f), selBg.Get());
+            }
+            std::wstring fn = doc.fileName.empty() ? L"Untitled" : doc.fileName;
+            fn += L"  (" + std::to_wstring(doc.mergeConflicts.size()) + L" conflicts)";
+            if (uiFmt && textPrimary) {
+                pRT->DrawText(fn.c_str(), static_cast<UINT32>(fn.size()), uiFmt,
+                              D2D1::RectF(rcR.left + m_config.ScaleF(10.0f), rcR.top + m_config.ScaleF(6.0f), rcR.right - m_config.ScaleF(180.0f), rcR.bottom),
+                              textPrimary, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+            float accW = m_config.ScaleF(76.0f);
+            D2D1_RECT_F rcTheirs = D2D1::RectF(rcR.right - accW - m_config.ScaleF(6.0f), rcR.top + m_config.ScaleF(3.0f), rcR.right - m_config.ScaleF(6.0f), rcR.bottom - m_config.ScaleF(3.0f));
+            D2D1_RECT_F rcYours = D2D1::RectF(rcTheirs.left - accW - m_config.ScaleF(6.0f), rcR.top + m_config.ScaleF(3.0f), rcTheirs.left - m_config.ScaleF(6.0f), rcR.bottom - m_config.ScaleF(3.0f));
+            if (btnBg) {
+                pRT->FillRoundedRectangle(D2D1::RoundedRect(rcYours, 4.0f, 4.0f), btnBg.Get());
+                pRT->FillRoundedRectangle(D2D1::RoundedRect(rcTheirs, 4.0f, 4.0f), btnBg.Get());
+            }
+            if (uiFmt && textPrimary) {
+                pRT->DrawText(L"Accept Yours", 12, uiFmt, D2D1::RectF(rcYours.left + m_config.ScaleF(6.0f), rcYours.top + m_config.ScaleF(3.0f), rcYours.right, rcYours.bottom), textPrimary);
+                pRT->DrawText(L"Accept Theirs", 13, uiFmt, D2D1::RectF(rcTheirs.left + m_config.ScaleF(4.0f), rcTheirs.top + m_config.ScaleF(3.0f), rcTheirs.right, rcTheirs.bottom), textPrimary);
+            }
+            m_conflictModalRows.push_back({ doc.filePath, rcR, rcYours, rcTheirs });
+            rowY += rowH + m_config.ScaleF(2.0f);
+        }
+    }
+    if (m_conflictModalRows.empty() && uiFmt && textMuted) {
+        pRT->DrawText(L"All merge conflicts have been resolved.", 39, uiFmt,
+                      D2D1::RectF(rcList.left + m_config.ScaleF(14.0f), rcList.top + m_config.ScaleF(14.0f), rcList.right, rcList.bottom), textMuted);
+    }
+
+    // Footer buttons
+    float fY1 = my + mh - m_config.ScaleF(38.0f);
+    float fY2 = my + mh - m_config.ScaleF(12.0f);
+    m_rcConflictsResolveManualBtn = D2D1::RectF(mx + mw - pad - m_config.ScaleF(132.0f), fY1, mx + mw - pad, fY2);
+    m_rcConflictsAcceptFinishBtn = D2D1::RectF(m_rcConflictsResolveManualBtn.left - m_config.ScaleF(130.0f) - m_config.ScaleF(8.0f), fY1, m_rcConflictsResolveManualBtn.left - m_config.ScaleF(8.0f), fY2);
+    if (accentBg) pRT->FillRoundedRectangle(D2D1::RoundedRect(m_rcConflictsResolveManualBtn, 5.0f, 5.0f), accentBg.Get());
+    if (btnBg) pRT->FillRoundedRectangle(D2D1::RoundedRect(m_rcConflictsAcceptFinishBtn, 5.0f, 5.0f), btnBg.Get());
+    if (uiFmt) {
+        pRT->DrawText(L"Resolve Manually", 16, uiFmt, D2D1::RectF(m_rcConflictsResolveManualBtn.left + m_config.ScaleF(12.0f), fY1 + m_config.ScaleF(5.0f), m_rcConflictsResolveManualBtn.right, fY2), m_theme.brushTextWhite.Get());
+        pRT->DrawText(L"Close", 5, uiFmt, D2D1::RectF(m_rcConflictsAcceptFinishBtn.left + m_config.ScaleF(42.0f), fY1 + m_config.ScaleF(5.0f), m_rcConflictsAcceptFinishBtn.right, fY2), textPrimary);
+    }
+}
+
+bool Window::HandleConflictsModalMouseDown(POINT pt) {
+    if (!m_showConflictsModal) return false;
+    if (!PtInRectF(pt, m_rcConflictsModal) || PtInRectF(pt, m_rcConflictsCloseBtn) || PtInRectF(pt, m_rcConflictsAcceptFinishBtn)) {
+        m_showConflictsModal = false;
+        return true;
+    }
+    auto applyChoiceToFile = [&](const std::wstring& path, git::ConflictResolutionChoice ch) {
+        for (auto& grp : m_editorGroups) {
+            for (auto& doc : grp.docs) {
+                if (doc.filePath == path && !doc.mergeConflicts.empty()) {
+                    while (!doc.mergeConflicts.empty()) {
+                        auto blocks = git::GitWorkflowEngine::ParseMergeConflicts(doc.buffer);
+                        if (blocks.empty()) break;
+                        doc.buffer.SetLines(git::GitWorkflowEngine::ApplyConflictResolution(doc.buffer.GetLines(), blocks[0], ch));
+                        doc.isDirty = true;
+                        RefreshMergeConflicts(doc);
+                    }
+                }
+            }
+        }
+    };
+    if (PtInRectF(pt, m_rcConflictsResolveSimpleBtn)) {
+        for (const auto& r : m_conflictModalRows) {
+            applyChoiceToFile(r.filePath, git::ConflictResolutionChoice::AcceptCurrent);
+        }
+        return true;
+    }
+    if (PtInRectF(pt, m_rcConflictsResolveManualBtn)) {
+        if (!m_conflictModalRows.empty()) {
+            int idx = (std::clamp)(m_selectedConflictRow, 0, static_cast<int>(m_conflictModalRows.size()) - 1);
+            std::wstring targetPath = m_conflictModalRows[static_cast<size_t>(idx)].filePath;
+            m_showConflictsModal = false;
+            OpenMerge3WayModal(targetPath);
+        } else {
+            m_showConflictsModal = false;
+        }
+        return true;
+    }
+    for (size_t i = 0; i < m_conflictModalRows.size(); ++i) {
+        const auto& r = m_conflictModalRows[i];
+        if (PtInRectF(pt, r.acceptYoursBounds)) {
+            applyChoiceToFile(r.filePath, git::ConflictResolutionChoice::AcceptCurrent);
+            return true;
+        }
+        if (PtInRectF(pt, r.acceptTheirsBounds)) {
+            applyChoiceToFile(r.filePath, git::ConflictResolutionChoice::AcceptIncoming);
+            return true;
+        }
+        if (PtInRectF(pt, r.rowBounds)) {
+            m_selectedConflictRow = static_cast<int>(i);
+            return true;
+        }
+    }
+    return true;
+}
+
+void Window::OpenMerge3WayModal(const std::wstring& filePath) {
+    m_merge3WayFilePath = filePath;
+    m_showMerge3WayModal = true;
+    if (m_hwnd) InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
+void Window::RenderMerge3WayModal(ID2D1RenderTarget* pRT, float clientW, float clientH) {
+    if (!pRT || !m_showMerge3WayModal) return;
+
+    const bool dark = m_theme.IsDarkMode();
+    IDWriteTextFormat* uiFmt = m_theme.fontMenuItem ? m_theme.fontMenuItem.Get() : m_theme.fontBody.Get();
+    IDWriteTextFormat* monoFmt = m_theme.fontCode ? m_theme.fontCode.Get() : uiFmt;
+    ID2D1Brush* textPrimary = m_theme.brushTextPrimary ? m_theme.brushTextPrimary.Get() : m_theme.brushTextWhite.Get();
+    ID2D1Brush* textMuted = m_theme.brushTextSecondary ? m_theme.brushTextSecondary.Get() : textPrimary;
+
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> dimBg, modalBg, paneBg, btnBg, accentBg;
+    pRT->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.60f), &dimBg);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.11f, 0.118f, 0.140f, 1.0f) : D2D1::ColorF(0.97f, 0.975f, 0.99f, 1.0f), &modalBg);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.08f, 0.085f, 0.105f, 1.0f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), &paneBg);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.17f, 0.18f, 0.21f, 1.0f) : D2D1::ColorF(0.90f, 0.92f, 0.96f, 1.0f), &btnBg);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.20f, 0.45f, 0.88f, 1.0f) : D2D1::ColorF(0.12f, 0.42f, 0.85f, 1.0f), &accentBg);
+
+    if (dimBg) pRT->FillRectangle(D2D1::RectF(0, 0, clientW, clientH), dimBg.Get());
+
+    float mw = clientW - m_config.ScaleF(64.0f);
+    float mh = clientH - m_config.ScaleF(64.0f);
+    float mx = m_config.ScaleF(32.0f);
+    float my = m_config.ScaleF(32.0f);
+    m_rcMerge3WayModal = D2D1::RectF(mx, my, mx + mw, my + mh);
+    if (modalBg) pRT->FillRoundedRectangle(D2D1::RoundedRect(m_rcMerge3WayModal, 8.0f, 8.0f), modalBg.Get());
+    if (m_theme.brushBorderSubtle) pRT->DrawRoundedRectangle(D2D1::RoundedRect(m_rcMerge3WayModal, 8.0f, 8.0f), m_theme.brushBorderSubtle.Get(), 1.0f);
+
+    std::wstring fn = std::filesystem::path(m_merge3WayFilePath).filename().wstring();
+    std::wstring hdr = L"Merge Revisions for " + (fn.empty() ? L"Document" : fn);
+    if (uiFmt && textPrimary) {
+        pRT->DrawText(hdr.c_str(), static_cast<UINT32>(hdr.size()), uiFmt,
+                      D2D1::RectF(mx + m_config.ScaleF(16.0f), my + m_config.ScaleF(10.0f), mx + mw - m_config.ScaleF(16.0f), my + m_config.ScaleF(30.0f)), textPrimary);
+    }
+
+    // Find first conflict block in target document
+    std::wstring leftTxt, midTxt, rightTxt;
+    for (const auto& grp : m_editorGroups) {
+        for (const auto& doc : grp.docs) {
+            if (doc.filePath == m_merge3WayFilePath) {
+                auto blocks = git::GitWorkflowEngine::ParseMergeConflicts(doc.buffer);
+                if (!blocks.empty()) {
+                    const auto& b = blocks[0];
+                    const auto& lines = doc.buffer.GetLines();
+                    for (size_t li = b.startLine + 1; li < b.separatorLine && li < lines.size(); ++li) leftTxt += lines[li] + L"\n";
+                    for (size_t li = b.separatorLine + 1; li < b.endLine && li < lines.size(); ++li) rightTxt += lines[li] + L"\n";
+                    midTxt = L"// Choose Accept Left, Accept Right, or Apply Both below";
+                }
+                break;
+            }
+        }
+    }
+
+    float colGap = m_config.ScaleF(8.0f);
+    float bodyTop = my + m_config.ScaleF(36.0f);
+    float bodyBot = my + mh - m_config.ScaleF(48.0f);
+    float colW = (mw - m_config.ScaleF(32.0f) - colGap * 2.0f) / 3.0f;
+    const wchar_t* colHdrs[3] = { L"Your version (Current)", L"Result", L"Changes from server (Incoming)" };
+    const std::wstring* colBodies[3] = { &leftTxt, &midTxt, &rightTxt };
+
+    for (int ci = 0; ci < 3; ++ci) {
+        float cx = mx + m_config.ScaleF(16.0f) + static_cast<float>(ci) * (colW + colGap);
+        D2D1_RECT_F rcCol = D2D1::RectF(cx, bodyTop, cx + colW, bodyBot);
+        if (paneBg) pRT->FillRoundedRectangle(D2D1::RoundedRect(rcCol, 4.0f, 4.0f), paneBg.Get());
+        if (m_theme.brushBorderSubtle) pRT->DrawRoundedRectangle(D2D1::RoundedRect(rcCol, 4.0f, 4.0f), m_theme.brushBorderSubtle.Get(), 0.8f);
+        if (uiFmt && textMuted) {
+            pRT->DrawText(colHdrs[ci], static_cast<UINT32>(wcslen(colHdrs[ci])), uiFmt,
+                          D2D1::RectF(cx + m_config.ScaleF(8.0f), bodyTop + m_config.ScaleF(4.0f), cx + colW - m_config.ScaleF(8.0f), bodyTop + m_config.ScaleF(24.0f)), textMuted);
+        }
+        if (monoFmt && textPrimary) {
+            pRT->DrawText(colBodies[ci]->c_str(), static_cast<UINT32>(colBodies[ci]->size()), monoFmt,
+                          D2D1::RectF(cx + m_config.ScaleF(8.0f), bodyTop + m_config.ScaleF(28.0f), cx + colW - m_config.ScaleF(8.0f), bodyBot - m_config.ScaleF(8.0f)),
+                          textPrimary, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
+    }
+
+    float fY1 = my + mh - m_config.ScaleF(36.0f);
+    float fY2 = my + mh - m_config.ScaleF(10.0f);
+    m_rcMerge3WayAcceptLeft = D2D1::RectF(mx + m_config.ScaleF(16.0f), fY1, mx + m_config.ScaleF(112.0f), fY2);
+    m_rcMerge3WayAcceptRight = D2D1::RectF(m_rcMerge3WayAcceptLeft.right + m_config.ScaleF(8.0f), fY1, m_rcMerge3WayAcceptLeft.right + m_config.ScaleF(112.0f), fY2);
+    m_rcMerge3WayCancel = D2D1::RectF(mx + mw - m_config.ScaleF(96.0f), fY1, mx + mw - m_config.ScaleF(16.0f), fY2);
+    m_rcMerge3WayApply = D2D1::RectF(m_rcMerge3WayCancel.left - m_config.ScaleF(118.0f), fY1, m_rcMerge3WayCancel.left - m_config.ScaleF(8.0f), fY2);
+
+    if (btnBg) {
+        pRT->FillRoundedRectangle(D2D1::RoundedRect(m_rcMerge3WayAcceptLeft, 4.0f, 4.0f), btnBg.Get());
+        pRT->FillRoundedRectangle(D2D1::RoundedRect(m_rcMerge3WayAcceptRight, 4.0f, 4.0f), btnBg.Get());
+        pRT->FillRoundedRectangle(D2D1::RoundedRect(m_rcMerge3WayCancel, 4.0f, 4.0f), btnBg.Get());
+    }
+    if (accentBg) pRT->FillRoundedRectangle(D2D1::RoundedRect(m_rcMerge3WayApply, 4.0f, 4.0f), accentBg.Get());
+    if (uiFmt) {
+        pRT->DrawText(L"Accept Left", 11, uiFmt, D2D1::RectF(m_rcMerge3WayAcceptLeft.left + m_config.ScaleF(12.0f), fY1 + m_config.ScaleF(5.0f), m_rcMerge3WayAcceptLeft.right, fY2), textPrimary);
+        pRT->DrawText(L"Accept Right", 12, uiFmt, D2D1::RectF(m_rcMerge3WayAcceptRight.left + m_config.ScaleF(12.0f), fY1 + m_config.ScaleF(5.0f), m_rcMerge3WayAcceptRight.right, fY2), textPrimary);
+        pRT->DrawText(L"Apply Both", 10, uiFmt, D2D1::RectF(m_rcMerge3WayApply.left + m_config.ScaleF(18.0f), fY1 + m_config.ScaleF(5.0f), m_rcMerge3WayApply.right, fY2), m_theme.brushTextWhite.Get());
+        pRT->DrawText(L"Cancel", 6, uiFmt, D2D1::RectF(m_rcMerge3WayCancel.left + m_config.ScaleF(18.0f), fY1 + m_config.ScaleF(5.0f), m_rcMerge3WayCancel.right, fY2), textPrimary);
+    }
+}
+
+bool Window::HandleMerge3WayModalMouseDown(POINT pt) {
+    if (!m_showMerge3WayModal) return false;
+    if (!PtInRectF(pt, m_rcMerge3WayModal) || PtInRectF(pt, m_rcMerge3WayCancel)) {
+        m_showMerge3WayModal = false;
+        return true;
+    }
+    git::ConflictResolutionChoice ch = git::ConflictResolutionChoice::AcceptCurrent;
+    bool doApply = false;
+    if (PtInRectF(pt, m_rcMerge3WayAcceptLeft)) { ch = git::ConflictResolutionChoice::AcceptCurrent; doApply = true; }
+    else if (PtInRectF(pt, m_rcMerge3WayAcceptRight)) { ch = git::ConflictResolutionChoice::AcceptIncoming; doApply = true; }
+    else if (PtInRectF(pt, m_rcMerge3WayApply)) { ch = git::ConflictResolutionChoice::AcceptBoth; doApply = true; }
+
+    if (doApply) {
+        for (auto& grp : m_editorGroups) {
+            for (auto& doc : grp.docs) {
+                if (doc.filePath == m_merge3WayFilePath && !doc.mergeConflicts.empty()) {
+                    auto blocks = git::GitWorkflowEngine::ParseMergeConflicts(doc.buffer);
+                    if (!blocks.empty()) {
+                        doc.buffer.SetLines(git::GitWorkflowEngine::ApplyConflictResolution(doc.buffer.GetLines(), blocks[0], ch));
+                        doc.isDirty = true;
+                        RefreshMergeConflicts(doc);
+                    }
+                    if (doc.mergeConflicts.empty()) m_showMerge3WayModal = false;
+                    break;
+                }
+            }
+        }
+    }
+    return true;
+}
+
+// =============================================================================
+// Project Structure Modal (Images 6 & 7)
+// =============================================================================
+
+void Window::OpenProjectStructureModal() {
+    m_showProjectStructureModal = true;
+    if (m_hwnd) InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
+void Window::RenderProjectStructureModal(ID2D1RenderTarget* pRT, float clientW, float clientH) {
+    if (!pRT || !m_showProjectStructureModal) return;
+
+    const bool dark = m_theme.IsDarkMode();
+    IDWriteTextFormat* uiFmt = m_theme.fontMenuItem ? m_theme.fontMenuItem.Get() : m_theme.fontBody.Get();
+    IDWriteTextFormat* hdrFmt = m_theme.fontButtonCenter ? m_theme.fontButtonCenter.Get() : uiFmt;
+    ID2D1Brush* textPrimary = m_theme.brushTextPrimary ? m_theme.brushTextPrimary.Get() : m_theme.brushTextWhite.Get();
+    ID2D1Brush* textMuted = m_theme.brushTextSecondary ? m_theme.brushTextSecondary.Get() : textPrimary;
+
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> dimBg, modalBg, navBg, btnBg, accentBg;
+    pRT->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.55f), &dimBg);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.118f, 0.125f, 0.145f, 1.0f) : D2D1::ColorF(0.98f, 0.98f, 1.0f, 1.0f), &modalBg);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.095f, 0.102f, 0.120f, 1.0f) : D2D1::ColorF(0.94f, 0.95f, 0.98f, 1.0f), &navBg);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.17f, 0.18f, 0.21f, 1.0f) : D2D1::ColorF(0.90f, 0.92f, 0.96f, 1.0f), &btnBg);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.20f, 0.45f, 0.88f, 1.0f) : D2D1::ColorF(0.12f, 0.42f, 0.85f, 1.0f), &accentBg);
+
+    if (dimBg) pRT->FillRectangle(D2D1::RectF(0, 0, clientW, clientH), dimBg.Get());
+
+    float mw = (std::min)(clientW - m_config.ScaleF(40.0f), m_config.ScaleF(680.0f));
+    float mh = (std::min)(clientH - m_config.ScaleF(40.0f), m_config.ScaleF(380.0f));
+    float mx = (clientW - mw) * 0.5f;
+    float my = (clientH - mh) * 0.5f;
+    m_rcProjStructModal = D2D1::RectF(mx, my, mx + mw, my + mh);
+    if (modalBg) pRT->FillRoundedRectangle(D2D1::RoundedRect(m_rcProjStructModal, 8.0f, 8.0f), modalBg.Get());
+    if (m_theme.brushBorderSubtle) pRT->DrawRoundedRectangle(D2D1::RoundedRect(m_rcProjStructModal, 8.0f, 8.0f), m_theme.brushBorderSubtle.Get(), 1.0f);
+
+    float hdrH = m_config.ScaleF(36.0f);
+    if (hdrFmt && textPrimary) {
+        pRT->DrawText(L"Project Structure", 17, hdrFmt, D2D1::RectF(mx + m_config.ScaleF(16.0f), my + m_config.ScaleF(8.0f), mx + mw - m_config.ScaleF(40.0f), my + hdrH), textPrimary);
+    }
+    m_rcProjStructClose = D2D1::RectF(mx + mw - m_config.ScaleF(30.0f), my + m_config.ScaleF(8.0f), mx + mw - m_config.ScaleF(10.0f), my + m_config.ScaleF(28.0f));
+    if (textMuted) {
+        float cx = (m_rcProjStructClose.left + m_rcProjStructClose.right) * 0.5f;
+        float cy = (m_rcProjStructClose.top + m_rcProjStructClose.bottom) * 0.5f;
+        float xr = m_config.ScaleF(4.0f);
+        pRT->DrawLine(D2D1::Point2F(cx - xr, cy - xr), D2D1::Point2F(cx + xr, cy + xr), textMuted, 1.3f);
+        pRT->DrawLine(D2D1::Point2F(cx + xr, cy - xr), D2D1::Point2F(cx - xr, cy + xr), textMuted, 1.3f);
+    }
+    if (m_theme.brushBorderSubtle) {
+        pRT->DrawLine(D2D1::Point2F(mx, my + hdrH), D2D1::Point2F(mx + mw, my + hdrH), m_theme.brushBorderSubtle.Get(), 0.8f);
+    }
+
+    // Left Nav Pane
+    float navW = m_config.ScaleF(160.0f);
+    D2D1_RECT_F rcNav = D2D1::RectF(mx, my + hdrH, mx + navW, my + mh - m_config.ScaleF(46.0f));
+    if (navBg) pRT->FillRectangle(rcNav, navBg.Get());
+    const wchar_t* tabs[4] = { L"Project", L"SDK / Runtime", L"Environment", L"Directories" };
+    for (int i = 0; i < 4; ++i) {
+        float ty = rcNav.top + m_config.ScaleF(12.0f) + static_cast<float>(i) * m_config.ScaleF(30.0f);
+        m_rcProjStructTabs[i] = D2D1::RectF(rcNav.left + m_config.ScaleF(10.0f), ty, rcNav.right - m_config.ScaleF(10.0f), ty + m_config.ScaleF(26.0f));
+        if (m_projectStructureTab == i && accentBg) {
+            pRT->FillRoundedRectangle(D2D1::RoundedRect(m_rcProjStructTabs[i], 4.0f, 4.0f), accentBg.Get());
+        }
+        if (uiFmt) {
+            pRT->DrawText(tabs[i], static_cast<UINT32>(wcslen(tabs[i])), uiFmt,
+                          D2D1::RectF(m_rcProjStructTabs[i].left + m_config.ScaleF(10.0f), m_rcProjStructTabs[i].top + m_config.ScaleF(4.0f), m_rcProjStructTabs[i].right, m_rcProjStructTabs[i].bottom),
+                          m_projectStructureTab == i ? m_theme.brushTextWhite.Get() : textPrimary);
+        }
+    }
+
+    // Right Content Pane
+    float cx = mx + navW + m_config.ScaleF(20.0f);
+    float cy = my + hdrH + m_config.ScaleF(20.0f);
+    float cw = (mx + mw - m_config.ScaleF(20.0f)) - cx;
+    std::wstring wsRoot = m_drawer.HasOpenFolder() ? m_drawer.GetOpenFolderPath() : m_workspace.GetRootPath().wstring();
+    if (wsRoot.empty()) wsRoot = L"(No workspace folder open)";
+    if (uiFmt && textPrimary) {
+        pRT->DrawText(tabs[m_projectStructureTab], static_cast<UINT32>(wcslen(tabs[m_projectStructureTab])), uiFmt,
+                      D2D1::RectF(cx, cy, cx + cw, cy + m_config.ScaleF(22.0f)), textPrimary);
+        D2D1_RECT_F rcField = D2D1::RectF(cx, cy + m_config.ScaleF(30.0f), cx + cw, cy + m_config.ScaleF(60.0f));
+        if (m_theme.brushBrandAccent) pRT->DrawRoundedRectangle(D2D1::RoundedRect(rcField, 4.0f, 4.0f), m_theme.brushBrandAccent.Get(), 1.1f);
+        pRT->DrawText(wsRoot.c_str(), static_cast<UINT32>(wsRoot.size()), uiFmt,
+                      D2D1::RectF(rcField.left + m_config.ScaleF(10.0f), rcField.top + m_config.ScaleF(6.0f), rcField.right - m_config.ScaleF(8.0f), rcField.bottom),
+                      textPrimary, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    }
+
+    // Footer OK / Cancel
+    float fY1 = my + mh - m_config.ScaleF(36.0f);
+    float fY2 = my + mh - m_config.ScaleF(10.0f);
+    m_rcProjStructCancel = D2D1::RectF(mx + mw - m_config.ScaleF(90.0f), fY1, mx + mw - m_config.ScaleF(16.0f), fY2);
+    m_rcProjStructOk = D2D1::RectF(m_rcProjStructCancel.left - m_config.ScaleF(76.0f), fY1, m_rcProjStructCancel.left - m_config.ScaleF(8.0f), fY2);
+    if (accentBg) pRT->FillRoundedRectangle(D2D1::RoundedRect(m_rcProjStructOk, 4.0f, 4.0f), accentBg.Get());
+    if (btnBg) pRT->FillRoundedRectangle(D2D1::RoundedRect(m_rcProjStructCancel, 4.0f, 4.0f), btnBg.Get());
+    if (uiFmt) {
+        pRT->DrawText(L"OK", 2, uiFmt, D2D1::RectF(m_rcProjStructOk.left + m_config.ScaleF(24.0f), fY1 + m_config.ScaleF(5.0f), m_rcProjStructOk.right, fY2), m_theme.brushTextWhite.Get());
+        pRT->DrawText(L"Cancel", 6, uiFmt, D2D1::RectF(m_rcProjStructCancel.left + m_config.ScaleF(16.0f), fY1 + m_config.ScaleF(5.0f), m_rcProjStructCancel.right, fY2), textPrimary);
+    }
+}
+
+bool Window::HandleProjectStructureModalMouseDown(POINT pt) {
+    if (!m_showProjectStructureModal) return false;
+    if (!PtInRectF(pt, m_rcProjStructModal) || PtInRectF(pt, m_rcProjStructClose) ||
+        PtInRectF(pt, m_rcProjStructOk) || PtInRectF(pt, m_rcProjStructCancel)) {
+        m_showProjectStructureModal = false;
+        return true;
+    }
+    for (int i = 0; i < 4; ++i) {
+        if (PtInRectF(pt, m_rcProjStructTabs[i])) {
+            m_projectStructureTab = i;
+            return true;
+        }
+    }
+    return true;
 }
 
 void Window::RebuildProblemsCache() {
@@ -38265,10 +39836,15 @@ void Window::ApplyDebugPausedUiState(const std::wstring& filePath, int lineNum1)
     }
 
     if (m_config.debugOpenOnBreak) {
-        m_config.activeRailTab = static_cast<int>(ui::RailTabId::Debug);
-        if (!m_config.isDrawerOpen) {
-            ToggleSidebar();
+        m_bottomProblemsActive = false;
+        m_problemsSearchFocused = false;
+        if (m_terminal.GetDockPosition() != 0) m_terminal.SetDockPosition(0);
+        if (!m_terminal.IsOpen()) {
+            std::wstring dir = m_drawer.HasOpenFolder() ? m_drawer.GetOpenFolderPath() : m_workspace.GetRootPath().wstring();
+            m_terminal.Open(dir);
         }
+        m_terminal.ShowDebugConsole();
+        AnimateTerminalOpen();
     }
     m_editor.SetFloatingDebugState(m_terminal.IsDebugActive(), true);
     m_terminal.SetBreakpointsSnapshot(BuildAllOpenDapBreakpoints());
