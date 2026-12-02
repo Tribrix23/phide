@@ -2623,8 +2623,9 @@ void Window::GetCanvasLayout(float clientW, float& outCanvasLeft, float& outCanv
         }
     }
 
+    const float rightChromeRailW = (!m_config.zenMode && !m_config.sideBarOnRight) ? m_config.ScaleF(static_cast<float>(m_config.captionBtnWidth)) : 0.0f;
     const float rawCanvasLeft = m_config.sideBarOnRight ? 0.0f : (railW + currentDrawerW);
-    const float totalRightDeduction = rightDeduction + (m_config.sideBarOnRight ? (railW + currentDrawerW) : 0.0f);
+    const float totalRightDeduction = rightDeduction + rightChromeRailW + (m_config.sideBarOnRight ? (railW + currentDrawerW) : 0.0f);
     const float availableW = (std::max)(100.0f, clientW - rawCanvasLeft - totalRightDeduction);
 
     outCanvasLeft = rawCanvasLeft;
@@ -6427,19 +6428,42 @@ void Window::DoOpenFolderFromPath(const std::wstring& path) {
         }
     }
 
-    // Close clean tabs that belong to a previous/different project
-    for (auto& grp : m_editorGroups) {
-        auto it = grp.docs.begin();
-        while (it != grp.docs.end()) {
-            if (!it->isDirty && !it->filePath.empty() && !IsFileInDirectory(it->filePath, path)) {
-                it = grp.docs.erase(it);
-            } else {
-                ++it;
+    // Clear non-dirty tabs (including special views like Settings / Graph view and previous-project files)
+    // when changing to another folder.
+    const bool isChangingFolder = !m_drawer.HasOpenFolder() ||
+        !AreRecentPathsEqual(NormalizeRecentPath(m_drawer.GetOpenFolderPath()), NormalizeRecentPath(path));
+    auto clearTabsInGroups = [&](std::vector<editor::EditorGroup>& groups) {
+        for (auto& grp : groups) {
+            auto it = grp.docs.begin();
+            while (it != grp.docs.end()) {
+                bool shouldClose = false;
+                if (!it->isDirty) {
+                    if (isChangingFolder) {
+                        shouldClose = true;
+                    } else if (!it->filePath.empty() && !IsFileInDirectory(it->filePath, path)) {
+                        shouldClose = true;
+                    }
+                }
+                if (shouldClose) {
+                    it = grp.docs.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+            if (grp.activeDocIdx >= static_cast<int>(grp.docs.size())) {
+                grp.activeDocIdx = static_cast<int>(grp.docs.size()) - 1;
             }
         }
-        if (grp.activeDocIdx >= static_cast<int>(grp.docs.size())) {
-            grp.activeDocIdx = static_cast<int>(grp.docs.size()) - 1;
+    };
+    clearTabsInGroups(m_editorGroups);
+    for (auto& fw : m_floatingWindows) {
+        if (fw && fw->kind == FloatingDockKind::EditorGroup) {
+            clearTabsInGroups(fw->editorGroups);
         }
+    }
+    if (isChangingFolder) {
+        m_externalLinterProblems.clear();
+        m_envDriftProblems.clear();
     }
 
     // Collapse any empty secondary editor groups so split screen doesn't show duplicate empty welcome screens
@@ -10121,11 +10145,18 @@ void Window::DoCreateTerminal() {
         return;
     }
     if (!m_terminal.IsOpen()) {
+        m_bottomProblemsActive = false;
+        m_bottomRemoteActive = false;
+        m_bottomLogcatActive = false;
+        m_problemsSearchFocused = false;
         m_terminal.Open(dir);
         m_isTerminalFocused = true;
         AnimateTerminalOpen();
-    } else if (IsBottomProblemsVisible()) {
+    } else if (IsBottomProblemsVisible() || IsBottomRemoteVisible() || IsBottomLogcatVisible()) {
         m_bottomProblemsActive = false;
+        m_bottomRemoteActive = false;
+        m_bottomLogcatActive = false;
+        m_problemsSearchFocused = false;
         m_isTerminalFocused = true;
         AnimateTerminalOpen();
     } else {
@@ -13549,6 +13580,8 @@ void Window::StartPhpServer(const std::wstring& rootDir, int port) {
 void Window::StopPhpServer() {
     if (m_hPhpServerProcess) {
         PHIDE_LOG_INFO(Server, L"Stopping PHP dev server.");
+        DWORD pid = GetProcessId(m_hPhpServerProcess);
+        if (pid != 0) KillProcessTree(pid);
         TerminateProcess(m_hPhpServerProcess, 0);
         CloseHandle(m_hPhpServerProcess);
         m_hPhpServerProcess = nullptr;
@@ -13631,28 +13664,41 @@ void Window::StopNginxServer() {
     std::error_code ec;
     std::filesystem::path nginxDir = GetPhideRoot() / L"include" / L"phide" / L"server" / L"nginx";
     std::filesystem::path nginxExe = nginxDir / L"nginx.exe";
-    if (std::filesystem::exists(nginxExe, ec)) {
-        std::wstring cmd = L"\"" + nginxExe.wstring() + L"\" -p \"" + nginxDir.wstring() + L"\" -s stop";
-        std::vector<wchar_t> cmdBuf(cmd.begin(), cmd.end());
-        cmdBuf.push_back(L'\0');
-        STARTUPINFOW si{};
-        si.cb = sizeof(si);
-        si.dwFlags = STARTF_USESHOWWINDOW;
-        si.wShowWindow = SW_HIDE;
-        PROCESS_INFORMATION pi{};
-        if (CreateProcessW(NULL, cmdBuf.data(), NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, nginxDir.wstring().c_str(), &si, &pi)) {
-            WaitForSingleObject(pi.hProcess, 500);
-            CloseHandle(pi.hProcess);
-            CloseHandle(pi.hThread);
-        }
-    }
-    if (m_hNginxProcess) {
-        TerminateProcess(m_hNginxProcess, 0);
-        CloseHandle(m_hNginxProcess);
-        m_hNginxProcess = nullptr;
-    }
-    std::filesystem::remove(nginxDir / L"logs" / L"nginx.pid", ec);
+    HANDLE hProc = m_hNginxProcess;
+    m_hNginxProcess = nullptr;
     m_header.SetServerState(ui::ServerState::Stopped);
+
+    auto stopImpl = [nginxDir, nginxExe, hProc]() {
+        std::error_code ec2;
+        if (std::filesystem::exists(nginxExe, ec2)) {
+            std::wstring cmd = L"\"" + nginxExe.wstring() + L"\" -p \"" + nginxDir.wstring() + L"\" -s stop";
+            std::vector<wchar_t> cmdBuf(cmd.begin(), cmd.end());
+            cmdBuf.push_back(L'\0');
+            STARTUPINFOW si{};
+            si.cb = sizeof(si);
+            si.dwFlags = STARTF_USESHOWWINDOW;
+            si.wShowWindow = SW_HIDE;
+            PROCESS_INFORMATION pi{};
+            if (CreateProcessW(NULL, cmdBuf.data(), NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, nginxDir.wstring().c_str(), &si, &pi)) {
+                WaitForSingleObject(pi.hProcess, 500);
+                CloseHandle(pi.hProcess);
+                CloseHandle(pi.hThread);
+            }
+        }
+        if (hProc) {
+            DWORD pid = GetProcessId(hProc);
+            if (pid != 0) KillProcessTree(pid);
+            TerminateProcess(hProc, 0);
+            CloseHandle(hProc);
+        }
+        std::filesystem::remove(nginxDir / L"logs" / L"nginx.pid", ec2);
+    };
+
+    if (m_isDestroying.load()) {
+        stopImpl();
+    } else if (hProc || std::filesystem::exists(nginxDir / L"logs" / L"nginx.pid", ec)) {
+        std::thread(std::move(stopImpl)).detach();
+    }
 }
 
 static bool IsPortListening(int port) {
@@ -13864,33 +13910,42 @@ void Window::StartMysqlServer() {
 
 void Window::StopMysqlServer() {
     if (m_hMysqlProcess) {
-        std::error_code ec;
+        HANDLE hMysql = m_hMysqlProcess;
+        m_hMysqlProcess = nullptr;
+        int port = m_mysqlPort;
         ResolvedMysqlBinaryInfo mysqlInfo = ResolveMysqlInstallation();
-        if (!mysqlInfo.mysqladminExe.empty() && std::filesystem::exists(mysqlInfo.mysqladminExe, ec)) {
-            std::wstring cmd = L"\"" + mysqlInfo.mysqladminExe.wstring() + L"\" -u root --port=" + std::to_wstring(m_mysqlPort) + L" shutdown";
-            std::vector<wchar_t> cmdBuf(cmd.begin(), cmd.end());
-            cmdBuf.push_back(L'\0');
 
-            STARTUPINFOW si{};
-            si.cb = sizeof(si);
-            si.dwFlags = STARTF_USESHOWWINDOW;
-            si.wShowWindow = SW_HIDE;
-            PROCESS_INFORMATION pi{};
-            if (CreateProcessW(NULL, cmdBuf.data(), NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
-                CloseHandle(pi.hThread);
-                DWORD waitRes = WaitForSingleObject(m_hMysqlProcess, 1500);
-                CloseHandle(pi.hProcess);
-                if (waitRes == WAIT_OBJECT_0) {
-                    CloseHandle(m_hMysqlProcess);
-                    m_hMysqlProcess = nullptr;
-                    return;
+        auto stopMysqlImpl = [hMysql, port, mysqlInfo]() {
+            std::error_code ec;
+            if (!mysqlInfo.mysqladminExe.empty() && std::filesystem::exists(mysqlInfo.mysqladminExe, ec)) {
+                std::wstring cmd = L"\"" + mysqlInfo.mysqladminExe.wstring() + L"\" -u root --port=" + std::to_wstring(port) + L" shutdown";
+                std::vector<wchar_t> cmdBuf(cmd.begin(), cmd.end());
+                cmdBuf.push_back(L'\0');
+
+                STARTUPINFOW si{};
+                si.cb = sizeof(si);
+                si.dwFlags = STARTF_USESHOWWINDOW;
+                si.wShowWindow = SW_HIDE;
+                PROCESS_INFORMATION pi{};
+                if (CreateProcessW(NULL, cmdBuf.data(), NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+                    CloseHandle(pi.hThread);
+                    DWORD waitRes = WaitForSingleObject(hMysql, 1500);
+                    CloseHandle(pi.hProcess);
+                    if (waitRes == WAIT_OBJECT_0) {
+                        CloseHandle(hMysql);
+                        return;
+                    }
                 }
             }
-        }
+            TerminateProcess(hMysql, 0);
+            CloseHandle(hMysql);
+        };
 
-        TerminateProcess(m_hMysqlProcess, 0);
-        CloseHandle(m_hMysqlProcess);
-        m_hMysqlProcess = nullptr;
+        if (m_isDestroying.load()) {
+            stopMysqlImpl();
+        } else {
+            std::thread(std::move(stopMysqlImpl)).detach();
+        }
     } else if (m_sqlConsoleStartedMysqlPort > 0 &&
                phide::db::SqlEngine::IsLocalMysqlListeningOnPort(m_sqlConsoleStartedMysqlPort)) {
         phide::db::SqlConnectionProfile p;
@@ -14020,35 +14075,50 @@ void Window::StartPmaServer() {
     if (CreateProcessW(NULL, cmdBuf.data(), NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, pmaDir.wstring().c_str(), &si, &pi)) {
         m_hPmaProcess = pi.hProcess;
         CloseHandle(pi.hThread);
+        m_isPmaRunning = false;
+        m_header.SetDatabaseState(ui::DatabaseState::Starting);
+        m_dbSettingsModal.SetCopiedFeedback(L"Starting phpMyAdmin...");
+        UpdateDatabaseModalRuntimeStatus();
+        if (m_hwnd) InvalidateRect(m_hwnd, nullptr, FALSE);
 
-        // Wait up to 1500ms for php.exe to start listening on pmaPort
-        bool listening = false;
-        for (int attempt = 0; attempt < 30; ++attempt) {
-            Sleep(50);
-            DWORD exitCode = 0;
-            if (GetExitCodeProcess(m_hPmaProcess, &exitCode) && exitCode != STILL_ACTIVE) {
-                break; // Process terminated early
+        HANDLE hDup = nullptr;
+        DuplicateHandle(GetCurrentProcess(), m_hPmaProcess, GetCurrentProcess(), &hDup, 0, FALSE, DUPLICATE_SAME_ACCESS);
+        HWND hwndTarget = m_hwnd.load();
+        int mysqlPortSnap = m_mysqlPort;
+        std::thread([this, hDup, pmaPort, hwndTarget, mysqlPortSnap]() {
+            bool listening = false;
+            for (int attempt = 0; attempt < 30 && !m_isDestroying.load(); ++attempt) {
+                Sleep(50);
+                if (hDup) {
+                    DWORD exitCode = 0;
+                    if (GetExitCodeProcess(hDup, &exitCode) && exitCode != STILL_ACTIVE) {
+                        break;
+                    }
+                }
+                if (IsPortListening(pmaPort)) {
+                    listening = true;
+                    break;
+                }
             }
-            if (IsPortListening(pmaPort)) {
-                listening = true;
-                break;
-            }
-        }
+            if (hDup) CloseHandle(hDup);
+            if (m_isDestroying.load()) return;
 
-        if (listening) {
-            m_isPmaRunning = true;
-            m_header.SetDatabaseState(ui::DatabaseState::Running);
-            m_editor.UpdateMysqlProfilesPort(m_mysqlPort);
-        } else {
-            // Port never became active or PHP crashed
-            if (m_hPmaProcess) {
-                TerminateProcess(m_hPmaProcess, 0);
-                CloseHandle(m_hPmaProcess);
-                m_hPmaProcess = nullptr;
+            if (listening) {
+                m_isPmaRunning = true;
+                m_header.SetDatabaseState(ui::DatabaseState::Running);
+                m_editor.UpdateMysqlProfilesPort(mysqlPortSnap);
+                m_dbSettingsModal.SetCopiedFeedback(L"phpMyAdmin Running");
+            } else {
+                m_isPmaRunning = false;
+                m_header.SetDatabaseState(ui::DatabaseState::Failed);
+                m_dbSettingsModal.SetCopiedFeedback(L"phpMyAdmin Failed");
             }
-            m_isPmaRunning = false;
-            m_header.SetDatabaseState(ui::DatabaseState::Failed);
-        }
+            UpdateDatabaseModalRuntimeStatus();
+            if (hwndTarget && IsWindow(hwndTarget)) {
+                InvalidateRect(hwndTarget, nullptr, FALSE);
+            }
+        }).detach();
+        return;
     } else {
         m_isPmaRunning = false;
         m_header.SetDatabaseState(ui::DatabaseState::Failed);
@@ -15516,8 +15586,9 @@ bool Window::Create(HINSTANCE hInstance, int nCmdShow) {
 
     SetupRemoteCallbacks();
 
-    // Wire Package Manager HWND for embedded WebView2 and Install Package callback
+    // Wire Package Manager & Notebook HWND for embedded WebView2
     m_editor.GetPackageManagerView().SetHwnd(m_hwnd);
+    m_editor.GetNotebookView().SetHostHwnd(m_hwnd);
     m_editor.GetApiTesterView().SetHwnd(m_hwnd);
     m_editor.GetApiTesterView().SetOnJumpToErrorLocation([this](const std::wstring& targetPath, size_t line1Based) {
         if (targetPath.empty()) return;
@@ -16436,19 +16507,38 @@ void Window::OnPaint() {
     const float effectiveTermH = m_config.zenMode ? 0.0f : currentTermH;
     const float effectiveTermGap = m_config.zenMode ? 0.0f : termGap;
 
-    // Fill workspace canvas background behind all panels
-    // so when terminal is open with a gap, the gap matches the dark canvas background seamlessly
-    D2D1_RECT_F rcWorkspace = m_config.sideBarOnRight
-        ? D2D1::RectF(0.0f, headerH, clientW - effectiveRailW, clientH)
-        : D2D1::RectF(effectiveRailW, headerH, clientW, clientH);
-    m_pRenderTarget->FillRectangle(rcWorkspace, m_theme.brushCanvasBg ? m_theme.brushCanvasBg.Get() : m_theme.brushDrawerBg.Get());
-
-    if (!m_config.zenMode && !m_config.sideBarOnRight) {
-        // Pre-fill the corner patch at (railW, headerH) with headerBg
-        // so the 14px inward rounded arc of DrawerPanel (or EditorCanvas when drawer is closed)
-        // curves smoothly against the title header and activity rail across all 20 themes.
-        D2D1_RECT_F rcCornerPatch = D2D1::RectF(railW, headerH, railW + m_config.ScaleF(18.0f), headerH + m_config.ScaleF(18.0f));
-        m_pRenderTarget->FillRectangle(rcCornerPatch, m_theme.brushHeaderBg.Get());
+    // Unified JetBrains-style full-window diagonal gradient backdrop (top-left brighter purple -> bottom-right darker)
+    {
+        D2D1_RECT_F rcFullWindow = D2D1::RectF(0.0f, 0.0f, clientW, clientH);
+        D2D1_COLOR_F baseCol = m_theme.colors.headerBg;
+        Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> pStopColl;
+        if (m_theme.IsDarkMode()) {
+            D2D1_GRADIENT_STOP stops[4];
+            stops[0] = { 0.00f, baseCol };
+            stops[1] = { 0.35f, D2D1::ColorF(baseCol.r * 0.80f, baseCol.g * 0.80f, baseCol.b * 0.80f, 1.0f) };
+            stops[2] = { 0.70f, D2D1::ColorF(baseCol.r * 0.52f, baseCol.g * 0.52f, baseCol.b * 0.52f, 1.0f) };
+            stops[3] = { 1.00f, D2D1::ColorF(baseCol.r * 0.30f, baseCol.g * 0.30f, baseCol.b * 0.30f, 1.0f) };
+            m_pRenderTarget->CreateGradientStopCollection(stops, 4, &pStopColl);
+        } else {
+            D2D1_GRADIENT_STOP stops[3];
+            stops[0] = { 0.00f, baseCol };
+            stops[1] = { 0.50f, D2D1::ColorF((std::min)(1.0f, baseCol.r * 1.04f), (std::min)(1.0f, baseCol.g * 1.04f), (std::min)(1.0f, baseCol.b * 1.04f), 1.0f) };
+            stops[2] = { 1.00f, D2D1::ColorF(0.96f, 0.96f, 0.98f, 1.0f) };
+            m_pRenderTarget->CreateGradientStopCollection(stops, 3, &pStopColl);
+        }
+        Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> pFullGradBrush;
+        if (pStopColl) {
+            D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES props = D2D1::LinearGradientBrushProperties(
+                D2D1::Point2F(0.0f, 0.0f),
+                D2D1::Point2F(clientW, clientH)
+            );
+            m_pRenderTarget->CreateLinearGradientBrush(props, pStopColl.Get(), &pFullGradBrush);
+        }
+        if (pFullGradBrush) {
+            m_pRenderTarget->FillRectangle(rcFullWindow, pFullGradBrush.Get());
+        } else if (m_theme.brushHeaderBg) {
+            m_pRenderTarget->FillRectangle(rcFullWindow, m_theme.brushHeaderBg.Get());
+        }
     }
 
     float editorH = clientH - effectiveStatusBarH - effectiveTermH - effectiveTermGap;
@@ -16472,13 +16562,60 @@ void Window::OnPaint() {
         }
         m_editor.SetActiveDevServerPortForManifest(activeManifestSrvPort);
         m_editor.SetSplitState(m_splitState);
+        auto createSelectiveRoundedGeo = [&](const D2D1_RECT_F& rc, float tl, float tr, float br, float bl) -> Microsoft::WRL::ComPtr<ID2D1PathGeometry> {
+            if (tl <= 0.0f && tr <= 0.0f && br <= 0.0f && bl <= 0.0f) return nullptr;
+            Microsoft::WRL::ComPtr<ID2D1Factory> pFactory;
+            m_pRenderTarget->GetFactory(&pFactory);
+            Microsoft::WRL::ComPtr<ID2D1PathGeometry> pPath;
+            Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
+            if (!pFactory || FAILED(pFactory->CreatePathGeometry(&pPath)) || FAILED(pPath->Open(&sink))) return nullptr;
+            const float maxR = (std::min)((rc.right - rc.left) * 0.5f, (rc.bottom - rc.top) * 0.5f);
+            tl = (maxR > 0.0f) ? (std::min)(tl, maxR) : 0.0f;
+            tr = (maxR > 0.0f) ? (std::min)(tr, maxR) : 0.0f;
+            br = (maxR > 0.0f) ? (std::min)(br, maxR) : 0.0f;
+            bl = (maxR > 0.0f) ? (std::min)(bl, maxR) : 0.0f;
+            sink->BeginFigure(D2D1::Point2F(rc.left + tl, rc.top), D2D1_FIGURE_BEGIN_FILLED);
+            sink->AddLine(D2D1::Point2F(rc.right - tr, rc.top));
+            if (tr > 0.0f) sink->AddArc({ D2D1::Point2F(rc.right, rc.top + tr), D2D1::SizeF(tr, tr), 0.0f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL });
+            sink->AddLine(D2D1::Point2F(rc.right, rc.bottom - br));
+            if (br > 0.0f) sink->AddArc({ D2D1::Point2F(rc.right - br, rc.bottom), D2D1::SizeF(br, br), 0.0f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL });
+            sink->AddLine(D2D1::Point2F(rc.left + bl, rc.bottom));
+            if (bl > 0.0f) sink->AddArc({ D2D1::Point2F(rc.left, rc.bottom - bl), D2D1::SizeF(bl, bl), 0.0f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL });
+            sink->AddLine(D2D1::Point2F(rc.left, rc.top + tl));
+            if (tl > 0.0f) sink->AddArc({ D2D1::Point2F(rc.left + tl, rc.top), D2D1::SizeF(tl, tl), 0.0f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL });
+            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink->Close();
+            return pPath;
+        };
+
         D2D1_RECT_F editorClip = D2D1::RectF(canvasLeft, headerH, canvasLeft + canvasWidth, editorH);
-        m_pRenderTarget->PushAxisAlignedClip(editorClip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        const bool rightEdgeOpen = (!hasRightSidebar && !(m_terminal.IsOpen() && m_terminal.GetDockPosition() == 2));
+        const float edTL = (!hasLeftDrawer && !m_config.zenMode && !m_config.sideBarOnRight) ? m_config.ScaleF(14.0f) : 0.0f;
+        const float edTR = (rightEdgeOpen && !m_config.zenMode) ? m_config.ScaleF(14.0f) : 0.0f;
+        const float edBR = (rightEdgeOpen && !hasBottomDock && !m_config.zenMode) ? m_config.ScaleF(8.0f) : 0.0f;
+        const float edBL = (!hasLeftDrawer && !hasBottomDock && !m_config.zenMode && !m_config.sideBarOnRight) ? m_config.ScaleF(8.0f) : 0.0f;
+        auto editorGeo = createSelectiveRoundedGeo(editorClip, edTL, edTR, edBR, edBL);
+        if (editorGeo) {
+            m_pRenderTarget->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), editorGeo.Get()), nullptr);
+        } else {
+            m_pRenderTarget->PushAxisAlignedClip(editorClip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        }
+        const bool suppressNbWebViews = (m_popupMenu.IsOpen() || m_themePicker.IsOpen() || m_colorPicker.IsOpen() ||
+            m_remoteModal.IsOpen() || m_quickOpen.IsOpen() || m_confirmDiscardModal.IsOpen() ||
+            m_gitErrorModal.IsOpen() || m_dbSettingsModal.IsOpen() ||
+            m_drawer.IsPublishRepoModalOpen() || m_drawer.IsGitPromptModalOpen() || m_drawer.IsGitHubLoginModalOpen() ||
+            m_portConflictModal.isOpen || m_preCommitModal.isOpen || m_bpPromptOpen ||
+            (m_terminal.IsOpen() && m_termFullScreenProgress > 0.05f));
+        m_editor.GetNotebookView().SetSuppressWebViews(suppressNbWebViews);
         m_editor.Render(m_pRenderTarget.Get(), m_theme, m_config, m_editorGroups, m_focusedGroupIdx,
                         canvasLeft, canvasWidth, editorH, hasLeftDrawer,
                         searchHL, hlMatchCase, hlWholeWord, hlUseRegex,
                         suppressEditorCaret);
-        m_pRenderTarget->PopAxisAlignedClip();
+        if (editorGeo) {
+            m_pRenderTarget->PopLayer();
+        } else {
+            m_pRenderTarget->PopAxisAlignedClip();
+        }
         m_editor.SetSuppressFloatingOverlays(false);
     }
 
@@ -16576,14 +16713,16 @@ void Window::OnPaint() {
         m_pRenderTarget->PopAxisAlignedClip();
     }
 
+    const float rightChromeRailW = (!m_config.zenMode && !m_config.sideBarOnRight) ? m_config.ScaleF(static_cast<float>(m_config.captionBtnWidth)) : 0.0f;
+
     // 2b. Render Extensions Right Sidebar Panel (smoothly slides in from right with zero content squishing!)
     if (hasRightSidebar) {
-        const float primaryRightReserved = (m_config.sideBarOnRight && !m_config.zenMode) ? (effectiveRailW + currentDrawerW) : 0.0f;
+        const float primaryRightReserved = ((m_config.sideBarOnRight && !m_config.zenMode) ? (effectiveRailW + currentDrawerW) : 0.0f) + rightChromeRailW;
         float rightSidebarX = clientW - primaryRightReserved - currentRightSidebarW;
-        float rightSidebarH = (std::max)(50.0f, clientH - headerH - currentTermH);
+        float rightSidebarH = (std::max)(50.0f, editorH - headerH);
         D2D1_RECT_F clipRect = D2D1::RectF(rightSidebarX, headerH, clientW - primaryRightReserved, headerH + rightSidebarH);
         m_pRenderTarget->PushAxisAlignedClip(clipRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-        m_extensionsPanel.Render(m_pRenderTarget.Get(), m_theme, m_config, rightSidebarX, headerH, fullRightSidebarW, rightSidebarH);
+        m_extensionsPanel.Render(m_pRenderTarget.Get(), m_theme, m_config, rightSidebarX, headerH, fullRightSidebarW, rightSidebarH, !hasBottomDock);
         m_pRenderTarget->PopAxisAlignedClip();
     } else if (m_extensionsPanel.HasActiveProcesses()) {
         auto* curDoc = GetActiveDoc();
@@ -16602,15 +16741,15 @@ void Window::OnPaint() {
             // Floating Processes HUD Card on the LEFT side of Packages view (safe from right-side WebView2)
             const float cardW = m_config.ScaleF(280.0f);
             const float cardX = canvasLeft + m_config.ScaleF(12.0f);
-            float cardH = (std::max)(50.0f, clientH - headerH - currentTermH);
+            float cardH = (std::max)(50.0f, editorH - headerH);
             float cardY = headerH;
             m_extensionsPanel.RenderProcessesCard(m_pRenderTarget.Get(), m_theme, m_config, cardX, cardY, cardW, cardH);
         } else if (!hasOnlyPackageTasks) {
             // Floating Processes HUD Card at bottom-right for non-package background processes
-            const float primaryRightReserved = (m_config.sideBarOnRight && !m_config.zenMode) ? (effectiveRailW + currentDrawerW) : 0.0f;
+            const float primaryRightReserved = ((m_config.sideBarOnRight && !m_config.zenMode) ? (effectiveRailW + currentDrawerW) : 0.0f) + rightChromeRailW;
             const float cardW = m_config.ScaleF(340.0f);
             const float cardX = clientW - primaryRightReserved - cardW - m_config.ScaleF(16.0f);
-            float cardH = (std::max)(50.0f, clientH - headerH - currentTermH);
+            float cardH = (std::max)(50.0f, editorH - headerH);
             float cardY = headerH;
             m_extensionsPanel.RenderProcessesCard(m_pRenderTarget.Get(), m_theme, m_config, cardX, cardY, cardW, cardH);
         } else {
@@ -16625,27 +16764,24 @@ void Window::OnPaint() {
         m_terminal.ClearBounds();
     }
     if (IsBottomProblemsVisible()) {
-        const float dockRightClientW = (m_config.sideBarOnRight && !m_config.zenMode) ? (clientW - effectiveRailW) : clientW;
+        const float dockRightClientW = (m_config.sideBarOnRight && !m_config.zenMode) ? (clientW - effectiveRailW) : (clientW - rightChromeRailW);
         RenderBottomProblemsPanel(m_pRenderTarget.Get(), dockRightClientW, clientH, statusBarH, terminalLeft);
     } else if (IsBottomRemoteVisible()) {
-        const float dockRightClientW = (m_config.sideBarOnRight && !m_config.zenMode) ? (clientW - effectiveRailW) : clientW;
+        const float dockRightClientW = (m_config.sideBarOnRight && !m_config.zenMode) ? (clientW - effectiveRailW) : (clientW - rightChromeRailW);
         RenderBottomRemotePanel(m_pRenderTarget.Get(), dockRightClientW, clientH, statusBarH, terminalLeft);
     } else if (IsBottomLogcatVisible()) {
-        const float dockRightClientW = (m_config.sideBarOnRight && !m_config.zenMode) ? (clientW - effectiveRailW) : clientW;
+        const float dockRightClientW = (m_config.sideBarOnRight && !m_config.zenMode) ? (clientW - effectiveRailW) : (clientW - rightChromeRailW);
         RenderBottomLogcatPanel(m_pRenderTarget.Get(), dockRightClientW, clientH, statusBarH, terminalLeft);
     } else if (m_terminal.IsOpen()) {
         if (m_terminal.GetDockPosition() == 2) {
             float termW = m_terminal.GetRightWidth();
-            float termX = clientW - termW;
+            float termX = clientW - rightChromeRailW - termW;
             float termY = headerH;
             float termH = (std::max)(50.0f, clientH - statusBarH - headerH);
             m_terminal.RenderBounds(m_pRenderTarget.Get(), m_theme, m_config,
-                                    D2D1::RectF(termX, termY, clientW, termY + termH), clientH, true);
+                                    D2D1::RectF(termX, termY, clientW - rightChromeRailW, termY + termH), clientH, true);
         } else if (m_terminal.GetDockPosition() == 0 && m_terminalAnimProgress > 0.001f) {
-            const float primaryRightReserved = (m_config.sideBarOnRight && !m_config.zenMode) ? (effectiveRailW + currentDrawerW) : 0.0f;
-            const float termRenderClientW = (m_terminal.GetDockPosition() == 2)
-                ? (clientW - primaryRightReserved)
-                : ((m_config.sideBarOnRight && !m_config.zenMode) ? (clientW - effectiveRailW) : clientW);
+            const float termRenderClientW = (m_config.sideBarOnRight && !m_config.zenMode) ? (clientW - effectiveRailW) : (clientW - rightChromeRailW);
             m_terminal.Render(m_pRenderTarget.Get(), m_theme, m_config, termRenderClientW, clientH - statusBarH, terminalLeft, currentTermH);
         }
     } else {
@@ -17125,6 +17261,7 @@ void Window::OnPaint() {
         m_portConflictModal.isOpen || m_preCommitModal.isOpen || m_bpPromptOpen ||
         (m_terminal.IsOpen() && m_termFullScreenProgress > 0.05f)) {
         m_editor.GetPackageManagerView().HideWebView();
+        m_editor.GetNotebookView().HideWebViews();
     }
 
     HRESULT hr = m_pRenderTarget->EndDraw();
@@ -18122,8 +18259,8 @@ void Window::RenderCommentAnnotsDropdown(ID2D1RenderTarget* pRT, float clientWid
             D2D1_RECT_F rcFIcon = D2D1::RectF(rcRow.left + config.ScaleF(6.0f), rowY + (rowH - fIconSz) * 0.5f,
                                               rcRow.left + config.ScaleF(6.0f) + fIconSz, rowY + (rowH + fIconSz) * 0.5f);
             auto setiInfo = theme.GetSetiIcon(fNameOnly, false, false);
-            if (theme.fontSeti && setiInfo.pBrush) {
-                pRT->DrawText(&setiInfo.glyph, 1, theme.fontSeti.Get(), rcFIcon, setiInfo.pBrush);
+            if (auto* pIcoFont = theme.GetIconFont(setiInfo); pIcoFont && setiInfo.pBrush) {
+                pRT->DrawText(&setiInfo.glyph, 1, pIcoFont, rcFIcon, setiInfo.pBrush);
             } else {
                 m_rail.GetLucide().DrawFileIcon(pRT, theme, rcFIcon, ui::LucideIcons::GetIconTypeForPath(fNameOnly, false, false));
             }
@@ -18703,23 +18840,9 @@ void Window::RenderStatusBarImpl(ID2D1RenderTarget* pRT, float clientW, float cl
     const float barY = clientH - statusBarH;
     D2D1_RECT_F rcBar = D2D1::RectF(0.0f, barY, clientW, clientH);
 
-    // 1. Status Bar background
-    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> barBgBrush;
-    D2D1_COLOR_F bgColor = m_theme.IsDarkMode()
-        ? D2D1::ColorF(0.09f, 0.09f, 0.10f, 1.0f)   // #17171A
-        : D2D1::ColorF(0.93f, 0.94f, 0.96f, 1.0f);
-    pRT->CreateSolidColorBrush(bgColor, &barBgBrush);
-    if (barBgBrush) {
-        pRT->FillRectangle(rcBar, barBgBrush.Get());
-    }
-
-    // Top border line
-    pRT->DrawLine(
-        D2D1::Point2F(0.0f, barY),
-        D2D1::Point2F(clientW, barY),
-        m_theme.brushBorderSubtle ? m_theme.brushBorderSubtle.Get() : barBgBrush.Get(),
-        0.8f
-    );
+    // 1. Status Bar container is transparent so the unified window / sidebar chrome connects seamlessly into the footer
+    (void)barY;
+    (void)clientW;
 
     // Use crisp non-italic 11.5f centered tooltip font so laptop viewports stay sharp and compact
     IDWriteTextFormat* pFmt = m_theme.fontTooltip
@@ -21107,6 +21230,7 @@ void Window::HandleMouseMove(POINT clientPt, WPARAM wParam) {
     if (m_header.SetHoveredQuickOpen(m_header.HitTestQuickOpen(clientPt))) needRepaint = true;
     if (m_header.SetHoveredSettings(m_header.HitTestSettings(clientPt))) needRepaint = true;
     if (m_header.SetHoveredRunTarget(m_header.HitTestRunTarget(clientPt))) needRepaint = true;
+    if (m_editor.SetHoveredMarkdownModeButton(m_editor.HitTestMarkdownModeButton(clientPt))) needRepaint = true;
     if (m_header.SetHoveredExtensions(m_header.HitTestExtensions(clientPt))) needRepaint = true;
     if (m_header.SetHoveredDatabase(m_header.HitTestDatabase(clientPt))) needRepaint = true;
     if (m_header.SetHoveredServer(m_header.HitTestServer(clientPt))) needRepaint = true;
@@ -22130,11 +22254,16 @@ bool Window::HandlePopupMenuClick(POINT clientPt) {
                         break;
                     }
                     case ui::MenuActionId::DebugConsole: {
+                        m_bottomProblemsActive = false;
+                        m_bottomRemoteActive = false;
+                        m_bottomLogcatActive = false;
+                        m_problemsSearchFocused = false;
                         if (!m_terminal.IsOpen()) {
                             std::wstring dir = m_drawer.HasOpenFolder() ? m_drawer.GetOpenFolderPath() : m_workspace.GetRootPath().wstring();
                             m_terminal.Open(dir);
                         }
                         m_terminal.ShowDebugConsole();
+                        AnimateTerminalOpen();
                         m_isTerminalFocused = true;
                         break;
                     }
@@ -23410,6 +23539,13 @@ void Window::HandleLButtonDown(POINT clientPt) {
             return;
         }
         if (PtInRectF(clientPt, m_editor.GetGutterConfigGearBounds())) {
+            if (auto* pAct = GetActiveDoc(); pAct && !pAct->fileName.empty()) {
+                std::wstring fnL = pAct->fileName;
+                for (auto& ch : fnL) ch = static_cast<wchar_t>(towlower(ch));
+                if (fnL == L"local.properties") m_projectStructureTab = 1;
+                else if (fnL == L".env") m_projectStructureTab = 2;
+                else m_projectStructureTab = 0;
+            }
             OpenProjectStructureModal();
             InvalidateRect(m_hwnd, nullptr, FALSE);
             return;
@@ -24654,8 +24790,13 @@ void Window::HandleLButtonDown(POINT clientPt) {
                         return;
                     }
 
-                    // Breadcrumbs header bar click (sibling files / outline symbols dropdown)
+                    // Breadcrumbs header bar click (markdown mode toggle / error badge / sibling files)
                     if (m_config.showBreadcrumbs && !doc.isSpecialView) {
+                        if (int mdMode = m_editor.HitTestMarkdownModeButton(clientPt); mdMode >= 0) {
+                            doc.markdownViewMode = mdMode;
+                            InvalidateRect(m_hwnd, nullptr, FALSE);
+                            return;
+                        }
                         if (m_editor.HitTestBreadcrumbErrorBadge(clientPt)) {
                             ToggleProblemsPanel(true);
                             InvalidateRect(m_hwnd, nullptr, FALSE);
@@ -27176,6 +27317,15 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
 
                 // 00.0 GitHub Login Modal & main-window modals (skipped in floating windows)
                 if (!m_activeFloatingWindow) {
+                if (m_showProjectStructureModal) {
+                    bool overHand = PtInRectF(pt, m_rcProjStructClose) || PtInRectF(pt, m_rcProjStructOk) ||
+                                    PtInRectF(pt, m_rcProjStructCancel) || PtInRectF(pt, m_rcProjStructBrowseBtn);
+                    for (int ti = 0; ti < 4 && !overHand; ++ti) {
+                        if (PtInRectF(pt, m_rcProjStructTabs[ti])) overHand = true;
+                    }
+                    SetCursor(LoadCursor(nullptr, overHand ? IDC_HAND : IDC_ARROW));
+                    return TRUE;
+                }
                 if (m_portConflictModal.isOpen) {
                     auto inModalBtn = [&](const D2D1_RECT_F& r) -> bool {
                         return pt.x >= r.left && pt.x <= r.right && pt.y >= r.top && pt.y <= r.bottom;
@@ -27666,6 +27816,8 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
 
                 if (m_editor.HitTestLightbulb(pt) || m_editor.HitTestBreadcrumbErrorBadge(pt) ||
                     m_editor.HitTestBreadcrumbSegmentOrDropdown(pt) ||
+                    PtInRectF(pt, m_editor.GetGutterConfigGearBounds()) ||
+                    m_editor.HitTestMarkdownModeButton(pt) >= 0 ||
                     PtInRectF(pt, m_editor.GetSplitLockScrollBtnBounds()) ||
                     PtInRectF(pt, m_editor.GetSplitSwapPanesBtnBounds())) {
                     SetCursor(LoadCursor(nullptr, IDC_HAND));
@@ -28509,9 +28661,13 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                         InvalidateRect(m_hwnd, nullptr, FALSE);
                         return 0;
                     }
-                } else if (pDoc->isSpecialView && pDoc->viewType == L"markdown_preview") {
+                } else if ((pDoc->isSpecialView && pDoc->viewType == L"markdown_preview") ||
+                           (!pDoc->isSpecialView && (pDoc->markdownViewMode == 2 ||
+                            (pDoc->markdownViewMode == 1 && m_focusedGroupIdx >= 0 &&
+                             m_focusedGroupIdx < static_cast<int>(m_editorGroups.size()) &&
+                             pt.x >= (m_editorGroups[m_focusedGroupIdx].bounds.left + m_editorGroups[m_focusedGroupIdx].bounds.right) * 0.5f)))) {
                     if (m_editor.HandleMarkdownPreviewWheel(delta, *pDoc)) {
-                        SyncMarkdownCompanionScroll(*pDoc, true);
+                        if (pDoc->isSpecialView) SyncMarkdownCompanionScroll(*pDoc, true);
                         InvalidateRect(m_hwnd, nullptr, FALSE);
                         return 0;
                     }
@@ -33295,6 +33451,20 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
             StopWorkspaceWatcher();
             m_lsp.SetDiagnosticsCallback(nullptr);
             m_lsp.Shutdown();
+            StopPhpServer();
+            StopNginxServer();
+            StopPmaServer();
+            StopMysqlServer();
+            for (auto& s : m_activeLiveServers) {
+                if (s.server) {
+                    s.server->Stop();
+                }
+            }
+            m_activeLiveServers.clear();
+            if (m_liveServer.IsRunning()) {
+                m_liveServer.Stop();
+            }
+            m_terminal.CloseAllTabs();
             m_explorerUndo.CleanupTrash();
             UpdateDrawerErrorFiles();
             SaveSessionStateNow();
@@ -35750,6 +35920,71 @@ void Window::RebuildDocumentDiagnostics(editor::OpenDocument& doc) const {
         }
     }
 
+    // Filter out diagnostics suppressed by inline/next-line comments and missing-dependency TSX cascades
+    bool isTsOrJsFile = false;
+    bool isJsxOrTsxFile = false;
+    bool hasPackageJson = false;
+    bool hasNodeModules = false;
+    bool hasReactTypes = false;
+    if (!docTarget.empty()) {
+        std::filesystem::path fp(docTarget);
+        std::wstring extLow = fp.extension().wstring();
+        for (auto& ch : extLow) ch = static_cast<wchar_t>(towlower(ch));
+        isJsxOrTsxFile = (extLow == L".tsx" || extLow == L".jsx");
+        isTsOrJsFile = isJsxOrTsxFile || extLow == L".ts" || extLow == L".js" ||
+                       extLow == L".mts" || extLow == L".cts" || extLow == L".mjs" || extLow == L".cjs";
+        if (isTsOrJsFile && !doc.filePath.empty()) {
+            std::error_code ec;
+            std::filesystem::path cur = std::filesystem::path(doc.filePath).parent_path();
+            for (int depth = 0; depth < 12 && !cur.empty(); ++depth) {
+                if (std::filesystem::exists(cur / L"package.json", ec)) hasPackageJson = true;
+                if (std::filesystem::is_directory(cur / L"node_modules", ec)) {
+                    hasNodeModules = true;
+                    if (std::filesystem::exists(cur / L"node_modules" / L"@types" / L"react", ec) ||
+                        std::filesystem::exists(cur / L"node_modules" / L"react", ec)) {
+                        hasReactTypes = true;
+                    }
+                    break;
+                }
+                auto parent = cur.parent_path();
+                if (parent == cur) break;
+                cur = parent;
+            }
+        }
+    }
+
+    combined.erase(
+        std::remove_if(combined.begin(), combined.end(), [&](const lsp::Diagnostic& d) {
+            if (editor::DiagnosticSuppressHelper::IsDiagnosticSuppressed(doc.buffer, d.line, d.code, d.message)) {
+                return true;
+            }
+            if (isTsOrJsFile && !doc.filePath.empty()) {
+                const bool missingReact = isJsxOrTsxFile && !hasReactTypes;
+                const bool missingDeps = hasPackageJson && !hasNodeModules;
+                if (missingReact) {
+                    if (d.code == L"7026" || d.code == L"TS7026" ||
+                        d.message.find(L"JSX element implicitly has type 'any'") != std::wstring::npos ||
+                        d.message.find(L"JSX.IntrinsicElements") != std::wstring::npos ||
+                        d.code == L"2503" || d.code == L"TS2503" ||
+                        d.message.find(L"Cannot find namespace 'JSX'") != std::wstring::npos) {
+                        return true;
+                    }
+                }
+                if (missingDeps) {
+                    if (d.code == L"2307" || d.code == L"TS2307" ||
+                        d.code == L"7016" || d.code == L"TS7016" ||
+                        d.code == L"7006" || d.code == L"TS7006" ||
+                        d.message.find(L"Cannot find module ") != std::wstring::npos ||
+                        d.message.find(L"Could not find a declaration file for module") != std::wstring::npos ||
+                        d.message.find(L"implicitly has an 'any' type") != std::wstring::npos) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }),
+        combined.end());
+
     doc.diagnostics = std::move(combined);
 }
 
@@ -37444,13 +37679,46 @@ void Window::ToggleBottomRemotePanel(bool forceOpen) {
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
+static Microsoft::WRL::ComPtr<ID2D1PathGeometry> CreateBottomRoundedRectGeometryWin(
+    ID2D1RenderTarget* pRT, const D2D1_RECT_F& rc, float radius) {
+    if (!pRT || radius <= 0.0f) return nullptr;
+    Microsoft::WRL::ComPtr<ID2D1Factory> pFactory;
+    pRT->GetFactory(&pFactory);
+    Microsoft::WRL::ComPtr<ID2D1PathGeometry> pPath;
+    Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
+    if (!pFactory || FAILED(pFactory->CreatePathGeometry(&pPath)) || FAILED(pPath->Open(&sink))) {
+        return nullptr;
+    }
+    const float maxR = (std::min)((rc.right - rc.left) * 0.5f, (rc.bottom - rc.top) * 0.5f);
+    const float r = (maxR > 0.0f) ? (std::min)(radius, maxR) : 0.0f;
+
+    sink->BeginFigure(D2D1::Point2F(rc.left, rc.top), D2D1_FIGURE_BEGIN_FILLED);
+    sink->AddLine(D2D1::Point2F(rc.right, rc.top));
+    sink->AddLine(D2D1::Point2F(rc.right, rc.bottom - r));
+    if (r > 0.0f) {
+        D2D1_ARC_SEGMENT brArc{ D2D1::Point2F(rc.right - r, rc.bottom), D2D1::SizeF(r, r), 0.0f,
+                                D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL };
+        sink->AddArc(brArc);
+    }
+    sink->AddLine(D2D1::Point2F(rc.left + r, rc.bottom));
+    if (r > 0.0f) {
+        D2D1_ARC_SEGMENT blArc{ D2D1::Point2F(rc.left, rc.bottom - r), D2D1::SizeF(r, r), 0.0f,
+                                D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL };
+        sink->AddArc(blArc);
+    }
+    sink->AddLine(D2D1::Point2F(rc.left, rc.top));
+    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+    sink->Close();
+    return pPath;
+}
+
 void Window::RenderBottomRemotePanel(ID2D1RenderTarget* pRT, float clientW, float clientH, float statusBarH, float railLeft) {
     if (!pRT || !IsBottomRemoteVisible()) return;
 
     float panelH = (std::clamp)(m_remotePanelHeight, m_config.ScaleF(150.0f), (std::max)(m_config.ScaleF(170.0f), clientH * 0.55f));
     float panelBottom = clientH - statusBarH;
     float panelTop = panelBottom - panelH;
-    float panelRight = clientW - m_config.ScaleF(8.0f);
+    float panelRight = clientW;
     D2D1_RECT_F rcPanel = D2D1::RectF(railLeft, panelTop, panelRight, panelBottom);
     m_rcRemotePanel = rcPanel;
     m_rcRemoteResizeBorder = D2D1::RectF(rcPanel.left, rcPanel.top - m_config.ScaleF(3.0f), rcPanel.right, rcPanel.top + m_config.ScaleF(4.0f));
@@ -37471,13 +37739,13 @@ void Window::RenderBottomRemotePanel(ID2D1RenderTarget* pRT, float clientW, floa
     pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.12f, 0.22f, 0.36f, 1.0f) : D2D1::ColorF(0.00f, 0.40f, 0.85f, 1.0f), &badgeBrush);
     pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.35f, 0.68f, 0.98f, 1.0f) : D2D1::ColorF(0.12f, 0.45f, 0.85f, 1.0f), &accentBrush);
 
-    D2D1_ROUNDED_RECT rrcPanel = D2D1::RoundedRect(rcPanel, m_config.ScaleF(8.0f), m_config.ScaleF(8.0f));
-    if (bgBrush) pRT->FillRoundedRectangle(rrcPanel, bgBrush.Get());
-    if (m_theme.brushBorderSubtle) {
-        pRT->DrawRoundedRectangle(rrcPanel, m_theme.brushBorderSubtle.Get(), 1.0f);
+    auto pRemoteClipGeo = CreateBottomRoundedRectGeometryWin(pRT, rcPanel, m_config.ScaleF(8.0f));
+    if (pRemoteClipGeo) {
+        pRT->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), pRemoteClipGeo.Get()), nullptr);
+    } else {
+        pRT->PushAxisAlignedClip(rcPanel, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
     }
-
-    pRT->PushAxisAlignedClip(rcPanel, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    if (bgBrush) pRT->FillRectangle(rcPanel, bgBrush.Get());
 
     // 1. Header Bar (32px)
     const float hdrH = m_config.ScaleF(32.0f);
@@ -37714,7 +37982,14 @@ void Window::RenderBottomRemotePanel(ID2D1RenderTarget* pRT, float clientW, floa
     if (m_remoteScrollY > m_remoteMaxScrollY) m_remoteScrollY = m_remoteMaxScrollY;
 
     pRT->PopAxisAlignedClip();
-    pRT->PopAxisAlignedClip();
+    if (pRemoteClipGeo) {
+        pRT->PopLayer();
+        if (m_theme.brushBorderSubtle) {
+            pRT->DrawGeometry(pRemoteClipGeo.Get(), m_theme.brushBorderSubtle.Get(), 1.0f);
+        }
+    } else {
+        pRT->PopAxisAlignedClip();
+    }
 }
 
 bool Window::HandleBottomRemoteMouseDown(POINT pt) {
@@ -37839,7 +38114,7 @@ void Window::RenderBottomLogcatPanel(ID2D1RenderTarget* pRT, float clientW, floa
     float panelH = (std::clamp)(m_logcatPanelHeight, m_config.ScaleF(150.0f), (std::max)(m_config.ScaleF(170.0f), clientH * 0.55f));
     float panelBottom = clientH - statusBarH;
     float panelTop = panelBottom - panelH;
-    float panelRight = clientW - m_config.ScaleF(8.0f);
+    float panelRight = clientW;
     D2D1_RECT_F rcPanel = D2D1::RectF(railLeft, panelTop, panelRight, panelBottom);
     m_rcLogcatPanel = rcPanel;
     m_rcLogcatResizeBorder = D2D1::RectF(rcPanel.left, rcPanel.top - m_config.ScaleF(3.0f), rcPanel.right, rcPanel.top + m_config.ScaleF(4.0f));
@@ -37852,22 +38127,36 @@ void Window::RenderBottomLogcatPanel(ID2D1RenderTarget* pRT, float clientW, floa
     ID2D1Brush* textMuted = m_theme.brushTextSecondary ? m_theme.brushTextSecondary.Get() : textPrimary;
 
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> bgBrush, hdrBgBrush, railBgBrush, badgeBrush, btnBgBrush;
-    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> dbgCol, infoCol, warnCol, errCol;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> dbgBadgeBg, infoBadgeBg, warnBadgeBg, errBadgeBg;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> dbgBadgeFg, infoBadgeFg, warnBadgeFg, errBadgeFg;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> dbgMsgCol, infoMsgCol, warnMsgCol, errMsgCol;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> dbgCol;
     pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.075f, 0.082f, 0.105f, 1.0f) : D2D1::ColorF(0.97f, 0.975f, 0.988f, 1.0f), &bgBrush);
     pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.102f, 0.110f, 0.140f, 1.0f) : D2D1::ColorF(0.925f, 0.938f, 0.962f, 1.0f), &hdrBgBrush);
     pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.090f, 0.098f, 0.124f, 1.0f) : D2D1::ColorF(0.945f, 0.955f, 0.975f, 1.0f), &railBgBrush);
     pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.12f, 0.22f, 0.36f, 1.0f) : D2D1::ColorF(0.00f, 0.40f, 0.85f, 1.0f), &badgeBrush);
     pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.155f, 0.168f, 0.210f, 1.0f) : D2D1::ColorF(0.89f, 0.91f, 0.95f, 1.0f), &btnBgBrush);
+    pRT->CreateSolidColorBrush(D2D1::ColorF(0.24f, 0.43f, 0.56f, 1.0f), &dbgBadgeBg);
+    pRT->CreateSolidColorBrush(D2D1::ColorF(0.32f, 0.51f, 0.34f, 1.0f), &infoBadgeBg);
+    pRT->CreateSolidColorBrush(D2D1::ColorF(0.72f, 0.62f, 0.16f, 1.0f), &warnBadgeBg);
+    pRT->CreateSolidColorBrush(D2D1::ColorF(0.71f, 0.29f, 0.31f, 1.0f), &errBadgeBg);
+    pRT->CreateSolidColorBrush(D2D1::ColorF(0.86f, 0.94f, 0.98f, 1.0f), &dbgBadgeFg);
+    pRT->CreateSolidColorBrush(D2D1::ColorF(0.88f, 0.96f, 0.88f, 1.0f), &infoBadgeFg);
+    pRT->CreateSolidColorBrush(D2D1::ColorF(0.08f, 0.08f, 0.08f, 1.0f), &warnBadgeFg);
+    pRT->CreateSolidColorBrush(D2D1::ColorF(0.98f, 0.90f, 0.90f, 1.0f), &errBadgeFg);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.72f, 0.81f, 0.90f, 1.0f) : D2D1::ColorF(0.12f, 0.32f, 0.52f, 1.0f), &dbgMsgCol);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.83f, 0.85f, 0.88f, 1.0f) : D2D1::ColorF(0.15f, 0.17f, 0.20f, 1.0f), &infoMsgCol);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.89f, 0.78f, 0.35f, 1.0f) : D2D1::ColorF(0.55f, 0.39f, 0.00f, 1.0f), &warnMsgCol);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.92f, 0.42f, 0.44f, 1.0f) : D2D1::ColorF(0.78f, 0.16f, 0.18f, 1.0f), &errMsgCol);
     pRT->CreateSolidColorBrush(D2D1::ColorF(0.22f, 0.56f, 0.92f, 1.0f), &dbgCol);
-    pRT->CreateSolidColorBrush(D2D1::ColorF(0.22f, 0.72f, 0.42f, 1.0f), &infoCol);
-    pRT->CreateSolidColorBrush(D2D1::ColorF(0.92f, 0.68f, 0.16f, 1.0f), &warnCol);
-    pRT->CreateSolidColorBrush(D2D1::ColorF(0.90f, 0.30f, 0.32f, 1.0f), &errCol);
 
-    D2D1_ROUNDED_RECT rrcPanel = D2D1::RoundedRect(rcPanel, m_config.ScaleF(8.0f), m_config.ScaleF(8.0f));
-    if (bgBrush) pRT->FillRoundedRectangle(rrcPanel, bgBrush.Get());
-    if (m_theme.brushBorderSubtle) pRT->DrawRoundedRectangle(rrcPanel, m_theme.brushBorderSubtle.Get(), 1.0f);
-
-    pRT->PushAxisAlignedClip(rcPanel, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    auto pRemoteClipGeo = CreateBottomRoundedRectGeometryWin(pRT, rcPanel, m_config.ScaleF(8.0f));
+    if (pRemoteClipGeo) {
+        pRT->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), pRemoteClipGeo.Get()), nullptr);
+    } else {
+        pRT->PushAxisAlignedClip(rcPanel, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    }
+    if (bgBrush) pRT->FillRectangle(rcPanel, bgBrush.Get());
 
     // 1. Top Header Bar (30px)
     const float hdrH = m_config.ScaleF(30.0f);
@@ -37879,9 +38168,9 @@ void Window::RenderBottomLogcatPanel(ID2D1RenderTarget* pRT, float clientW, floa
 
     float curX = rcHdr.left + m_config.ScaleF(14.0f);
     if (hdrFmt && textPrimary) {
-        pRT->DrawText(L"Logcat", 6, hdrFmt, D2D1::RectF(curX, rcHdr.top, curX + m_config.ScaleF(56.0f), rcHdr.bottom), textPrimary);
+        pRT->DrawText(L"Logs", 4, hdrFmt, D2D1::RectF(curX, rcHdr.top, curX + m_config.ScaleF(48.0f), rcHdr.bottom), textPrimary);
     }
-    curX += m_config.ScaleF(62.0f);
+    curX += m_config.ScaleF(54.0f);
     D2D1_RECT_F rcTabPill = D2D1::RectF(curX, rcHdr.top + m_config.ScaleF(4.0f), curX + m_config.ScaleF(68.0f), rcHdr.bottom - m_config.ScaleF(4.0f));
     if (badgeBrush) pRT->FillRoundedRectangle(D2D1::RoundedRect(rcTabPill, 4.0f, 4.0f), badgeBrush.Get());
     if (uiFmt && m_theme.brushTextWhite) {
@@ -37973,7 +38262,7 @@ void Window::RenderBottomLogcatPanel(ID2D1RenderTarget* pRT, float clientW, floa
                               m_logcatFilterFocused && m_theme.brushBrandAccent ? m_theme.brushBrandAccent.Get() : m_theme.brushBorderSubtle.Get(),
                               m_logcatFilterFocused ? 1.1f : 0.8f);
     std::wstring fDisp = m_logcatFilterQuery.empty()
-        ? (m_logcatFilterFocused ? L"|" : L"Filter logcat (tag, message)...")
+        ? (m_logcatFilterFocused ? L"|" : L"Filter logs (tag, message)...")
         : (m_logcatFilterFocused ? (m_logcatFilterQuery + L"|") : m_logcatFilterQuery);
     if (uiFmt) {
         pRT->DrawText(fDisp.c_str(), static_cast<UINT32>(fDisp.size()), uiFmt,
@@ -38009,7 +38298,7 @@ void Window::RenderBottomLogcatPanel(ID2D1RenderTarget* pRT, float clientW, floa
         filtered.push_back(&e);
     }
 
-    float rowH = m_config.ScaleF(18.0f);
+    float rowH = m_config.ScaleF(19.0f);
     float totalH = static_cast<float>(filtered.size()) * rowH;
     float viewH = (std::max)(rowH, rcBody.bottom - rcBody.top);
     m_logcatMaxScrollY = (std::max)(0.0f, totalH - viewH + m_config.ScaleF(6.0f));
@@ -38019,53 +38308,111 @@ void Window::RenderBottomLogcatPanel(ID2D1RenderTarget* pRT, float clientW, floa
         m_logcatScrollY = (std::clamp)(m_logcatScrollY, 0.0f, m_logcatMaxScrollY);
     }
 
-    float tsW = m_config.ScaleF(165.0f);
-    float tidW = m_config.ScaleF(58.0f);
-    float tagW = m_config.ScaleF(86.0f);
-    float lvlBadgeW = m_config.ScaleF(20.0f);
-    float msgX = rcBody.left + m_config.ScaleF(8.0f) + tsW + tidW + tagW + lvlBadgeW + m_config.ScaleF(10.0f);
+    float colGap = m_config.ScaleF(10.0f);
+    float tsW = m_config.ScaleF(192.0f);
+    float tidW = m_config.ScaleF(62.0f);
+    float tagW = m_config.ScaleF(112.0f);
+    float lvlSquareW = rowH;
+    float msgX = rcBody.left + m_config.ScaleF(10.0f) + tsW + colGap + tidW + colGap + tagW + colGap + lvlSquareW + m_config.ScaleF(10.0f);
 
-    float cy = rcBody.top + m_config.ScaleF(2.0f) - m_logcatScrollY;
+    // Palette for color-coded category tags (Android Studio Logcat style)
+    static const D2D1_COLOR_F kTagColors[] = {
+        D2D1::ColorF(0.36f, 0.68f, 0.92f, 1.0f), // sky blue
+        D2D1::ColorF(0.76f, 0.56f, 0.90f, 1.0f), // lavender
+        D2D1::ColorF(0.34f, 0.78f, 0.72f, 1.0f), // teal
+        D2D1::ColorF(0.88f, 0.64f, 0.36f, 1.0f), // amber
+        D2D1::ColorF(0.86f, 0.50f, 0.64f, 1.0f), // rose
+        D2D1::ColorF(0.56f, 0.78f, 0.44f, 1.0f), // sage
+    };
+    std::vector<Microsoft::WRL::ComPtr<ID2D1SolidColorBrush>> tagBrushes(std::size(kTagColors));
+    for (size_t ti = 0; ti < std::size(kTagColors); ++ti) {
+        pRT->CreateSolidColorBrush(kTagColors[ti], &tagBrushes[ti]);
+    }
+
+    auto drawCenteredCell = [&](const wchar_t* txt, UINT32 len, const D2D1_RECT_F& rc, ID2D1Brush* br, bool centerH) {
+        if (!txt || len == 0 || !br || !monoFmt) return;
+        if (m_theme.dwriteFactory) {
+            Microsoft::WRL::ComPtr<IDWriteTextLayout> tl;
+            float w = (std::max)(1.0f, rc.right - rc.left);
+            float h = (std::max)(1.0f, rc.bottom - rc.top);
+            if (SUCCEEDED(m_theme.dwriteFactory->CreateTextLayout(txt, len, monoFmt, w, h, &tl)) && tl) {
+                tl->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                tl->SetTextAlignment(centerH ? DWRITE_TEXT_ALIGNMENT_CENTER : DWRITE_TEXT_ALIGNMENT_LEADING);
+                tl->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                DWRITE_TRIMMING trim{ DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0 };
+                tl->SetTrimming(&trim, nullptr);
+                pRT->DrawTextLayout(D2D1::Point2F(rc.left, rc.top), tl.Get(), br, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                return;
+            }
+        }
+        pRT->DrawText(txt, len, monoFmt, rc, br, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    };
+
+    float cy = rcBody.top - m_logcatScrollY;
     for (const auto* pe : filtered) {
         if (cy + rowH < rcBody.top) { cy += rowH; continue; }
         if (cy > rcBody.bottom) break;
 
-        ID2D1Brush* rowBrush = infoCol.Get();
+        ID2D1Brush* lvlBgBrush = infoBadgeBg.Get();
+        ID2D1Brush* lvlFgBrush = infoBadgeFg.Get();
+        ID2D1Brush* msgBrush = infoMsgCol.Get();
         const wchar_t* lvlCh = L"I";
-        if (pe->level == phide::app::LogLevel::Debug) { rowBrush = dbgCol.Get(); lvlCh = L"D"; }
-        else if (pe->level == phide::app::LogLevel::Warn) { rowBrush = warnCol.Get(); lvlCh = L"W"; }
-        else if (pe->level >= phide::app::LogLevel::Error) { rowBrush = errCol.Get(); lvlCh = L"E"; }
+        if (pe->level == phide::app::LogLevel::Debug) {
+            lvlBgBrush = dbgBadgeBg.Get();
+            lvlFgBrush = dbgBadgeFg.Get();
+            msgBrush = dbgMsgCol.Get();
+            lvlCh = L"D";
+        } else if (pe->level == phide::app::LogLevel::Warn) {
+            lvlBgBrush = warnBadgeBg.Get();
+            lvlFgBrush = warnBadgeFg.Get();
+            msgBrush = warnMsgCol.Get();
+            lvlCh = L"W";
+        } else if (pe->level >= phide::app::LogLevel::Error) {
+            lvlBgBrush = errBadgeBg.Get();
+            lvlFgBrush = errBadgeFg.Get();
+            msgBrush = errMsgCol.Get();
+            lvlCh = L"E";
+        }
 
-        float x0 = rcBody.left + m_config.ScaleF(8.0f);
+        float x0 = rcBody.left + m_config.ScaleF(10.0f);
         if (monoFmt) {
-            pRT->DrawText(pe->timestamp.c_str(), static_cast<UINT32>(pe->timestamp.size()), monoFmt,
-                          D2D1::RectF(x0, cy, x0 + tsW, cy + rowH), textMuted, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            drawCenteredCell(pe->timestamp.c_str(), static_cast<UINT32>(pe->timestamp.size()),
+                             D2D1::RectF(x0, cy, x0 + tsW, cy + rowH), textMuted, false);
+
+            float tidX = x0 + tsW + colGap;
             std::wstring tidStr = std::to_wstring(pe->tid);
-            pRT->DrawText(tidStr.c_str(), static_cast<UINT32>(tidStr.size()), monoFmt,
-                          D2D1::RectF(x0 + tsW, cy, x0 + tsW + tidW, cy + rowH), textMuted, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            drawCenteredCell(tidStr.c_str(), static_cast<UINT32>(tidStr.size()),
+                             D2D1::RectF(tidX, cy, tidX + tidW, cy + rowH), textMuted, false);
+
+            float tagX = tidX + tidW + colGap;
             const wchar_t* tagStr = phide::app::Logger::CategoryDisplayName(pe->category);
-            pRT->DrawText(tagStr, static_cast<UINT32>(wcslen(tagStr)), monoFmt,
-                          D2D1::RectF(x0 + tsW + tidW, cy, x0 + tsW + tidW + tagW, cy + rowH),
-                          dbgCol.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            size_t tagIdx = static_cast<size_t>(pe->category) % tagBrushes.size();
+            ID2D1Brush* tagBrush = tagBrushes[tagIdx] ? tagBrushes[tagIdx].Get() : dbgCol.Get();
+            drawCenteredCell(tagStr, static_cast<UINT32>(wcslen(tagStr)),
+                             D2D1::RectF(tagX, cy, tagX + tagW, cy + rowH), tagBrush, false);
 
-            D2D1_RECT_F rcLvl = D2D1::RectF(x0 + tsW + tidW + tagW + m_config.ScaleF(2.0f), cy + m_config.ScaleF(1.0f),
-                                            x0 + tsW + tidW + tagW + lvlBadgeW, cy + rowH - m_config.ScaleF(1.0f));
-            if (rowBrush) pRT->FillRoundedRectangle(D2D1::RoundedRect(rcLvl, 3.0f, 3.0f), rowBrush);
-            if (m_theme.brushTextWhite) {
-                pRT->DrawText(lvlCh, 1, monoFmt,
-                              D2D1::RectF(rcLvl.left + m_config.ScaleF(5.0f), rcLvl.top, rcLvl.right, rcLvl.bottom),
-                              m_theme.brushTextWhite.Get());
-            }
+            // Connected square level indicator (flush top-to-bottom, centered letter)
+            float lvlX = tagX + tagW + colGap;
+            D2D1_RECT_F rcLvl = D2D1::RectF(lvlX, cy, lvlX + lvlSquareW, cy + rowH);
+            if (lvlBgBrush) pRT->FillRectangle(rcLvl, lvlBgBrush);
+            drawCenteredCell(lvlCh, 1, rcLvl, lvlFgBrush ? lvlFgBrush : m_theme.brushTextWhite.Get(), true);
 
-            pRT->DrawText(pe->message.c_str(), static_cast<UINT32>(pe->message.size()), monoFmt,
-                          D2D1::RectF(msgX, cy, rcBody.right - m_config.ScaleF(10.0f), cy + rowH),
-                          rowBrush ? rowBrush : textPrimary, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            drawCenteredCell(pe->message.c_str(), static_cast<UINT32>(pe->message.size()),
+                             D2D1::RectF(msgX, cy, rcBody.right - m_config.ScaleF(10.0f), cy + rowH),
+                             msgBrush ? msgBrush : textPrimary, false);
         }
         cy += rowH;
     }
 
     pRT->PopAxisAlignedClip();
-    pRT->PopAxisAlignedClip();
+    if (pRemoteClipGeo) {
+        pRT->PopLayer();
+        if (m_theme.brushBorderSubtle) {
+            pRT->DrawGeometry(pRemoteClipGeo.Get(), m_theme.brushBorderSubtle.Get(), 1.0f);
+        }
+    } else {
+        pRT->PopAxisAlignedClip();
+    }
 }
 
 bool Window::HandleBottomLogcatMouseDown(POINT pt) {
@@ -38593,12 +38940,14 @@ bool Window::HandleMerge3WayModalMouseDown(POINT pt) {
 // =============================================================================
 
 void Window::OpenProjectStructureModal() {
+    m_projStructPendingSdkDir.clear();
     m_showProjectStructureModal = true;
     if (m_hwnd) InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
 void Window::RenderProjectStructureModal(ID2D1RenderTarget* pRT, float clientW, float clientH) {
     if (!pRT || !m_showProjectStructureModal) return;
+    m_rcProjStructBrowseBtn = {};
 
     const bool dark = m_theme.IsDarkMode();
     IDWriteTextFormat* uiFmt = m_theme.fontMenuItem ? m_theme.fontMenuItem.Get() : m_theme.fontBody.Get();
@@ -38659,18 +39008,125 @@ void Window::RenderProjectStructureModal(ID2D1RenderTarget* pRT, float clientW, 
 
     // Right Content Pane
     float cx = mx + navW + m_config.ScaleF(20.0f);
-    float cy = my + hdrH + m_config.ScaleF(20.0f);
+    float cy = my + hdrH + m_config.ScaleF(18.0f);
     float cw = (mx + mw - m_config.ScaleF(20.0f)) - cx;
     std::wstring wsRoot = m_drawer.HasOpenFolder() ? m_drawer.GetOpenFolderPath() : m_workspace.GetRootPath().wstring();
-    if (wsRoot.empty()) wsRoot = L"(No workspace folder open)";
-    if (uiFmt && textPrimary) {
-        pRT->DrawText(tabs[m_projectStructureTab], static_cast<UINT32>(wcslen(tabs[m_projectStructureTab])), uiFmt,
-                      D2D1::RectF(cx, cy, cx + cw, cy + m_config.ScaleF(22.0f)), textPrimary);
-        D2D1_RECT_F rcField = D2D1::RectF(cx, cy + m_config.ScaleF(30.0f), cx + cw, cy + m_config.ScaleF(60.0f));
-        if (m_theme.brushBrandAccent) pRT->DrawRoundedRectangle(D2D1::RoundedRect(rcField, 4.0f, 4.0f), m_theme.brushBrandAccent.Get(), 1.1f);
-        pRT->DrawText(wsRoot.c_str(), static_cast<UINT32>(wsRoot.size()), uiFmt,
-                      D2D1::RectF(rcField.left + m_config.ScaleF(10.0f), rcField.top + m_config.ScaleF(6.0f), rcField.right - m_config.ScaleF(8.0f), rcField.bottom),
+    std::wstring wsDisplay = wsRoot.empty() ? L"(No workspace folder open)" : wsRoot;
+
+    auto drawFieldRow = [&](float yPos, const wchar_t* label, const std::wstring& val, bool highlight = false) {
+        if (!uiFmt || !textPrimary) return;
+        pRT->DrawText(label, static_cast<UINT32>(wcslen(label)), uiFmt,
+                      D2D1::RectF(cx, yPos, cx + cw, yPos + m_config.ScaleF(18.0f)), textMuted ? textMuted : textPrimary);
+        D2D1_RECT_F rcField = D2D1::RectF(cx, yPos + m_config.ScaleF(20.0f), cx + cw, yPos + m_config.ScaleF(48.0f));
+        ID2D1Brush* bdrBr = (highlight && m_theme.brushBrandAccent) ? m_theme.brushBrandAccent.Get() : m_theme.brushBorderSubtle.Get();
+        if (bdrBr) pRT->DrawRoundedRectangle(D2D1::RoundedRect(rcField, 4.0f, 4.0f), bdrBr, highlight ? 1.1f : 0.8f);
+        pRT->DrawText(val.c_str(), static_cast<UINT32>(val.size()), uiFmt,
+                      D2D1::RectF(rcField.left + m_config.ScaleF(10.0f), rcField.top + m_config.ScaleF(5.0f), rcField.right - m_config.ScaleF(8.0f), rcField.bottom),
                       textPrimary, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    };
+
+    if (m_projectStructureTab == 0) {
+        // Tab 0: Project
+        std::wstring projName = wsRoot.empty() ? L"(Untitled)" : std::filesystem::path(wsRoot).filename().wstring();
+        if (projName.empty()) projName = wsDisplay;
+        std::wstring runtimeLbl = m_cachedProjectRuntimeId.empty() ? L"Auto-detect" : m_cachedProjectRuntimeId;
+        drawFieldRow(cy, L"Project Name", projName, true);
+        drawFieldRow(cy + m_config.ScaleF(58.0f), L"Project Root", wsDisplay);
+        drawFieldRow(cy + m_config.ScaleF(116.0f), L"Primary Runtime / Stack", runtimeLbl);
+    } else if (m_projectStructureTab == 1) {
+        // Tab 1: SDK / Runtime
+        std::wstring sdkDirVal = m_projStructPendingSdkDir;
+        if (sdkDirVal.empty() && !wsRoot.empty()) {
+            std::filesystem::path lpPath = std::filesystem::path(wsRoot) / L"local.properties";
+            std::error_code ec;
+            if (std::filesystem::exists(lpPath, ec)) {
+                editor::Buffer lpBuf;
+                if (lpBuf.LoadFromFile(lpPath.wstring())) {
+                    for (size_t li = 0; li < lpBuf.GetLineCount(); ++li) {
+                        std::wstring ln = lpBuf.GetLine(li);
+                        if (ln.rfind(L"sdk.dir=", 0) == 0) {
+                            std::wstring raw = ln.substr(8);
+                            std::wstring unesc;
+                            for (size_t k = 0; k < raw.size(); ++k) {
+                                if (raw[k] == L'\\' && k + 1 < raw.size() && (raw[k + 1] == L'\\' || raw[k + 1] == L':')) {
+                                    unesc.push_back(raw[k + 1]);
+                                    ++k;
+                                } else {
+                                    unesc.push_back(raw[k]);
+                                }
+                            }
+                            sdkDirVal = unesc;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if (sdkDirVal.empty()) sdkDirVal = L"(Not configured in local.properties)";
+
+        if (uiFmt && textPrimary) {
+            const wchar_t* sdkLbl = L"Android SDK (local.properties -> sdk.dir)";
+            pRT->DrawText(sdkLbl, static_cast<UINT32>(wcslen(sdkLbl)), uiFmt,
+                          D2D1::RectF(cx, cy, cx + cw, cy + m_config.ScaleF(18.0f)), textMuted ? textMuted : textPrimary);
+            float browseW = m_config.ScaleF(78.0f);
+            D2D1_RECT_F rcField = D2D1::RectF(cx, cy + m_config.ScaleF(20.0f), cx + cw - browseW - m_config.ScaleF(8.0f), cy + m_config.ScaleF(48.0f));
+            m_rcProjStructBrowseBtn = D2D1::RectF(rcField.right + m_config.ScaleF(8.0f), rcField.top, cx + cw, rcField.bottom);
+            if (m_theme.brushBrandAccent) pRT->DrawRoundedRectangle(D2D1::RoundedRect(rcField, 4.0f, 4.0f), m_theme.brushBrandAccent.Get(), 1.1f);
+            pRT->DrawText(sdkDirVal.c_str(), static_cast<UINT32>(sdkDirVal.size()), uiFmt,
+                          D2D1::RectF(rcField.left + m_config.ScaleF(10.0f), rcField.top + m_config.ScaleF(5.0f), rcField.right - m_config.ScaleF(8.0f), rcField.bottom),
+                          textPrimary, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            if (btnBg) pRT->FillRoundedRectangle(D2D1::RoundedRect(m_rcProjStructBrowseBtn, 4.0f, 4.0f), btnBg.Get());
+            if (m_theme.brushBorderSubtle) pRT->DrawRoundedRectangle(D2D1::RoundedRect(m_rcProjStructBrowseBtn, 4.0f, 4.0f), m_theme.brushBorderSubtle.Get(), 0.8f);
+            pRT->DrawText(L"Browse...", 9, uiFmt,
+                          D2D1::RectF(m_rcProjStructBrowseBtn.left + m_config.ScaleF(10.0f), m_rcProjStructBrowseBtn.top + m_config.ScaleF(5.0f),
+                                      m_rcProjStructBrowseBtn.right, m_rcProjStructBrowseBtn.bottom),
+                          textPrimary);
+        }
+
+        std::wstring runtimesSummary;
+        for (const auto& item : m_extensionsPanel.GetItems()) {
+            if (item.isInstalled && !item.installedVersion.empty()) {
+                if (!runtimesSummary.empty()) runtimesSummary += L"  |  ";
+                runtimesSummary += item.name + L" " + item.installedVersion;
+            }
+        }
+        if (runtimesSummary.empty()) runtimesSummary = L"No local runtimes detected";
+        drawFieldRow(cy + m_config.ScaleF(58.0f), L"Detected Runtimes", runtimesSummary);
+    } else if (m_projectStructureTab == 2) {
+        // Tab 2: Environment
+        std::wstring envInfo = m_hasWorkspaceEnvFile
+            ? (std::to_wstring(m_cachedKnownEnvKeys.size()) + L" environment key(s) loaded from .env")
+            : L"No .env file found in workspace root";
+        drawFieldRow(cy, L"Workspace Environment (.env)", envInfo, true);
+
+        std::wstring cfgList;
+        if (!wsRoot.empty()) {
+            std::error_code ec;
+            for (const wchar_t* cfg : { L"local.properties", L"package.json", L"tsconfig.json", L"build.gradle.kts", L"composer.json", L".env" }) {
+                if (std::filesystem::exists(std::filesystem::path(wsRoot) / cfg, ec)) {
+                    if (!cfgList.empty()) cfgList += L", ";
+                    cfgList += cfg;
+                }
+            }
+        }
+        if (cfgList.empty()) cfgList = L"None detected";
+        drawFieldRow(cy + m_config.ScaleF(58.0f), L"Config Files", cfgList);
+    } else {
+        // Tab 3: Directories
+        drawFieldRow(cy, L"Content Root", wsDisplay, true);
+        std::wstring srcDirs;
+        if (!wsRoot.empty()) {
+            std::error_code ec;
+            for (const wchar_t* sd : { L"app", L"src", L"lib", L"tests" }) {
+                if (std::filesystem::is_directory(std::filesystem::path(wsRoot) / sd, ec)) {
+                    if (!srcDirs.empty()) srcDirs += L", ";
+                    srcDirs += sd;
+                }
+            }
+        }
+        if (srcDirs.empty()) srcDirs = L"(Root directory)";
+        drawFieldRow(cy + m_config.ScaleF(58.0f), L"Source Directories", srcDirs);
+        drawFieldRow(cy + m_config.ScaleF(116.0f), L"Excluded / Build Folders", L".git, .gradle, build, node_modules, .phide");
     }
 
     // Footer OK / Cancel
@@ -38688,9 +39144,74 @@ void Window::RenderProjectStructureModal(ID2D1RenderTarget* pRT, float clientW, 
 
 bool Window::HandleProjectStructureModalMouseDown(POINT pt) {
     if (!m_showProjectStructureModal) return false;
-    if (!PtInRectF(pt, m_rcProjStructModal) || PtInRectF(pt, m_rcProjStructClose) ||
-        PtInRectF(pt, m_rcProjStructOk) || PtInRectF(pt, m_rcProjStructCancel)) {
+    if (PtInRectF(pt, m_rcProjStructOk)) {
+        if (!m_projStructPendingSdkDir.empty()) {
+            std::wstring wsRoot = m_drawer.HasOpenFolder() ? m_drawer.GetOpenFolderPath() : m_workspace.GetRootPath().wstring();
+            if (!wsRoot.empty()) {
+                std::wstring escaped;
+                for (wchar_t ch : m_projStructPendingSdkDir) {
+                    if (ch == L'\\') escaped += L"\\\\";
+                    else if (ch == L':') escaped += L"\\:";
+                    else escaped.push_back(ch);
+                }
+                std::filesystem::path lpPath = std::filesystem::path(wsRoot) / L"local.properties";
+                std::vector<std::wstring> lines;
+                bool updated = false;
+                editor::Buffer lpBuf;
+                if (lpBuf.LoadFromFile(lpPath.wstring())) {
+                    for (size_t li = 0; li < lpBuf.GetLineCount(); ++li) {
+                        std::wstring ln = lpBuf.GetLine(li);
+                        if (!updated && ln.rfind(L"sdk.dir=", 0) == 0) {
+                            ln = L"sdk.dir=" + escaped;
+                            updated = true;
+                        }
+                        lines.push_back(std::move(ln));
+                    }
+                }
+                if (!updated) lines.push_back(L"sdk.dir=" + escaped);
+                std::wstring joined;
+                for (size_t li = 0; li < lines.size(); ++li) {
+                    if (li > 0) joined += L"\n";
+                    joined += lines[li];
+                }
+                lpBuf.SetText(joined);
+                lpBuf.SaveToFile(lpPath.wstring());
+                for (auto& grp : m_editorGroups) {
+                    for (auto& d : grp.docs) {
+                        if (!d.filePath.empty() && AreRecentPathsEqual(d.filePath, lpPath.wstring())) {
+                            d.buffer.LoadFromFile(lpPath.wstring());
+                            d.isDirty = false;
+                        }
+                    }
+                }
+            }
+        }
+        m_projStructPendingSdkDir.clear();
         m_showProjectStructureModal = false;
+        return true;
+    }
+    if (!PtInRectF(pt, m_rcProjStructModal) || PtInRectF(pt, m_rcProjStructClose) ||
+        PtInRectF(pt, m_rcProjStructCancel)) {
+        m_projStructPendingSdkDir.clear();
+        m_showProjectStructureModal = false;
+        return true;
+    }
+    if (PtInRectF(pt, m_rcProjStructBrowseBtn)) {
+        ComPtr<IFileOpenDialog> pDlg;
+        if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&pDlg)))) {
+            DWORD opts = 0;
+            if (SUCCEEDED(pDlg->GetOptions(&opts))) pDlg->SetOptions(opts | FOS_PICKFOLDERS);
+            if (SUCCEEDED(pDlg->Show(m_hwnd))) {
+                ComPtr<IShellItem> pItem;
+                if (SUCCEEDED(pDlg->GetResult(&pItem))) {
+                    PWSTR psz = nullptr;
+                    if (SUCCEEDED(pItem->GetDisplayName(SIGDN_FILESYSPATH, &psz)) && psz) {
+                        m_projStructPendingSdkDir = psz;
+                        CoTaskMemFree(psz);
+                    }
+                }
+            }
+        }
         return true;
     }
     for (int i = 0; i < 4; ++i) {
@@ -38776,6 +39297,32 @@ void Window::RebuildProblemsCache() {
     for (const auto& [fk, list] : m_externalLinterProblems) {
         (void)fk;
         for (const auto& pe : list) {
+            // Skip external linter entries that are suppressed in an open document buffer
+            bool suppressedInOpenDoc = false;
+            auto checkSuppressedInGroups = [&](const std::vector<editor::EditorGroup>& groups) {
+                for (const auto& grp : groups) {
+                    for (const auto& d : grp.docs) {
+                        if (d.isSpecialView || d.isDiffView || d.filePath.empty()) continue;
+                        if (normKey(d.filePath) == normKey(pe.filePath)) {
+                            if (editor::DiagnosticSuppressHelper::IsDiagnosticSuppressed(d.buffer, pe.line, pe.code, pe.message)) {
+                                suppressedInOpenDoc = true;
+                            }
+                            return;
+                        }
+                    }
+                }
+            };
+            checkSuppressedInGroups(m_editorGroups);
+            if (!suppressedInOpenDoc) {
+                for (const auto& fw : m_floatingWindows) {
+                    if (fw && fw->kind == FloatingDockKind::EditorGroup) {
+                        checkSuppressedInGroups(fw->editorGroups);
+                        if (suppressedInOpenDoc) break;
+                    }
+                }
+            }
+            if (suppressedInOpenDoc) continue;
+
             bool dup = false;
             for (const auto& ex : all) {
                 if (normKey(ex.filePath) == normKey(pe.filePath) && ex.line == pe.line) {
@@ -38949,7 +39496,12 @@ void Window::RenderProblemsPanelInRect(ID2D1RenderTarget* pRT, ui::Theme& theme,
     }
     if (!bgBrush || !borderBrush) return;
 
-    pRT->PushAxisAlignedClip(m_rcProblemsPanel, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    auto pProbClipGeo = CreateBottomRoundedRectGeometryWin(pRT, m_rcProblemsPanel, m_config.ScaleF(8.0f));
+    if (pProbClipGeo) {
+        pRT->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), pProbClipGeo.Get()), nullptr);
+    } else {
+        pRT->PushAxisAlignedClip(m_rcProblemsPanel, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    }
     pRT->FillRectangle(m_rcProblemsPanel, bgBrush.Get());
 
     const float headerH = m_config.ScaleF(32.0f);
@@ -39244,7 +39796,12 @@ void Window::RenderProblemsPanelInRect(ID2D1RenderTarget* pRT, ui::Theme& theme,
         pRT->PopAxisAlignedClip();
     }
 
-    pRT->PopAxisAlignedClip();
+    if (pProbClipGeo) {
+        pRT->PopLayer();
+        pRT->DrawGeometry(pProbClipGeo.Get(), borderBrush.Get(), 1.0f);
+    } else {
+        pRT->PopAxisAlignedClip();
+    }
 }
 
 bool Window::HandleProblemsPanelMouseDown(POINT pt, bool isFloatingOverride) {
@@ -39364,16 +39921,22 @@ bool Window::HandleProblemsPanelMouseDown(POINT pt, bool isFloatingOverride) {
                 JumpToFileAndLocation(entry.filePath, entry.line, entry.col);
                 if (auto* pDoc = GetActiveDoc(); pDoc && !pDoc->isSpecialView && !pDoc->isDiffView &&
                     entry.line < pDoc->buffer.GetLineCount()) {
-                    const std::wstring targetLine = pDoc->buffer.GetLine(entry.line);
-                    std::wstring commentLine = editor::DiagnosticSuppressHelper::BuildSuppressLine(
-                        pDoc->filePath.empty() ? entry.filePath : pDoc->filePath,
-                        targetLine, entry.code, entry.message);
-                    pDoc->buffer.PushUndo();
-                    pDoc->buffer.ReplaceLineSlice(entry.line, 0, { commentLine });
-                    pDoc->buffer.SetCursor(entry.line + 1, entry.col);
-                    MarkDocumentModified(pDoc);
+                    if (!editor::DiagnosticSuppressHelper::HasSuppressCommentAboveOrInline(pDoc->buffer, entry.line, entry.code)) {
+                        const std::wstring targetLine = pDoc->buffer.GetLine(entry.line);
+                        std::wstring commentLine = editor::DiagnosticSuppressHelper::BuildSuppressLine(
+                            pDoc->filePath.empty() ? entry.filePath : pDoc->filePath,
+                            targetLine, entry.code, entry.message);
+                        pDoc->buffer.PushUndo();
+                        pDoc->buffer.ReplaceLineSlice(entry.line, 0, { commentLine });
+                        pDoc->buffer.SetCursor(entry.line + 1, entry.col);
+                        MarkDocumentModified(pDoc);
+                    }
+                    RebuildDocumentDiagnostics(*pDoc);
                     RebuildProblemsCache();
+                    UpdateDrawerErrorFiles();
                     ScheduleLangIntelAndLintersAsync(pDoc, m_config.enableExternalLinters);
+                    InvalidateRect(m_hwnd, nullptr, FALSE);
+                    InvalidateFloatingWindows();
                 }
                 return true;
             }
@@ -41256,7 +41819,14 @@ void Window::RenderFloatingWindow(FloatingDockWindow& fw) {
         if (clientH > titleH + 2.0f) {
             D2D1_RECT_F editorClip = D2D1::RectF(0.0f, titleH, clientW, clientH);
             m_pRenderTarget->PushAxisAlignedClip(editorClip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-            m_editor.Render(m_pRenderTarget.Get(), m_theme, m_config, m_editorGroups, m_focusedGroupIdx,
+            const bool suppressNbWebViews = (m_popupMenu.IsOpen() || m_themePicker.IsOpen() || m_colorPicker.IsOpen() ||
+            m_remoteModal.IsOpen() || m_quickOpen.IsOpen() || m_confirmDiscardModal.IsOpen() ||
+            m_gitErrorModal.IsOpen() || m_dbSettingsModal.IsOpen() ||
+            m_drawer.IsPublishRepoModalOpen() || m_drawer.IsGitPromptModalOpen() || m_drawer.IsGitHubLoginModalOpen() ||
+            m_portConflictModal.isOpen || m_preCommitModal.isOpen || m_bpPromptOpen ||
+            (m_terminal.IsOpen() && m_termFullScreenProgress > 0.05f));
+        m_editor.GetNotebookView().SetSuppressWebViews(suppressNbWebViews);
+        m_editor.Render(m_pRenderTarget.Get(), m_theme, m_config, m_editorGroups, m_focusedGroupIdx,
                             0.0f, clientW, clientH, false,
                             searchHL, hlMatchCase, hlWholeWord, hlUseRegex, suppressCaret);
             m_pRenderTarget->PopAxisAlignedClip();

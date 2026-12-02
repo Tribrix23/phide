@@ -1559,6 +1559,20 @@ void EditorCanvas::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCo
     if (!anyPaneRenderedPackages) {
         m_packageManagerView.HideWebView();
     }
+    bool anyPaneRenderedNotebook = false;
+    for (size_t g = 0; g < numGroups; ++g) {
+        int idx = groups[g].activeDocIdx;
+        if (idx >= 0 && idx < static_cast<int>(groups[g].docs.size())) {
+            const auto& ad = groups[g].docs[idx];
+            if (ad.isSpecialView && ad.viewType == L"notebook") {
+                anyPaneRenderedNotebook = true;
+                break;
+            }
+        }
+    }
+    if (!anyPaneRenderedNotebook) {
+        m_notebookView.HideWebViews();
+    }
 
     // Draw 1px vertical & horizontal splitter dividers between panes (plus hover/drag highlight)
     for (size_t s = 0; s < splitterSegCount; ++s) {
@@ -1735,7 +1749,7 @@ void EditorCanvas::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCo
         } else {
             auto setiInfo = theme.GetSetiIcon(m_dragTabTitle, false, false);
             if (theme.fontSeti && setiInfo.pBrush) {
-                pRT->DrawText(&setiInfo.glyph, 1, theme.fontSeti.Get(), iconBounds, setiInfo.pBrush);
+                pRT->DrawText(&setiInfo.glyph, 1, theme.GetIconFont(setiInfo), iconBounds, setiInfo.pBrush);
             } else {
                 auto iconType = LucideIcons::GetIconTypeForPath(m_dragTabTitle, false, false);
                 m_icons.DrawFileIcon(pRT, theme, iconBounds, iconType);
@@ -1917,6 +1931,37 @@ void EditorCanvas::RenderSinglePane(ID2D1RenderTarget* pRT, Theme& theme, const 
             RenderImageView(pRT, theme, config, activeDoc, canvasLeft, canvasWidth, contentTopY, clientHeight);
         } else if (activeDoc.isFontView) {
             AssetViewerRenderer::RenderFontAssetView(pRT, theme, config, activeDoc, canvasLeft, canvasWidth, contentTopY, clientHeight);
+        } else if (!activeDoc.isSpecialView &&
+                   [&]() {
+                       std::wstring p = activeDoc.filePath.empty() ? activeDoc.fileName : activeDoc.filePath;
+                       auto dot = p.rfind(L'.');
+                       if (dot == std::wstring::npos) return false;
+                       std::wstring ext = p.substr(dot);
+                       for (auto& ch : ext) ch = static_cast<wchar_t>(towlower(ch));
+                       return ext == L".md" || ext == L".markdown" || ext == L".mdown" || ext == L".mkdn";
+                   }() && activeDoc.markdownViewMode == 2) {
+            RenderMarkdownPreview(pRT, theme, config, activeDoc, canvasLeft, canvasWidth, contentTopY, clientHeight);
+        } else if (!activeDoc.isSpecialView &&
+                   [&]() {
+                       std::wstring p = activeDoc.filePath.empty() ? activeDoc.fileName : activeDoc.filePath;
+                       auto dot = p.rfind(L'.');
+                       if (dot == std::wstring::npos) return false;
+                       std::wstring ext = p.substr(dot);
+                       for (auto& ch : ext) ch = static_cast<wchar_t>(towlower(ch));
+                       return ext == L".md" || ext == L".markdown" || ext == L".mdown" || ext == L".mkdn";
+                   }() && activeDoc.markdownViewMode == 1 && canvasWidth > config.ScaleF(420.0f)) {
+            const float codeW = std::floor(canvasWidth * 0.50f);
+            const float prevLeft = canvasLeft + codeW;
+            const float prevW = canvasWidth - codeW;
+            RenderCode(pRT, theme, config, activeDoc, canvasLeft, codeW, contentTopY, clientHeight, isPaneFocused,
+                       highlightQuery, highlightMatchCase, highlightWholeWord, highlightUseRegex, isRenaming, groupIdx);
+            if (theme.brushBorderSubtle) {
+                pRT->DrawLine(D2D1::Point2F(prevLeft, contentTopY),
+                              D2D1::Point2F(prevLeft, clientHeight),
+                              theme.brushBorderSubtle.Get(), 1.0f);
+            }
+            RenderMarkdownPreview(pRT, theme, config, activeDoc, prevLeft + 1.0f, (std::max)(1.0f, prevW - 1.0f),
+                                  contentTopY, clientHeight);
         } else if (activeDoc.svgSplitPreview && canvasWidth > config.ScaleF(420.0f)) {
             const float codeW = std::floor(canvasWidth * 0.50f);
             const float prevLeft = canvasLeft + codeW;
@@ -2004,21 +2049,64 @@ void EditorCanvas::RenderSinglePane(ID2D1RenderTarget* pRT, Theme& theme, const 
             RenderCode(pRT, theme, config, activeDoc, canvasLeft, canvasWidth, codeTopY, clientHeight, isPaneFocused,
                        highlightQuery, highlightMatchCase, highlightWholeWord, highlightUseRegex, isRenaming, groupIdx);
 
-            // Subtle Project Structure / Config Gear in gutter for config files (Image 6)
-            if (isPaneFocused && !activeDoc.fileName.empty()) {
+            // Dynamic Project Structure / Config Gear in gutter on the relevant config/dir line
+            if (isPaneFocused) m_gutterConfigGearBounds = {};
+            if (isPaneFocused && !activeDoc.fileName.empty() && activeDoc.buffer.GetLineCount() > 0) {
                 std::wstring fnLower = activeDoc.fileName;
                 for (auto& c : fnLower) c = static_cast<wchar_t>(towlower(c));
                 bool isConfigFile = (fnLower == L"local.properties" || fnLower == L".env" ||
                                      fnLower == L"package.json" || fnLower == L"tsconfig.json" ||
                                      fnLower == L"launch.json" || fnLower == L"settings.json");
                 if (isConfigFile) {
-                    float gearSz = config.ScaleF(16.0f);
-                    float gearX = canvasLeft + config.ScaleF(4.0f);
-                    float gearY = codeTopY + config.ScaleF(6.0f);
-                    m_gutterConfigGearBounds = D2D1::RectF(gearX, gearY, gearX + gearSz, gearY + gearSz);
-                    ID2D1Brush* gearBrush = theme.brushTextMuted ? theme.brushTextMuted.Get() : theme.brushTextSecondary.Get();
-                    if (gearBrush) {
-                        m_icons.DrawSettings(pRT, m_gutterConfigGearBounds, gearBrush, 1.2f);
+                    size_t targetLine = static_cast<size_t>(-1);
+                    size_t fallbackLine = static_cast<size_t>(-1);
+                    const size_t totalLines = activeDoc.buffer.GetLineCount();
+                    for (size_t li = 0; li < totalLines; ++li) {
+                        std::wstring ln = activeDoc.buffer.GetLine(li);
+                        size_t s = 0;
+                        while (s < ln.size() && (ln[s] == L' ' || ln[s] == L'\t')) ++s;
+                        if (s >= ln.size()) continue;
+                        if (fnLower == L"local.properties" || fnLower == L".env") {
+                            if (ln[s] == L'#' || ln[s] == L'!') continue;
+                            if (fallbackLine == static_cast<size_t>(-1)) fallbackLine = li;
+                            if (fnLower == L"local.properties") {
+                                if (ln.find(L"sdk.dir", s) != std::wstring::npos ||
+                                    ln.find(L"ndk.dir", s) != std::wstring::npos ||
+                                    ln.find(L".dir=", s) != std::wstring::npos) {
+                                    targetLine = li;
+                                    break;
+                                }
+                            } else if (ln.find(L'=', s) != std::wstring::npos) {
+                                targetLine = li;
+                                break;
+                            }
+                        } else {
+                            if (fallbackLine == static_cast<size_t>(-1)) fallbackLine = li;
+                            if ((fnLower == L"package.json" && (ln.find(L"\"dependencies\"") != std::wstring::npos || ln.find(L"\"scripts\"") != std::wstring::npos || ln.find(L"\"name\"") != std::wstring::npos)) ||
+                                (fnLower == L"tsconfig.json" && ln.find(L"\"compilerOptions\"") != std::wstring::npos)) {
+                                targetLine = li;
+                                break;
+                            }
+                        }
+                    }
+                    if (targetLine == static_cast<size_t>(-1)) targetLine = fallbackLine;
+                    if (targetLine != static_cast<size_t>(-1)) {
+                        const float lineH = config.ScaleF(std::round(config.fontSize * config.lineHeightMultiplier));
+                        const float lineY = codeTopY + config.ScaleF(6.0f) +
+                            static_cast<float>(static_cast<long long>(targetLine) - static_cast<long long>(activeDoc.scrollLine)) * lineH +
+                            activeDoc.smoothScrollOffsetPx;
+                        if (lineY + lineH > codeTopY && lineY < clientHeight) {
+                            float gearSz = config.ScaleF(16.0f);
+                            float gearX = canvasLeft + config.ScaleF(4.0f);
+                            float gearY = lineY + (lineH - gearSz) * 0.5f;
+                            m_gutterConfigGearBounds = D2D1::RectF(gearX, gearY, gearX + gearSz, gearY + gearSz);
+                            D2D1_RECT_F rcGearDraw = D2D1::RectF(gearX - config.ScaleF(2.5f), gearY - config.ScaleF(2.5f),
+                                                                  gearX + gearSz + config.ScaleF(2.5f), gearY + gearSz + config.ScaleF(2.5f));
+                            ID2D1Brush* gearBrush = theme.brushTextSecondary ? theme.brushTextSecondary.Get() : theme.brushTextMuted.Get();
+                            if (gearBrush) {
+                                m_icons.DrawSettings(pRT, rcGearDraw, gearBrush, 1.35f);
+                            }
+                        }
                     }
                 }
             }
@@ -2230,7 +2318,7 @@ void EditorCanvas::DrawTabDocumentIcon(ID2D1RenderTarget* pRT, Theme& theme, con
     } else if (doc.isFolderView) {
         auto setiInfo = theme.GetSetiIcon(title, true, isActive);
         if (theme.fontSeti && setiInfo.pBrush) {
-            pRT->DrawText(&setiInfo.glyph, 1, theme.fontSeti.Get(), iconBounds, setiInfo.pBrush);
+            pRT->DrawText(&setiInfo.glyph, 1, theme.GetIconFont(setiInfo), iconBounds, setiInfo.pBrush);
         } else {
             m_icons.DrawFileIcon(pRT, theme, iconBounds, isActive ? FileIconType::FolderOpen : FileIconType::Folder);
         }
@@ -2241,13 +2329,13 @@ void EditorCanvas::DrawTabDocumentIcon(ID2D1RenderTarget* pRT, Theme& theme, con
         } else {
             auto setiInfo = theme.GetSetiIcon(title, false, false);
             if (theme.fontSeti && setiInfo.pBrush) {
-                pRT->DrawText(&setiInfo.glyph, 1, theme.fontSeti.Get(), iconBounds, setiInfo.pBrush);
+                pRT->DrawText(&setiInfo.glyph, 1, theme.GetIconFont(setiInfo), iconBounds, setiInfo.pBrush);
             }
         }
     } else {
         auto setiInfo = theme.GetSetiIcon(title, false, false);
         if (theme.fontSeti && setiInfo.pBrush) {
-            pRT->DrawText(&setiInfo.glyph, 1, theme.fontSeti.Get(), iconBounds, setiInfo.pBrush);
+            pRT->DrawText(&setiInfo.glyph, 1, theme.GetIconFont(setiInfo), iconBounds, setiInfo.pBrush);
         } else {
             auto iconType = LucideIcons::GetIconTypeForPath(title, false, false);
             m_icons.DrawFileIcon(pRT, theme, iconBounds, iconType);
@@ -2992,6 +3080,26 @@ void EditorCanvas::RenderBreadcrumbs(ID2D1RenderTarget* pRT, Theme& theme, const
             curX += sepW;
         }
     }
+
+    if (isFocusedPane) {
+        for (int bi = 0; bi < 3; ++bi) m_mdModeBtns[bi] = {};
+    }
+}
+
+int EditorCanvas::HitTestMarkdownModeButton(POINT pt) const noexcept {
+    for (int i = 0; i < 3; ++i) {
+        const auto& r = m_mdModeBtns[i];
+        if (r.right > r.left && pt.x >= r.left && pt.x <= r.right && pt.y >= r.top && pt.y <= r.bottom) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+bool EditorCanvas::SetHoveredMarkdownModeButton(int btnIdx) noexcept {
+    if (m_hoveredMdModeBtn == btnIdx) return false;
+    m_hoveredMdModeBtn = btnIdx;
+    return true;
 }
 
 void EditorCanvas::DrawVenvTag(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfig& config,
@@ -7944,9 +8052,15 @@ void EditorCanvas::RenderCode(ID2D1RenderTarget* pRT, Theme& theme, const app::A
                 }
                 for (const auto& kv : diagSeverityByLine) {
                     if (kv.first >= totalLines) continue;
-                    ID2D1Brush* pErrBrush = (kv.second == 1) ?
-                        (theme.brushIconRed ? theme.brushIconRed.Get() : theme.brushCloseHoverBg.Get()) :
-                        (theme.brushIconOrange ? theme.brushIconOrange.Get() : theme.brushSyntaxNumber.Get());
+                    ID2D1Brush* pErrBrush = nullptr;
+                    if (kv.second == 1) {
+                        pErrBrush = theme.brushIconRed ? theme.brushIconRed.Get() : theme.brushCloseHoverBg.Get();
+                    } else if (kv.second == 2) {
+                        pErrBrush = theme.brushIconYellow ? theme.brushIconYellow.Get()
+                                  : (theme.brushCommentWarning ? theme.brushCommentWarning.Get() : theme.brushIconOrange.Get());
+                    } else {
+                        pErrBrush = theme.brushIconBlue ? theme.brushIconBlue.Get() : theme.brushBrandAccent.Get();
+                    }
                     float my = 0.0f;
                     if (lineToWindowY(kv.first, my)) {
                         pRT->FillRectangle(D2D1::RectF(doc.minimapTrack.left + 1.0f, my - 0.5f, doc.minimapTrack.right - 1.0f, my + (std::max)(microH + 1.5f, stepY)), pErrBrush);
@@ -9968,7 +10082,7 @@ void EditorCanvas::RenderFolderView(ID2D1RenderTarget* pRT, Theme& theme, const 
     {
         auto setiInfo = theme.GetSetiIcon(doc.fileName, true, true);
         if (theme.fontSeti && setiInfo.pBrush) {
-            pRT->DrawText(&setiInfo.glyph, 1, theme.fontSeti.Get(), rcHdrIcon, setiInfo.pBrush);
+            pRT->DrawText(&setiInfo.glyph, 1, theme.GetIconFont(setiInfo), rcHdrIcon, setiInfo.pBrush);
         } else {
             m_icons.DrawFileIcon(pRT, theme, rcHdrIcon, FileIconType::FolderOpen);
         }
@@ -10053,7 +10167,7 @@ void EditorCanvas::RenderFolderView(ID2D1RenderTarget* pRT, Theme& theme, const 
         if (item.isFolder) {
             auto setiInfo = theme.GetSetiIcon(item.isParentLink ? L"folder" : item.name, true, false);
             if (theme.fontSeti && setiInfo.pBrush) {
-                pRT->DrawText(&setiInfo.glyph, 1, theme.fontSeti.Get(), rcIcon, setiInfo.pBrush);
+                pRT->DrawText(&setiInfo.glyph, 1, theme.GetIconFont(setiInfo), rcIcon, setiInfo.pBrush);
             } else {
                 m_icons.DrawFileIcon(pRT, theme, rcIcon, FileIconType::Folder);
             }
@@ -10071,7 +10185,7 @@ void EditorCanvas::RenderFolderView(ID2D1RenderTarget* pRT, Theme& theme, const 
             } else {
                 auto setiInfo = theme.GetSetiIcon(item.name, false, false);
                 if (theme.fontSeti && setiInfo.pBrush) {
-                    pRT->DrawText(&setiInfo.glyph, 1, theme.fontSeti.Get(), rcIcon, setiInfo.pBrush);
+                    pRT->DrawText(&setiInfo.glyph, 1, theme.GetIconFont(setiInfo), rcIcon, setiInfo.pBrush);
                 } else {
                     auto iconType = LucideIcons::GetIconTypeForPath(item.name, false, false);
                     m_icons.DrawFileIcon(pRT, theme, rcIcon, iconType);
@@ -10080,7 +10194,7 @@ void EditorCanvas::RenderFolderView(ID2D1RenderTarget* pRT, Theme& theme, const 
         } else {
             auto setiInfo = theme.GetSetiIcon(item.name, false, false);
             if (theme.fontSeti && setiInfo.pBrush) {
-                pRT->DrawText(&setiInfo.glyph, 1, theme.fontSeti.Get(), rcIcon, setiInfo.pBrush);
+                pRT->DrawText(&setiInfo.glyph, 1, theme.GetIconFont(setiInfo), rcIcon, setiInfo.pBrush);
             } else {
                 auto iconType = LucideIcons::GetIconTypeForPath(item.name, false, false);
                 m_icons.DrawFileIcon(pRT, theme, rcIcon, iconType);
@@ -11172,7 +11286,7 @@ void EditorCanvas::RenderCourseView(ID2D1RenderTarget* pRT, Theme& theme, const 
     } else {
         auto seti = theme.GetSetiIcon(L"main.py", false, false);
         if (theme.fontSeti && seti.pBrush) {
-            pRT->DrawText(&seti.glyph, 1, theme.fontSeti.Get(), rcIcon, seti.pBrush);
+            pRT->DrawText(&seti.glyph, 1, theme.GetIconFont(seti), rcIcon, seti.pBrush);
         } else {
             m_icons.DrawFileIcon(pRT, theme, rcIcon, FileIconType::DefaultFile);
         }
@@ -11519,10 +11633,14 @@ void EditorCanvas::RenderMarkdownPreview(ID2D1RenderTarget* pRT, Theme& theme, c
                   theme.fontMenuItem ? theme.fontMenuItem.Get() : theme.fontBody.Get(),
                   rcTbTitle, theme.brushTextPrimary.Get());
 
-    // 2. Fetch Live Text (From open buffer in another split group if available, else disk)
+    // 2. Fetch Live Text (From current doc buffer if inline, or another split group, else disk)
     std::wstring markdownText;
     bool foundInBuffer = false;
-    if (m_pCurrentGroups) {
+    if (!doc.isSpecialView && doc.buffer.GetLineCount() > 0) {
+        markdownText = doc.buffer.GetText();
+        foundInBuffer = true;
+    }
+    if (!foundInBuffer && m_pCurrentGroups) {
         for (const auto& grp : *m_pCurrentGroups) {
             for (const auto& d : grp.docs) {
                 if (!d.isSpecialView && !d.filePath.empty() && !doc.filePath.empty()) {
@@ -13549,14 +13667,14 @@ void EditorCanvas::RenderAutocompletePopupPanel(
         } else if (item.kind == editor::CompletionKind::Folder) {
             auto setiInfo = theme.GetSetiIcon(item.label, true, false);
             if (theme.fontSeti && setiInfo.pBrush) {
-                pRT->DrawText(&setiInfo.glyph, 1, theme.fontSeti.Get(), rcIcon, setiInfo.pBrush);
+                pRT->DrawText(&setiInfo.glyph, 1, theme.GetIconFont(setiInfo), rcIcon, setiInfo.pBrush);
             } else {
                 icons.DrawFileIcon(pRT, theme, rcIcon, FileIconType::Folder);
             }
         } else if (item.kind == editor::CompletionKind::File) {
             auto setiInfo = theme.GetSetiIcon(item.label, false, false);
             if (theme.fontSeti && setiInfo.pBrush) {
-                pRT->DrawText(&setiInfo.glyph, 1, theme.fontSeti.Get(), rcIcon, setiInfo.pBrush);
+                pRT->DrawText(&setiInfo.glyph, 1, theme.GetIconFont(setiInfo), rcIcon, setiInfo.pBrush);
             } else {
                 auto fType = LucideIcons::GetIconTypeForPath(item.label, false, false);
                 icons.DrawFileIcon(pRT, theme, rcIcon, fType);
@@ -13566,7 +13684,7 @@ void EditorCanvas::RenderAutocompletePopupPanel(
             // CSS-sourced class: draw the official Seti CSS file icon instead of a letter badge
             auto setiInfo = theme.GetSetiIcon(L"style.css", false, false);
             if (theme.fontSeti && setiInfo.pBrush) {
-                pRT->DrawText(&setiInfo.glyph, 1, theme.fontSeti.Get(), rcIcon, setiInfo.pBrush);
+                pRT->DrawText(&setiInfo.glyph, 1, theme.GetIconFont(setiInfo), rcIcon, setiInfo.pBrush);
             } else {
                 icons.DrawFileIcon(pRT, theme, rcIcon, FileIconType::Css);
             }

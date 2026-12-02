@@ -170,6 +170,94 @@ std::wstring DiagnosticSuppressHelper::BuildSuppressLine(
     return indent + L"// ignore: " + cleanCode;
 }
 
+namespace {
+
+bool LineMatchesSuppressDirective(const std::wstring& rawLine, bool isPrevLine, const std::wstring& cleanCodeLow) {
+    const std::wstring low = ToLowerW(TrimW(rawLine));
+    if (low.empty()) return false;
+
+    auto matchesCodeOrBare = [&](const std::wstring& directive) -> bool {
+        size_t pos = low.find(directive);
+        if (pos == std::wstring::npos) return false;
+        if (cleanCodeLow.empty()) return true;
+        // Extract trailing text after directive; if bare (only comment end or whitespace), it suppresses any rule
+        std::wstring tail = low.substr(pos + directive.size());
+        // Strip trailing comment closers
+        size_t endCmt = tail.find(L"*/");
+        if (endCmt != std::wstring::npos) tail = tail.substr(0, endCmt);
+        tail = TrimW(tail);
+        if (tail.empty() || tail == L"suppressed") return true;
+        return tail.find(cleanCodeLow) != std::wstring::npos;
+    };
+
+    if (isPrevLine) {
+        if (matchesCodeOrBare(L"stylelint-disable-next-line")) return true;
+        if (matchesCodeOrBare(L"eslint-disable-next-line")) return true;
+        if (matchesCodeOrBare(L"@ts-expect-error")) return true;
+        if (matchesCodeOrBare(L"@ts-ignore")) return true;
+        if (matchesCodeOrBare(L"@phpstan-ignore-next-line")) return true;
+        if (matchesCodeOrBare(L"@phpstan-ignore")) return true;
+        if (matchesCodeOrBare(L"# noqa")) return true;
+        if (matchesCodeOrBare(L"# type: ignore")) return true;
+        if (matchesCodeOrBare(L"// nolint") || matchesCodeOrBare(L"/* nolint")) return true;
+        if (matchesCodeOrBare(L"// ignore:")) return true;
+        return false;
+    }
+
+    // Inline suppressions on the target line itself
+    if (matchesCodeOrBare(L"stylelint-disable-line")) return true;
+    if (matchesCodeOrBare(L"eslint-disable-line")) return true;
+    if (matchesCodeOrBare(L"// @ts-expect-error") || matchesCodeOrBare(L"// @ts-ignore")) return true;
+    if (matchesCodeOrBare(L"# noqa") || matchesCodeOrBare(L"# type: ignore")) return true;
+    if (matchesCodeOrBare(L"// nolint") || matchesCodeOrBare(L"/* nolint")) return true;
+    if (matchesCodeOrBare(L"// ignore:")) return true;
+    return false;
+}
+
+bool IsPureSuppressCommentLine(const std::wstring& rawLine) {
+    const std::wstring t = ToLowerW(TrimW(rawLine));
+    if (t.empty()) return false;
+    if (t.rfind(L"//", 0) != 0 && t.rfind(L"/*", 0) != 0 && t.rfind(L"#", 0) != 0) return false;
+    return LineMatchesSuppressDirective(t, true, L"");
+}
+
+} // namespace
+
+bool DiagnosticSuppressHelper::IsDiagnosticSuppressed(
+    const Buffer& buffer,
+    size_t line,
+    const std::wstring& code,
+    const std::wstring& /*message*/) {
+    if (line >= buffer.GetLineCount()) return false;
+    const std::wstring cleanCodeLow = ToLowerW(TrimW(code));
+
+    if (LineMatchesSuppressDirective(buffer.GetLine(line), false, cleanCodeLow)) {
+        return true;
+    }
+
+    // Walk up through consecutive suppression comment lines immediately preceding `line`
+    size_t checkLine = line;
+    int maxLookback = 5;
+    while (checkLine > 0 && maxLookback-- > 0) {
+        --checkLine;
+        const std::wstring& prev = buffer.GetLine(checkLine);
+        if (LineMatchesSuppressDirective(prev, true, cleanCodeLow)) {
+            return true;
+        }
+        if (!IsPureSuppressCommentLine(prev)) {
+            break;
+        }
+    }
+    return false;
+}
+
+bool DiagnosticSuppressHelper::HasSuppressCommentAboveOrInline(
+    const Buffer& buffer,
+    size_t line,
+    const std::wstring& code) {
+    return IsDiagnosticSuppressed(buffer, line, code, L"");
+}
+
 // =============================================================================
 // #8 CssTokenIndexEngine
 // =============================================================================

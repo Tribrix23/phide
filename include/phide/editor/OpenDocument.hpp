@@ -1457,6 +1457,7 @@ struct OpenDocument {
     bool isImageView = false;           ///< True if this document is displaying a picture/image file
     bool isFontView = false;            ///< True if this document is displaying a font asset (.ttf/.otf/.woff/.woff2)
     bool svgSplitPreview = false;       ///< True if .svg file displays live Direct2D preview side-by-side with XML
+    int markdownViewMode = 0;           ///< Markdown view mode: 0 = Code only, 1 = Split (Code + Preview), 2 = Preview only
     Microsoft::WRL::ComPtr<ID2D1Bitmap> pImageBitmap; ///< Decoded Direct2D bitmap
     ID2D1RenderTarget* pImageBitmapRT = nullptr;      ///< Render target owning pImageBitmap (for safe multi-window domain invalidation)
     UINT imageWidth = 0;                ///< Pixel width of the decoded image

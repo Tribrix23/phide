@@ -295,11 +295,13 @@ public:
     ComPtr<ID2D1SolidColorBrush> brushSetiFolder;    ///< Folder Closed (#7998B5)
     ComPtr<ID2D1SolidColorBrush> brushSetiFolderOpen;///< Folder Open (#8CAECF)
     ComPtr<ID2D1SolidColorBrush> brushSetiDefault;   ///< Default Document (#9E9E9E)
+    ComPtr<ID2D1SolidColorBrush> brushSetiAndroid;   ///< Android (#3DDC84)
 
     // DirectWrite Text Formats and Factory
     ComPtr<IDWriteFactory> dwriteFactory;
     ComPtr<IDWriteFontCollection1> customFontCollection; ///< Process font collection for Seti font
     ComPtr<IDWriteTextFormat> fontSeti;          ///< 14.5px Centered Seti UI icon font format
+    ComPtr<IDWriteTextFormat> fontFaBrands;      ///< Centered Font Awesome 6 Brands icon font format
     ComPtr<IDWriteTextFormat> fontTitle;         ///< 12px Semi-bold for title
     ComPtr<IDWriteTextFormat> fontMenu;          ///< 12px Regular for top menus
     ComPtr<IDWriteTextFormat> fontMenuItem;      ///< 12px Regular Left-aligned for dropdown items
@@ -327,7 +329,12 @@ public:
     struct SetiIconInfo {
         wchar_t glyph = 0xE023;
         ID2D1Brush* pBrush = nullptr;
+        IDWriteTextFormat* pFont = nullptr; ///< Optional override font (defaults to fontSeti when null)
     };
+
+    [[nodiscard]] IDWriteTextFormat* GetIconFont(const SetiIconInfo& info) const {
+        return info.pFont ? info.pFont : fontSeti.Get();
+    }
 
     /**
      * @brief Maps a filename and folder state to an authentic Seti UI icon glyph & brand brush.

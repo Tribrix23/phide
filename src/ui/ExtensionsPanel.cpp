@@ -1821,14 +1821,53 @@ void ExtensionsPanel::LoadAssetImages(ID2D1RenderTarget* pRT) {
     }
 }
 
+static Microsoft::WRL::ComPtr<ID2D1PathGeometry> CreateRightRoundedRectGeometry(
+    ID2D1RenderTarget* pRT, const D2D1_RECT_F& rc, float topRightR, float bottomRightR) {
+    if (!pRT || (topRightR <= 0.0f && bottomRightR <= 0.0f)) return nullptr;
+    Microsoft::WRL::ComPtr<ID2D1Factory> pFactory;
+    pRT->GetFactory(&pFactory);
+    Microsoft::WRL::ComPtr<ID2D1PathGeometry> pPath;
+    Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
+    if (!pFactory || FAILED(pFactory->CreatePathGeometry(&pPath)) || FAILED(pPath->Open(&sink))) {
+        return nullptr;
+    }
+    const float maxR = (std::min)((rc.right - rc.left) * 0.5f, (rc.bottom - rc.top) * 0.5f);
+    const float tr = (maxR > 0.0f) ? (std::min)(topRightR, maxR) : 0.0f;
+    const float br = (maxR > 0.0f) ? (std::min)(bottomRightR, maxR) : 0.0f;
+
+    sink->BeginFigure(D2D1::Point2F(rc.left, rc.top), D2D1_FIGURE_BEGIN_FILLED);
+    sink->AddLine(D2D1::Point2F(rc.right - tr, rc.top));
+    if (tr > 0.0f) {
+        D2D1_ARC_SEGMENT trArc{ D2D1::Point2F(rc.right, rc.top + tr), D2D1::SizeF(tr, tr), 0.0f,
+                                D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL };
+        sink->AddArc(trArc);
+    }
+    sink->AddLine(D2D1::Point2F(rc.right, rc.bottom - br));
+    if (br > 0.0f) {
+        D2D1_ARC_SEGMENT brArc{ D2D1::Point2F(rc.right - br, rc.bottom), D2D1::SizeF(br, br), 0.0f,
+                                D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL };
+        sink->AddArc(brArc);
+    }
+    sink->AddLine(D2D1::Point2F(rc.left, rc.bottom));
+    sink->AddLine(D2D1::Point2F(rc.left, rc.top));
+    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+    sink->Close();
+    return pPath;
+}
+
 void ExtensionsPanel::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfig& config,
-                             float x, float y, float w, float h) {
+                             float x, float y, float w, float h, bool roundBottomRight) {
     if (!m_isOpen || w <= 0.0f || h <= 0.0f) return;
 
     m_panelBounds = D2D1::RectF(x, y, x + w, y + h);
     LoadAssetImages(pRT);
 
-    pRT->PushAxisAlignedClip(m_panelBounds, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    auto pClipGeo = CreateRightRoundedRectGeometry(pRT, m_panelBounds, config.ScaleF(14.0f), roundBottomRight ? config.ScaleF(8.0f) : 0.0f);
+    if (pClipGeo) {
+        pRT->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), pClipGeo.Get()), nullptr);
+    } else {
+        pRT->PushAxisAlignedClip(m_panelBounds, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    }
 
     // 1. Panel Background
     D2D1_COLOR_F bgColor = theme.IsDarkMode() ? D2D1::ColorF(0.09f, 0.09f, 0.10f, 1.0f) : D2D1::ColorF(0.96f, 0.96f, 0.97f, 1.0f);
@@ -1853,7 +1892,11 @@ void ExtensionsPanel::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::Ap
     // Modern Processes HUD card (Image 2 & Image 3)
     RenderProcessesCard(pRT, theme, config, x, y, w, h);
 
-    pRT->PopAxisAlignedClip();
+    if (pClipGeo) {
+        pRT->PopLayer();
+    } else {
+        pRT->PopAxisAlignedClip();
+    }
 }
 
 void ExtensionsPanel::RenderProcessesCard(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfig& config, float x, float y, float w, float h) {

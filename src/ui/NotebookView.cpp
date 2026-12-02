@@ -10,6 +10,8 @@
 #include <commdlg.h>
 #include <shellapi.h>
 #include <winhttp.h>
+#include "WebView2.h"
+#include <wrl/event.h>
 #include <filesystem>
 #include <fstream>
 #include <chrono>
@@ -864,6 +866,13 @@ NotebookView::~NotebookView() {
 }
 
 void NotebookView::DiscardDeviceResources() {
+    HideWebViews();
+    for (auto& kv : m_htmlWebViews) {
+        if (kv.second && kv.second->controller) {
+            kv.second->controller->Close();
+        }
+    }
+    m_htmlWebViews.clear();
     m_cachedNbRT = nullptr;
     m_bitmapLru.clear();
     m_bitmapIndex.clear();
@@ -895,6 +904,231 @@ void NotebookView::DiscardDeviceResources() {
     m_fmtNbMdBold.Reset();
     m_fmtNbMdItalic.Reset();
     m_fmtNbMonoSmall.Reset();
+}
+
+void NotebookView::HideWebViews() {
+    for (auto& kv : m_htmlWebViews) {
+        if (kv.second && kv.second->controller && kv.second->visible) {
+            kv.second->controller->put_IsVisible(FALSE);
+            kv.second->visible = false;
+        }
+    }
+}
+
+std::string NotebookView::WrapHtmlForNotebook(uint64_t htmlId, const std::string& rawHtml, bool isDarkTheme) const {
+    (void)isDarkTheme;
+    // Use clean light canvas like Google Colab / Jupyter so external CSS, quizzes, and plots never render white-on-white
+    const char* bg = "#ffffff";
+    const char* fg = "#1f2328";
+    const char* border = "rgba(0,0,0,0.14)";
+    std::ostringstream ss;
+    ss << "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
+       << "<style>"
+       << "html,body{margin:0;padding:8px 10px;background:" << bg << ";color:" << fg
+       << ";font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:13.5px;line-height:1.48;overflow-x:auto;box-sizing:border-box;}"
+       << "table{border-collapse:collapse;font-size:12.5px;margin:4px 0;}"
+       << "th,td{border:1px solid " << border << ";padding:4px 8px;text-align:left;}"
+       << "th{font-weight:600;background:rgba(0,0,0,0.04);}"
+       << "a{color:#0969da;}"
+       << "img{max-width:100%;height:auto;}"
+       << "</style></head><body>"
+       << rawHtml
+       << "<script>"
+       << "(function(){"
+       << "var id=" << htmlId << ";"
+       << "var lastH=0;"
+       << "function sendH(){"
+       << "  var h=Math.max(document.documentElement.scrollHeight||0,document.body?document.body.scrollHeight:0);"
+       << "  if(h>0 && Math.abs(h-lastH)>=2){lastH=h;if(window.chrome&&window.chrome.webview){window.chrome.webview.postMessage('PHIDE_H:'+id+':'+h);}}"
+       << "}"
+       << "window.addEventListener('wheel',function(e){"
+       << "  var el=document.scrollingElement||document.documentElement;"
+       << "  var atTop=(el.scrollTop<=0 && e.deltaY<0);"
+       << "  var atBot=(el.scrollTop+el.clientHeight>=el.scrollHeight-1 && e.deltaY>0);"
+       << "  var noScroll=(el.scrollHeight<=el.clientHeight+1);"
+       << "  if(noScroll||atTop||atBot){"
+       << "    e.preventDefault();"
+       << "    if(window.chrome&&window.chrome.webview){window.chrome.webview.postMessage('PHIDE_WHEEL:'+e.deltaY);}"
+       << "  }"
+       << "},{passive:false});"
+       << "if(typeof ResizeObserver!=='undefined'){new ResizeObserver(sendH).observe(document.documentElement);}"
+       << "window.addEventListener('load',function(){setTimeout(sendH,40);setTimeout(sendH,250);});"
+       << "setTimeout(sendH,10);"
+       << "})();"
+       << "</script></body></html>";
+    return ss.str();
+}
+
+void NotebookView::EnsureHtmlWebViewForOutput(uint64_t htmlId, const std::string& htmlUtf8,
+                                              const std::wstring& baseDir, const D2D1_RECT_F& bounds, bool isDarkTheme) {
+    if (!m_hostHwnd || !IsWindow(m_hostHwnd) || htmlId == 0) return;
+
+    auto& slot = m_htmlWebViews[htmlId];
+    if (!slot) {
+        slot = std::make_unique<HtmlOutputWebView>();
+        slot->htmlId = htmlId;
+    }
+    HtmlOutputWebView* wv = slot.get();
+    wv->lastBounds = bounds;
+    wv->pendingHtml = htmlUtf8;
+    wv->pendingBaseDir = baseDir;
+
+    RECT rcWin{
+        static_cast<LONG>(std::lround(bounds.left)),
+        static_cast<LONG>(std::lround(bounds.top)),
+        static_cast<LONG>(std::lround(bounds.right)),
+        static_cast<LONG>(std::lround(bounds.bottom))
+    };
+
+    if (wv->ready && wv->controller && wv->webView) {
+        if (!EqualRect(&wv->lastWinRect, &rcWin)) {
+            wv->lastWinRect = rcWin;
+            wv->controller->put_Bounds(rcWin);
+        }
+        if (!wv->visible) {
+            wv->controller->put_IsVisible(TRUE);
+            wv->visible = true;
+        }
+        if (wv->loadedHtml != htmlUtf8 || wv->loadedDark != isDarkTheme) {
+            wv->loadedHtml = htmlUtf8;
+            wv->loadedDark = isDarkTheme;
+            if (!baseDir.empty()) {
+                Microsoft::WRL::ComPtr<ICoreWebView2_3> wv3;
+                if (SUCCEEDED(wv->webView.As(&wv3)) && wv3) {
+                    wv3->SetVirtualHostNameToFolderMapping(L"phide.local", baseDir.c_str(), COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW);
+                }
+            }
+            std::wstring wrappedW = NbUtf8ToWide(WrapHtmlForNotebook(htmlId, htmlUtf8, isDarkTheme));
+            wv->webView->NavigateToString(wrappedW.c_str());
+        }
+        return;
+    }
+
+    if (wv->creating) return;
+
+    auto createControllerForSlot = [this, htmlId, isDarkTheme](ICoreWebView2Environment* env) {
+        auto it = m_htmlWebViews.find(htmlId);
+        if (!env || it == m_htmlWebViews.end() || !it->second || !m_hostHwnd || !IsWindow(m_hostHwnd)) return;
+        HtmlOutputWebView* wvPtr = it->second.get();
+        if (wvPtr->creating || wvPtr->ready) return;
+        wvPtr->creating = true;
+
+        env->CreateCoreWebView2Controller(m_hostHwnd,
+            Microsoft::WRL::Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+                [this, htmlId, isDarkTheme](HRESULT res, ICoreWebView2Controller* controller) -> HRESULT {
+                    auto it2 = m_htmlWebViews.find(htmlId);
+                    if (it2 == m_htmlWebViews.end() || !it2->second) return S_OK;
+                    HtmlOutputWebView* slotPtr = it2->second.get();
+                    slotPtr->creating = false;
+                    if (FAILED(res) || !controller || m_isDestroying.load()) return res;
+
+                    slotPtr->controller = controller;
+                    slotPtr->controller->get_CoreWebView2(&slotPtr->webView);
+                    slotPtr->ready = true;
+
+                    Microsoft::WRL::ComPtr<ICoreWebView2Settings> settings;
+                    if (slotPtr->webView && SUCCEEDED(slotPtr->webView->get_Settings(&settings)) && settings) {
+                        settings->put_AreDevToolsEnabled(FALSE);
+                        settings->put_IsStatusBarEnabled(FALSE);
+                        settings->put_AreDefaultContextMenusEnabled(TRUE);
+                    }
+
+                    if (slotPtr->webView) {
+                        EventRegistrationToken msgTok{};
+                        slotPtr->webView->add_WebMessageReceived(
+                            Microsoft::WRL::Callback<ICoreWebView2WebMessageReceivedEventHandler>(
+                                [this](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
+                                    if (!args || m_isDestroying.load()) return S_OK;
+                                    LPWSTR rawMsg = nullptr;
+                                    if (SUCCEEDED(args->TryGetWebMessageAsString(&rawMsg)) && rawMsg) {
+                                        std::wstring msg(rawMsg);
+                                        CoTaskMemFree(rawMsg);
+                                        if (msg.rfind(L"PHIDE_H:", 0) == 0) {
+                                            size_t c2 = msg.find(L':', 8);
+                                            if (c2 != std::wstring::npos) {
+                                                try {
+                                                    uint64_t id = std::stoull(msg.substr(8, c2 - 8));
+                                                    float h = std::stof(msg.substr(c2 + 1));
+                                                    auto itW = m_htmlWebViews.find(id);
+                                                    if (itW != m_htmlWebViews.end() && itW->second) {
+                                                        float clamped = (std::clamp)(h + 10.0f, 40.0f, 860.0f);
+                                                        if (std::abs(itW->second->measuredHeight - clamped) >= 2.0f) {
+                                                            itW->second->measuredHeight = clamped;
+                                                            if (m_hostHwnd && IsWindow(m_hostHwnd)) {
+                                                                InvalidateRect(m_hostHwnd, nullptr, FALSE);
+                                                            }
+                                                        }
+                                                    }
+                                                } catch (...) {}
+                                            }
+                                        } else if (msg.rfind(L"PHIDE_WHEEL:", 0) == 0) {
+                                            try {
+                                                float dy = std::stof(msg.substr(12));
+                                                m_pendingWheelDelta += (dy * 0.65f);
+                                                if (m_hostHwnd && IsWindow(m_hostHwnd)) {
+                                                    InvalidateRect(m_hostHwnd, nullptr, FALSE);
+                                                }
+                                            } catch (...) {}
+                                        }
+                                    }
+                                    return S_OK;
+                                }).Get(),
+                            &msgTok);
+
+                        if (!slotPtr->pendingBaseDir.empty()) {
+                            Microsoft::WRL::ComPtr<ICoreWebView2_3> wv3;
+                            if (SUCCEEDED(slotPtr->webView.As(&wv3)) && wv3) {
+                                wv3->SetVirtualHostNameToFolderMapping(L"phide.local", slotPtr->pendingBaseDir.c_str(), COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW);
+                            }
+                        }
+                    }
+
+                    RECT rcInit{
+                        static_cast<LONG>(std::lround(slotPtr->lastBounds.left)),
+                        static_cast<LONG>(std::lround(slotPtr->lastBounds.top)),
+                        static_cast<LONG>(std::lround(slotPtr->lastBounds.right)),
+                        static_cast<LONG>(std::lround(slotPtr->lastBounds.bottom))
+                    };
+                    slotPtr->controller->put_Bounds(rcInit);
+                    slotPtr->controller->put_IsVisible(TRUE);
+                    slotPtr->visible = true;
+
+                    if (slotPtr->webView && !slotPtr->pendingHtml.empty()) {
+                        slotPtr->loadedHtml = slotPtr->pendingHtml;
+                        slotPtr->loadedDark = isDarkTheme;
+                        std::wstring wrappedW = NbUtf8ToWide(WrapHtmlForNotebook(htmlId, slotPtr->pendingHtml, isDarkTheme));
+                        slotPtr->webView->NavigateToString(wrappedW.c_str());
+                    }
+                    return S_OK;
+                }).Get());
+    };
+
+    if (m_htmlWebEnv) {
+        createControllerForSlot(m_htmlWebEnv.Get());
+        return;
+    }
+
+    if (m_htmlWebEnvInitializing) return;
+    m_htmlWebEnvInitializing = true;
+
+    wchar_t localAppData[MAX_PATH]{};
+    GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH);
+    std::wstring userDataFolder = std::wstring(localAppData) + L"\\phide\\WebView2Data";
+    std::error_code ec;
+    std::filesystem::create_directories(userDataFolder, ec);
+
+    CreateCoreWebView2EnvironmentWithOptions(
+        nullptr, userDataFolder.c_str(), nullptr,
+        Microsoft::WRL::Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
+            [this](HRESULT result, ICoreWebView2Environment* env) -> HRESULT {
+                m_htmlWebEnvInitializing = false;
+                if (FAILED(result) || !env || m_isDestroying.load()) return result;
+                m_htmlWebEnv = env;
+                if (m_hostHwnd && IsWindow(m_hostHwnd)) {
+                    InvalidateRect(m_hostHwnd, nullptr, FALSE);
+                }
+                return S_OK;
+            }).Get());
 }
 
 void NotebookView::EnsureNbTextFormats(Theme& theme, const app::AppConfig& config) {
@@ -2272,14 +2506,194 @@ void AppendMdSpanRange(const std::wstring& text, size_t start, size_t end,
         }
     };
 
+    auto extractHtmlAttr = [](const std::wstring& tag, const wchar_t* attrName) -> std::wstring {
+        std::wstring lowTag = tag;
+        for (auto& c : lowTag) c = static_cast<wchar_t>(towlower(c));
+        std::wstring key = std::wstring(attrName) + L"=";
+        size_t pos = lowTag.find(key);
+        if (pos == std::wstring::npos) return L"";
+        pos += key.size();
+        while (pos < tag.size() && iswspace(tag[pos])) ++pos;
+        if (pos >= tag.size()) return L"";
+        wchar_t q = tag[pos];
+        if (q == L'"' || q == L'\'') {
+            size_t closeQ = tag.find(q, pos + 1);
+            if (closeQ != std::wstring::npos) return tag.substr(pos + 1, closeQ - (pos + 1));
+        } else {
+            size_t endA = pos;
+            while (endA < tag.size() && !iswspace(tag[endA]) && tag[endA] != L'>') ++endA;
+            return tag.substr(pos, endA - pos);
+        }
+        return L"";
+    };
+
     for (size_t i = start; i < end;) {
         // Escaped character
         if (text[i] == L'\\' && i + 1 < end &&
             (text[i + 1] == L'*' || text[i + 1] == L'$' || text[i + 1] == L'_' ||
-             text[i + 1] == L'`' || text[i + 1] == L'[' || text[i + 1] == L']' || text[i + 1] == L'\\')) {
+             text[i + 1] == L'`' || text[i + 1] == L'[' || text[i + 1] == L']' ||
+             text[i + 1] == L'<' || text[i + 1] == L'>' || text[i + 1] == L'\\')) {
             pushStyledChar(text[i + 1]);
             i += 2;
             continue;
+        }
+
+        // 0. HTML entities (&nbsp;, &amp;, &lt;, &gt;, &quot;, &#NNN;, &#xHHH;)
+        if (text[i] == L'&') {
+            size_t semi = text.find(L';', i + 1);
+            if (semi != std::wstring::npos && semi < end && semi - i <= 10) {
+                std::wstring ent = text.substr(i + 1, semi - (i + 1));
+                wchar_t decoded = 0;
+                if (ent == L"nbsp") decoded = L' ';
+                else if (ent == L"amp") decoded = L'&';
+                else if (ent == L"lt") decoded = L'<';
+                else if (ent == L"gt") decoded = L'>';
+                else if (ent == L"quot") decoded = L'"';
+                else if (ent == L"apos" || ent == L"#39") decoded = L'\'';
+                else if (ent == L"mdash") decoded = L'\u2014';
+                else if (ent == L"ndash") decoded = L'\u2013';
+                else if (ent == L"times") decoded = L'\u00D7';
+                else if (ent.size() >= 2 && ent[0] == L'#') {
+                    try {
+                        unsigned long cp = (ent[1] == L'x' || ent[1] == L'X')
+                            ? std::stoul(ent.substr(2), nullptr, 16)
+                            : std::stoul(ent.substr(1), nullptr, 10);
+                        if (cp > 0 && cp < 0x10000) decoded = static_cast<wchar_t>(cp);
+                    } catch (...) {}
+                }
+                if (decoded != 0) {
+                    pushStyledChar(decoded);
+                    i = semi + 1;
+                    continue;
+                }
+            }
+        }
+
+        // 0b. HTML comments <!-- ... --> and inline/block HTML tags <tag ...>
+        if (text[i] == L'<') {
+            if (i + 3 < end && text.compare(i, 4, L"<!--") == 0) {
+                size_t endC = text.find(L"-->", i + 4);
+                i = (endC != std::wstring::npos && endC < end) ? (endC + 3) : end;
+                continue;
+            }
+            size_t gt = std::wstring::npos;
+            wchar_t inQ = 0;
+            for (size_t k = i + 1; k < end; ++k) {
+                if (inQ) {
+                    if (text[k] == inQ) inQ = 0;
+                } else {
+                    if (text[k] == L'"' || text[k] == L'\'') inQ = text[k];
+                    else if (text[k] == L'>') { gt = k; break; }
+                }
+            }
+            if (gt != std::wstring::npos && gt > i + 1 && (iswalpha(text[i + 1]) || text[i + 1] == L'/')) {
+                std::wstring tagContent = text.substr(i + 1, gt - (i + 1));
+                bool isClosing = (!tagContent.empty() && tagContent[0] == L'/');
+                size_t nameStart = isClosing ? 1 : 0;
+                while (nameStart < tagContent.size() && iswspace(tagContent[nameStart])) ++nameStart;
+                size_t nameEnd = nameStart;
+                while (nameEnd < tagContent.size() && (iswalnum(tagContent[nameEnd]) || tagContent[nameEnd] == L'-')) ++nameEnd;
+                std::wstring tagName = tagContent.substr(nameStart, nameEnd - nameStart);
+                for (auto& c : tagName) c = static_cast<wchar_t>(towlower(c));
+
+                auto findClosingTag = [&](const std::wstring& targetTag) -> std::pair<size_t, size_t> {
+                    std::wstring needle = L"</" + targetTag;
+                    size_t searchPos = gt + 1;
+                    while (searchPos < end) {
+                        size_t p = text.find(L'<', searchPos);
+                        if (p == std::wstring::npos || p >= end) break;
+                        if (p + needle.size() < end && _wcsnicmp(text.c_str() + p, needle.c_str(), needle.size()) == 0) {
+                            size_t closeGt = text.find(L'>', p + needle.size());
+                            if (closeGt != std::wstring::npos && closeGt < end) {
+                                return { p, closeGt + 1 };
+                            }
+                        }
+                        searchPos = p + 1;
+                    }
+                    return { std::wstring::npos, std::wstring::npos };
+                };
+
+                if (!isClosing && tagName == L"br") {
+                    pushStyledChar(L'\n');
+                    i = gt + 1;
+                    continue;
+                }
+                if (!isClosing && tagName == L"img") {
+                    std::wstring src = extractHtmlAttr(tagContent, L"src");
+                    std::wstring alt = extractHtmlAttr(tagContent, L"alt");
+                    if (!src.empty()) {
+                        outImages.push_back({ std::move(alt), UnwrapImageSearchUrl(src) });
+                    }
+                    i = gt + 1;
+                    continue;
+                }
+                if (!isClosing && tagName == L"a") {
+                    auto [cStart, cEnd] = findClosingTag(L"a");
+                    if (cStart != std::wstring::npos) {
+                        std::wstring href = extractHtmlAttr(tagContent, L"href");
+                        MdInheritedStyle linkStyle = style;
+                        if (!href.empty()) {
+                            linkStyle.link = true;
+                            linkStyle.url = TrimMdTarget(href);
+                        }
+                        AppendMdSpanRange(text, gt + 1, cStart, linkStyle, outClean, outSpans, outImages);
+                        i = cEnd;
+                        continue;
+                    }
+                }
+                if (!isClosing && (tagName == L"b" || tagName == L"strong")) {
+                    auto [cStart, cEnd] = findClosingTag(tagName);
+                    if (cStart != std::wstring::npos) {
+                        MdInheritedStyle bStyle = style;
+                        bStyle.bold = true;
+                        AppendMdSpanRange(text, gt + 1, cStart, bStyle, outClean, outSpans, outImages);
+                        i = cEnd;
+                        continue;
+                    }
+                }
+                if (!isClosing && (tagName == L"i" || tagName == L"em")) {
+                    auto [cStart, cEnd] = findClosingTag(tagName);
+                    if (cStart != std::wstring::npos) {
+                        MdInheritedStyle iStyle = style;
+                        iStyle.italic = true;
+                        AppendMdSpanRange(text, gt + 1, cStart, iStyle, outClean, outSpans, outImages);
+                        i = cEnd;
+                        continue;
+                    }
+                }
+                if (!isClosing && tagName == L"code") {
+                    auto [cStart, cEnd] = findClosingTag(L"code");
+                    if (cStart != std::wstring::npos) {
+                        std::wstring codeBody = text.substr(gt + 1, cStart - (gt + 1));
+                        UINT32 st = static_cast<UINT32>(outClean.size());
+                        outClean += codeBody;
+                        outSpans.push_back({ { st, static_cast<UINT32>(codeBody.size()) },
+                                             style.bold, style.italic, true, style.link, false, false, style.url });
+                        i = cEnd;
+                        continue;
+                    }
+                }
+                if (!isClosing && (tagName == L"sup" || tagName == L"sub")) {
+                    auto [cStart, cEnd] = findClosingTag(tagName);
+                    if (cStart != std::wstring::npos) {
+                        std::wstring body = text.substr(gt + 1, cStart - (gt + 1));
+                        UINT32 st = static_cast<UINT32>(outClean.size());
+                        outClean += body;
+                        outSpans.push_back({ { st, static_cast<UINT32>(body.size()) },
+                                             style.bold, style.italic, false, style.link, true, true, style.url });
+                        i = cEnd;
+                        continue;
+                    }
+                }
+                if (isClosing && (tagName == L"td" || tagName == L"th")) {
+                    pushStyledChar(L' ');
+                    pushStyledChar(L'|');
+                    pushStyledChar(L' ');
+                }
+                // Strip any other recognized HTML tag cleanly
+                i = gt + 1;
+                continue;
+            }
         }
 
         // 1. Inline code span (`...` or ``...``) takes precedence over *, $, _
@@ -2778,7 +3192,8 @@ float NotebookView::MeasureRenderedMarkdownHeight(Theme& theme, const editor::Op
             displayMathBuf += text;
             continue;
         }
-        if (text.compare(0, 3, L"---") == 0 || text.compare(0, 3, L"***") == 0) {
+        if (text.compare(0, 3, L"---") == 0 || text.compare(0, 3, L"***") == 0 ||
+            _wcsnicmp(text.c_str(), L"<hr", 3) == 0) {
             totalH += config.ScaleF(16.0f);
             continue;
         }
@@ -2790,7 +3205,18 @@ float NotebookView::MeasureRenderedMarkdownHeight(Theme& theme, const editor::Op
         size_t numDigits = 0;
         while (numDigits < text.size() && iswdigit(text[numDigits])) ++numDigits;
 
-        if (text.compare(0, 3, L"###") == 0) {
+        if (_wcsnicmp(text.c_str(), L"<h1", 3) == 0) {
+            fontSize = config.ScaleF(21.0f);
+            isHeading = true;
+        } else if (_wcsnicmp(text.c_str(), L"<h2", 3) == 0) {
+            fontSize = config.ScaleF(17.5f);
+            isHeading = true;
+        } else if (_wcsnicmp(text.c_str(), L"<h3", 3) == 0 || _wcsnicmp(text.c_str(), L"<h4", 3) == 0) {
+            fontSize = config.ScaleF(15.0f);
+            isHeading = true;
+        } else if (_wcsnicmp(text.c_str(), L"<li", 3) == 0) {
+            indentX = config.ScaleF(20.0f);
+        } else if (text.compare(0, 3, L"###") == 0) {
             text = text.substr(3);
             while (!text.empty() && text.front() == L' ') text.erase(text.begin());
             fontSize = config.ScaleF(15.0f);
@@ -2994,13 +3420,26 @@ void NotebookView::RenderMarkdownPreview(ID2D1RenderTarget* pRT, Theme& theme, c
         size_t numDigits = 0;
         while (numDigits < text.size() && iswdigit(text[numDigits])) ++numDigits;
 
-        if (text.compare(0, 3, L"---") == 0 || text.compare(0, 3, L"***") == 0) {
+        if (text.compare(0, 3, L"---") == 0 || text.compare(0, 3, L"***") == 0 ||
+            _wcsnicmp(text.c_str(), L"<hr", 3) == 0) {
             float ry = y + config.ScaleF(8.0f);
             if (theme.brushBorderSubtle) {
                 pRT->DrawLine(D2D1::Point2F(padL, ry), D2D1::Point2F(bounds.right - config.ScaleF(16.0f), ry), theme.brushBorderSubtle.Get(), 1.0f);
             }
             y += config.ScaleF(16.0f);
             continue;
+        } else if (_wcsnicmp(text.c_str(), L"<h1", 3) == 0) {
+            fontSize = config.ScaleF(21.0f);
+            isHeading = true;
+        } else if (_wcsnicmp(text.c_str(), L"<h2", 3) == 0) {
+            fontSize = config.ScaleF(17.5f);
+            isHeading = true;
+        } else if (_wcsnicmp(text.c_str(), L"<h3", 3) == 0 || _wcsnicmp(text.c_str(), L"<h4", 3) == 0) {
+            fontSize = config.ScaleF(15.0f);
+            isHeading = true;
+        } else if (_wcsnicmp(text.c_str(), L"<li", 3) == 0) {
+            isBullet = true;
+            indentX = config.ScaleF(20.0f);
         } else if (text.compare(0, 3, L"###") == 0) {
             text = text.substr(3);
             while (!text.empty() && text.front() == L' ') text.erase(text.begin());
@@ -3341,8 +3780,21 @@ void NotebookView::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCo
         doc.notebookDoc->InitDefaultScratchpad();
     }
     m_scrollY = doc.notebookDoc->scrollY;
+    if (std::abs(m_pendingWheelDelta) > 0.01f) {
+        float contentH = (std::max)(1.0f, height - config.ScaleF(40.0f));
+        float maxScroll = (std::max)(0.0f, m_totalHeight - contentH + config.ScaleF(40.0f));
+        m_scrollY = (std::clamp)(m_scrollY + m_pendingWheelDelta, 0.0f, maxScroll);
+        doc.notebookDoc->scrollY = m_scrollY;
+        m_pendingWheelDelta = 0.0f;
+    }
 
     auto nb = doc.notebookDoc;
+    std::unordered_set<uint64_t> visibleHtmlIdsThisFrame;
+    std::wstring nbBaseDir;
+    if (!nb->filePath.empty()) {
+        try { nbBaseDir = std::filesystem::path(nb->filePath).parent_path().wstring(); } catch (...) {}
+    }
+    if (nbBaseDir.empty()) nbBaseDir = m_workspacePath;
     std::lock_guard<std::recursive_mutex> viewLock(m_outputsMutex);
     std::unique_lock<std::recursive_mutex> docLock(nb->outputsMutex ? *nb->outputsMutex : m_outputsMutex);
     m_viewHeight = height;
@@ -3703,7 +4155,15 @@ void NotebookView::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCo
         if (cell.isInputCollapsed) {
             codeH = config.ScaleF(32.0f);
         } else if (isMarkdownPreview) {
-            codeH = MeasureRenderedMarkdownHeight(theme, doc, cell, config, mdAvailW);
+            size_t lc = cell.inputBuffer.GetLineCount();
+            if (!cell.hasCachedMdHeight || cell.cachedMdLineCount != lc ||
+                std::abs(cell.cachedMdAvailW - mdAvailW) > 12.0f) {
+                cell.cachedMdHeight = MeasureRenderedMarkdownHeight(theme, doc, cell, config, mdAvailW);
+                cell.cachedMdAvailW = mdAvailW;
+                cell.cachedMdLineCount = lc;
+                cell.hasCachedMdHeight = true;
+            }
+            codeH = cell.cachedMdHeight;
         } else {
             size_t lineCount = (std::max)(size_t(1), cell.inputBuffer.GetLineCount());
             codeH = static_cast<float>(lineCount) * lineH + config.ScaleF(16.0f);
@@ -3712,6 +4172,7 @@ void NotebookView::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCo
         const float outBoxEstW = (std::max)(config.ScaleF(240.0f), (cardRight - cardContentLeft) - config.ScaleF(24.0f));
         float outputH = 0.0f;
         bool hasImages = false;
+        bool hasHtmlOut = false;
         if (!cell.outputs.empty() || cell.isWaitingForInput) {
             if (cell.isOutputCollapsed) {
                 outputH = config.ScaleF(36.0f);
@@ -3725,6 +4186,16 @@ void NotebookView::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCo
                         ComputeScaledImageSize(out, outBoxEstW, cell.imageZoomScale, config, dw, dh);
                         rawOutH += dh + config.ScaleF(10.0f);
                     }
+                    if (!out.htmlUtf8.empty()) {
+                        hasImages = true;
+                        hasHtmlOut = true;
+                        float hH = config.ScaleF(220.0f);
+                        auto itWv = m_htmlWebViews.find(out.htmlId);
+                        if (itWv != m_htmlWebViews.end() && itWv->second && itWv->second->measuredHeight > 10.0f) {
+                            hH = itWv->second->measuredHeight;
+                        }
+                        rawOutH += hH + config.ScaleF(38.0f);
+                    }
                     if (!out.text.empty()) {
                         size_t linesInSeg = std::count(out.text.begin(), out.text.end(), L'\n') + 1;
                         rawOutH += static_cast<float>(linesInSeg) * outLineH;
@@ -3733,7 +4204,7 @@ void NotebookView::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCo
                 if (cell.isWaitingForInput) {
                     rawOutH += outLineH * 2.0f;
                 }
-                float maxOutCap = hasImages ? config.ScaleF(720.0f) : config.ScaleF(300.0f);
+                float maxOutCap = hasHtmlOut ? config.ScaleF(960.0f) : (hasImages ? config.ScaleF(720.0f) : config.ScaleF(300.0f));
                 outputH = (std::min)(maxOutCap, (std::max)(config.ScaleF(38.0f), rawOutH));
             }
         }
@@ -4637,6 +5108,15 @@ void NotebookView::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCo
                         estContentH += dh + config.ScaleF(8.0f);
                         estMaxW = (std::max)(estMaxW, dw);
                     }
+                    if (!out.htmlUtf8.empty()) {
+                        float hH = config.ScaleF(220.0f);
+                        auto itWv = m_htmlWebViews.find(out.htmlId);
+                        if (itWv != m_htmlWebViews.end() && itWv->second && itWv->second->measuredHeight > 10.0f) {
+                            hH = itWv->second->measuredHeight;
+                        }
+                        estContentH += hH + config.ScaleF(38.0f);
+                        estMaxW = (std::max)(estMaxW, availW);
+                    }
                     if (!out.text.empty()) {
                         anyOutText = true;
                         std::wstringstream wssPre(out.text);
@@ -4688,6 +5168,33 @@ void NotebookView::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCo
                     out.imgZoomBtnBounds = {};
                     out.imgCopyBtnBounds = {};
                     out.imgSaveBtnBounds = {};
+
+                    if (!out.htmlUtf8.empty() && out.htmlId != 0) {
+                        // Reserve 30px top strip so [Hide] / [Clear] output buttons stay above WebView2 and remain clickable
+                        curLineY += config.ScaleF(30.0f);
+                        float hH = config.ScaleF(220.0f);
+                        auto itWv = m_htmlWebViews.find(out.htmlId);
+                        if (itWv != m_htmlWebViews.end() && itWv->second && itWv->second->measuredHeight > 10.0f) {
+                            hH = itWv->second->measuredHeight;
+                        }
+                        float hW = (std::max)(config.ScaleF(200.0f), imgAvailW);
+                        float htmlX = cell.outputAreaBounds.left + textPadX - cell.outputScrollX;
+                        D2D1_RECT_F rcHtml = D2D1::RectF(htmlX, curLineY, htmlX + hW, curLineY + hH);
+                        D2D1_RECT_F rcClipped = D2D1::RectF(
+                            (std::max)(textClip.left, rcHtml.left),
+                            (std::max)(textClip.top, (std::max)(contentTop, rcHtml.top)),
+                            (std::min)(textClip.right, rcHtml.right),
+                            (std::min)(textClip.bottom, (std::min)(top + height, rcHtml.bottom))
+                        );
+                        if (!m_suppressWebViews && !m_varTableModal.isOpen && !m_lightboxOpen &&
+                            !m_kernelDropdownOpen && !m_cellTypeDropdownOpen &&
+                            rcClipped.right > rcClipped.left + 12.0f && rcClipped.bottom > rcClipped.top + 12.0f) {
+                            visibleHtmlIdsThisFrame.insert(out.htmlId);
+                            EnsureHtmlWebViewForOutput(out.htmlId, out.htmlUtf8, nbBaseDir, rcClipped, dark);
+                        }
+                        curLineY += hH + config.ScaleF(8.0f);
+                        if (hW > maxLineWidth) maxLineWidth = hW;
+                    }
 
                     if (!out.imagePngBytes.empty() && out.imageId != 0) {
                         float bmpW = 0.0f, bmpH = 0.0f;
@@ -4893,9 +5400,13 @@ void NotebookView::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCo
                 }
                 bool actualVScroll = (totalContentH > outputH && outputH > config.ScaleF(30.0f));
 
-                // Prominent top-right output action strip on hover: [Copy] [Hide] [Clear]
+                bool hasHtmlInCell = false;
+                for (const auto& out : cell.outputs) {
+                    if (!out.htmlUtf8.empty()) { hasHtmlInCell = true; break; }
+                }
+                // Prominent top-right output action strip on hover (or always on active/HTML cell): [Copy] [Hide] [Clear]
                 bool showCopied = (m_copiedFeedbackCellIdx == static_cast<int>(ci) && GetTickCount64() < m_copiedFeedbackUntil);
-                if (isHovered || showCopied) {
+                if (isHovered || isActive || hasHtmlInCell || showCopied) {
                     float ctrlX = cell.outputAreaBounds.right - config.ScaleF(actualVScroll ? 18.0f : 8.0f);
                     const float ctrlY = cell.outputAreaBounds.top + config.ScaleF(6.0f);
                     const float ctrlH = config.ScaleF(26.0f);
@@ -5594,6 +6105,14 @@ void NotebookView::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCo
     } else if (m_lightboxOpen) {
         RenderImageLightbox(pRT, theme, config, left, width, top, height);
     }
+
+    for (auto& kv : m_htmlWebViews) {
+        if (kv.second && kv.second->controller && kv.second->visible &&
+            visibleHtmlIdsThisFrame.find(kv.first) == visibleHtmlIdsThisFrame.end()) {
+            kv.second->controller->put_IsVisible(FALSE);
+            kv.second->visible = false;
+        }
+    }
 }
 
 bool NotebookView::HandleLButtonDown(POINT clientPt, editor::OpenDocument& doc, const app::AppConfig& config, HWND hwnd) {
@@ -6068,6 +6587,7 @@ bool NotebookView::HandleLButtonDown(POINT clientPt, editor::OpenDocument& doc, 
             // Edit / Done toggle for Markdown cell
             if (cell.type == editor::NotebookCellType::Markdown && PointInRect(clientPt, cell.editMarkdownBtnBounds)) {
                 cell.isEditingMarkdown = !cell.isEditingMarkdown;
+                cell.hasCachedMdHeight = false;
                 if (hwnd) InvalidateRect(hwnd, nullptr, FALSE);
                 return true;
             }
@@ -6799,6 +7319,14 @@ bool NotebookView::HandleMouseWheel(short delta, POINT clientPt, editor::OpenDoc
                         ComputeScaledImageSize(out, availW, cell.imageZoomScale, config, dw, dh);
                         totalContentH += dh + config.ScaleF(8.0f);
                         if (dw > maxLineW) maxLineW = dw;
+                    }
+                    if (!out.htmlUtf8.empty()) {
+                        float hH = config.ScaleF(220.0f);
+                        auto itWv = m_htmlWebViews.find(out.htmlId);
+                        if (itWv != m_htmlWebViews.end() && itWv->second && itWv->second->measuredHeight > 10.0f) {
+                            hH = itWv->second->measuredHeight;
+                        }
+                        totalContentH += hH + config.ScaleF(38.0f);
                     }
                     std::wstringstream ss(out.text);
                     std::wstring l;
@@ -8303,6 +8831,15 @@ void NotebookView::ExecuteScriptAsync(int cellIdx, const std::wstring& script, c
                         imgOut.elapsedMs = elapsedMs;
                         cell.outputs.push_back(std::move(imgOut));
                         addedImgs++;
+                    }
+                } else if (seg.isHtml) {
+                    if (!seg.htmlUtf8.empty()) {
+                        editor::CellOutput htmlOut;
+                        htmlOut.streamName = L"text/html";
+                        htmlOut.htmlUtf8 = seg.htmlUtf8;
+                        htmlOut.htmlId = editor::NextCellImageId();
+                        htmlOut.elapsedMs = elapsedMs;
+                        cell.outputs.push_back(std::move(htmlOut));
                     }
                 } else {
                     std::wstring txtW = NbUtf8ToWide(seg.textUtf8);

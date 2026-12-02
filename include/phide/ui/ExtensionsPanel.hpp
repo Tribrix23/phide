@@ -128,7 +128,7 @@ public:
      * @brief Renders the right sidebar extensions panel.
      */
     void Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfig& config,
-                float x, float y, float w, float h);
+                float x, float y, float w, float h, bool roundBottomRight = true);
 
     // Mouse hit-testing and event handling
     bool HitTest(POINT pt) const noexcept;

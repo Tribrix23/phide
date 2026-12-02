@@ -117,8 +117,12 @@ struct NotebookVariableInfo {
 };
 
 struct CellOutput {
-    std::wstring streamName = L"stdout"; // stdout, stderr, image/png
+    std::wstring streamName = L"stdout"; // stdout, stderr, image/png, text/html
     std::wstring text;
+    std::string htmlUtf8;
+    uint64_t htmlId = 0;
+    float htmlMeasuredHeight = 0.0f;
+    D2D1_RECT_F renderedHtmlBounds{};
     bool isError = false;
     ULONGLONG elapsedMs = 0;
     std::vector<BYTE> imagePngBytes;
@@ -143,6 +147,10 @@ struct NotebookCell {
     bool isInputCollapsed = false;
     bool isOutputCollapsed = false;
     bool isEditingMarkdown = false;
+    bool hasCachedMdHeight = false;
+    float cachedMdAvailW = -1.0f;
+    float cachedMdHeight = 0.0f;
+    size_t cachedMdLineCount = 0;
     float imageZoomScale = 1.0f; // 1.0 = readable standard fit, >1.0 = expanded plot view
     bool hasError = false;
     int errorLine = -1; // 0-based error line in code cell (-1 if none)
@@ -710,6 +718,12 @@ public:
                     ss << "     },\n";
                     ss << "     \"metadata\": {},\n";
                     ss << "     \"output_type\": \"display_data\"\n";
+                } else if (!out.htmlUtf8.empty()) {
+                    ss << "     \"data\": {\n";
+                    ss << "      \"text/html\": \"" << EscapeJson(out.htmlUtf8) << "\"\n";
+                    ss << "     },\n";
+                    ss << "     \"metadata\": {},\n";
+                    ss << "     \"output_type\": \"display_data\"\n";
                 } else {
                     ss << "     \"name\": \"" << WideToUtf8(out.streamName) << "\",\n";
                     ss << "     \"output_type\": \"stream\",\n";
@@ -964,6 +978,23 @@ public:
                                         ReadPngDimensions(imgOut.imagePngBytes, imgOut.imagePixelW, imgOut.imagePixelH);
                                         imgOut.imageId = NextCellImageId();
                                         cell.outputs.push_back(std::move(imgOut));
+                                        if (cell.executionCount <= 0) {
+                                            cell.executionCount = nextExecutionCount++;
+                                        }
+                                    }
+                                }
+
+                                // HTML output ("data": {"text/html": "..."})
+                                size_t htmlPos = outObjStr.find("\"text/html\"");
+                                if (htmlPos != std::string::npos) {
+                                    std::wstring htmlW = ExtractStringOrArray(outObjStr, htmlPos);
+                                    std::string htmlU8 = WideToUtf8(htmlW);
+                                    if (!htmlU8.empty()) {
+                                        CellOutput htmlOut;
+                                        htmlOut.streamName = L"text/html";
+                                        htmlOut.htmlUtf8 = std::move(htmlU8);
+                                        htmlOut.htmlId = NextCellImageId();
+                                        cell.outputs.push_back(std::move(htmlOut));
                                         if (cell.executionCount <= 0) {
                                             cell.executionCount = nextExecutionCount++;
                                         }

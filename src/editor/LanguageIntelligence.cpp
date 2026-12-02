@@ -1389,17 +1389,50 @@ std::vector<MarkdownBlock> HoverAndSignatureHelper::ParseMarkdownBlocks(const st
     curCode.kind = MarkdownBlock::Kind::CodeBlock;
 
     auto stripInlineBackticksAndBold = [](std::wstring s) {
+        // 1. Strip markdown images ![alt](url) (e.g. VS Code CSS Baseline base64 SVG icons)
+        size_t imgPos = 0;
+        while ((imgPos = s.find(L"![", imgPos)) != std::wstring::npos) {
+            size_t mid = s.find(L"](", imgPos + 2);
+            if (mid == std::wstring::npos) break;
+            size_t endP = s.find(L')', mid + 2);
+            if (endP == std::wstring::npos) break;
+            s.erase(imgPos, endP - imgPos + 1);
+        }
+        // 2. Convert markdown links [label](url) -> label
+        size_t lnkPos = 0;
+        while ((lnkPos = s.find(L'[', lnkPos)) != std::wstring::npos) {
+            size_t mid = s.find(L"](", lnkPos + 1);
+            if (mid == std::wstring::npos) { ++lnkPos; continue; }
+            size_t endP = s.find(L')', mid + 2);
+            if (endP == std::wstring::npos) { ++lnkPos; continue; }
+            std::wstring label = s.substr(lnkPos + 1, mid - lnkPos - 1);
+            s.replace(lnkPos, endP - lnkPos + 1, label);
+            lnkPos += label.size();
+        }
+        // 3. Unescape backslash-escaped markdown punctuation and strip inline formatting
         std::wstring out;
         out.reserve(s.size());
         for (size_t i = 0; i < s.size(); ++i) {
+            if (s[i] == L'\\' && i + 1 < s.size() &&
+                (s[i + 1] == L'.' || s[i + 1] == L'-' || s[i + 1] == L'_' || s[i + 1] == L'*' ||
+                 s[i + 1] == L'\\' || s[i + 1] == L'(' || s[i + 1] == L')' || s[i + 1] == L'[' || s[i + 1] == L']')) {
+                out.push_back(s[i + 1]);
+                ++i;
+                continue;
+            }
             if (i + 1 < s.size() && ((s[i] == L'*' && s[i + 1] == L'*') || (s[i] == L'_' && s[i + 1] == L'_'))) {
                 ++i;
                 continue;
             }
+            if (s[i] == L'_') {
+                bool prevAlnum = (i > 0 && iswalnum(s[i - 1]));
+                bool nextAlnum = (i + 1 < s.size() && iswalnum(s[i + 1]));
+                if (!prevAlnum || !nextAlnum) continue;
+            }
             if (s[i] == L'`') continue;
             out.push_back(s[i]);
         }
-        return out;
+        return TrimW(out);
     };
 
     for (const auto& rawLine : lines) {
@@ -2249,6 +2282,28 @@ std::vector<ProblemEntry> ExternalLinterEngine::RunLintersForFile(const std::wst
                                        (fs::path(tsConfigDir) / L"tsconfig.json").wstring() + L"\"";
                     std::wstring out = RunHiddenCliCaptured(cmd, tsConfigDir, 5500);
                     auto tscDiags = ParseTscOutput(out, effectiveRoot);
+                    std::error_code nmEc;
+                    const bool hasPkg = fs::exists(fs::path(tsConfigDir) / L"package.json", nmEc) ||
+                                        (!workspaceRoot.empty() && fs::exists(fs::path(workspaceRoot) / L"package.json", nmEc));
+                    const bool hasNm = fs::is_directory(fs::path(tsConfigDir) / L"node_modules", nmEc) ||
+                                       (!workspaceRoot.empty() && fs::is_directory(fs::path(workspaceRoot) / L"node_modules", nmEc));
+                    const bool hasReact = fs::exists(fs::path(tsConfigDir) / L"node_modules" / L"@types" / L"react", nmEc) ||
+                                          (!workspaceRoot.empty() && fs::exists(fs::path(workspaceRoot) / L"node_modules" / L"@types" / L"react", nmEc));
+                    tscDiags.erase(
+                        std::remove_if(tscDiags.begin(), tscDiags.end(), [&](const ProblemEntry& pe) {
+                            if (!hasReact && (pe.code == L"TS7026" || pe.code == L"TS2503" ||
+                                              pe.message.find(L"JSX element implicitly has type 'any'") != std::wstring::npos ||
+                                              pe.message.find(L"JSX.IntrinsicElements") != std::wstring::npos)) {
+                                return true;
+                            }
+                            if (hasPkg && !hasNm && (pe.code == L"TS2307" || pe.code == L"TS7016" || pe.code == L"TS7006" ||
+                                                     pe.message.find(L"Cannot find module ") != std::wstring::npos ||
+                                                     pe.message.find(L"implicitly has an 'any' type") != std::wstring::npos)) {
+                                return true;
+                            }
+                            return false;
+                        }),
+                        tscDiags.end());
                     if (tscDiags.size() > 100) tscDiags.resize(100);
                     if (s_tscEpoch.load() == runEpoch) {
                         std::lock_guard<std::mutex> lk(s_tscMutex);

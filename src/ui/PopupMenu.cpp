@@ -1191,7 +1191,7 @@ void PopupMenu::RenderMenuPanel(ID2D1RenderTarget* pRT, Theme& theme, const app:
                 case MenuIconKind::TraceCallPath:   m_icons.DrawTraceCallPath(pRT, rcIco, glyphBrush, sw); break;
                 case MenuIconKind::CodeMetrics:     m_icons.DrawCodeMetrics(pRT, rcIco, glyphBrush, sw); break;
                 case MenuIconKind::OpenFolder:      m_icons.DrawFolder(pRT, rcIco, glyphBrush, false, sw); break;
-                case MenuIconKind::OpenFile:        m_icons.DrawFile(pRT, rcIco, glyphBrush, sw); break;
+                case MenuIconKind::OpenFile:        m_icons.DrawFile(pRT, D2D1::RectF(icoLeft - config.ScaleF(5.5f), icoTop - config.ScaleF(5.5f), icoLeft + icoSize + config.ScaleF(5.5f), icoTop + icoSize + config.ScaleF(5.5f)), glyphBrush, sw); break;
                 case MenuIconKind::Save:            m_icons.DrawSave(pRT, rcIco, glyphBrush, sw); break;
                 case MenuIconKind::Settings:        m_icons.DrawSettings(pRT, D2D1::RectF(icoLeft - config.ScaleF(3.5f), icoTop - config.ScaleF(3.5f), icoLeft + icoSize + config.ScaleF(3.5f), icoTop + icoSize + config.ScaleF(3.5f)), glyphBrush, sw); break;
                 case MenuIconKind::Refresh:         m_icons.DrawRefreshCw(pRT, rcIco, glyphBrush, sw); break;
@@ -1214,9 +1214,14 @@ void PopupMenu::RenderMenuPanel(ID2D1RenderTarget* pRT, Theme& theme, const app:
                 case MenuIconKind::LogDoc:          m_icons.DrawLogIcon(pRT, rcIco, glyphBrush, sw); break;
                 case MenuIconKind::ActiveFileIcon:
                     if (!m_runTargetFileName.empty()) {
-                        m_icons.DrawFileIcon(pRT, theme, rcIco, LucideIcons::GetIconTypeForPath(m_runTargetFileName, false, false));
+                        auto setiInfo = theme.GetSetiIcon(m_runTargetFileName, false, false);
+                        if (auto* pIcoFont = theme.GetIconFont(setiInfo); pIcoFont && setiInfo.pBrush) {
+                            pRT->DrawText(&setiInfo.glyph, 1, pIcoFont, rcIco, setiInfo.pBrush);
+                        } else {
+                            m_icons.DrawFileIcon(pRT, theme, rcIco, LucideIcons::GetIconTypeForPath(m_runTargetFileName, false, false));
+                        }
                     } else {
-                        m_icons.DrawFile(pRT, rcIco, glyphBrush, sw);
+                        m_icons.DrawFile(pRT, D2D1::RectF(icoLeft - config.ScaleF(5.5f), icoTop - config.ScaleF(5.5f), icoLeft + icoSize + config.ScaleF(5.5f), icoTop + icoSize + config.ScaleF(5.5f)), glyphBrush, sw);
                     }
                     break;
                 default: break;

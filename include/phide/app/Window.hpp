@@ -1492,7 +1492,9 @@ private:
     D2D1_RECT_F m_rcProjStructClose{};
     D2D1_RECT_F m_rcProjStructOk{};
     D2D1_RECT_F m_rcProjStructCancel{};
+    D2D1_RECT_F m_rcProjStructBrowseBtn{};
     D2D1_RECT_F m_rcProjStructTabs[4]{};
+    std::wstring m_projStructPendingSdkDir;
     void OpenProjectStructureModal();
     void RenderProjectStructureModal(ID2D1RenderTarget* pRT, float clientW, float clientH);
     bool HandleProjectStructureModalMouseDown(POINT pt);

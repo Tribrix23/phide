@@ -182,10 +182,12 @@ HRESULT Theme::CreateDeviceResources(ID2D1RenderTarget* pRT, IDWriteFactory* pDW
     pRT->CreateSolidColorBrush(D2D1::ColorF(0.474f, 0.596f, 0.709f, 1.0f), &brushSetiFolder);
     pRT->CreateSolidColorBrush(D2D1::ColorF(0.550f, 0.680f, 0.810f, 1.0f), &brushSetiFolderOpen);
     pRT->CreateSolidColorBrush(D2D1::ColorF(0.620f, 0.620f, 0.620f, 1.0f), &brushSetiDefault);
+    pRT->CreateSolidColorBrush(D2D1::ColorF(0.239f, 0.863f, 0.518f, 1.0f), &brushSetiAndroid);
 
     // Load Seti Icon Font and Koda Mono Fonts into DirectWrite Custom Font Collection
     static const std::vector<std::wstring> fontFiles = {
         L"seti.ttf",
+        L"fa-brands-400.ttf",
         L"KodaMono-Regular.ttf",
         L"KodaMono-Italic.ttf",
         L"KodaMono-Bold.ttf",
@@ -250,6 +252,23 @@ void Theme::RebuildTextFormats(IDWriteFactory* pDWriteFactory) {
             fontSeti->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
             fontSeti->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             fontSeti->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        }
+
+        fontFaBrands.Reset();
+        pDWriteFactory->CreateTextFormat(
+            L"Font Awesome 6 Brands",
+            customFontCollection.Get(),
+            DWRITE_FONT_WEIGHT_NORMAL,
+            DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL,
+            13.0f * m_dpiScale,
+            L"en-US",
+            &fontFaBrands
+        );
+        if (fontFaBrands) {
+            fontFaBrands->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            fontFaBrands->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            fontFaBrands->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
         }
     }
 
@@ -614,6 +633,8 @@ void Theme::DiscardDeviceResources() {
 
     // Reset Seti Font and Brushes
     fontSeti.Reset();
+    fontFaBrands.Reset();
+    brushSetiAndroid.Reset();
     customFontCollection.Reset();
     brushSetiPhp.Reset();
     brushSetiJs.Reset();
@@ -1706,6 +1727,14 @@ Theme::SetiIconInfo Theme::GetSetiIcon(const std::wstring& filename, bool isFold
     if (lower == L"license" || lower == L"license.txt" || lower == L"license.md") {
         return { 0xE05A, brushSetiJson ? brushSetiJson.Get() : brushIconYellow.Get() };
     }
+    if (lower == L".name") {
+        return { 0xE019, brushSetiDefault ? brushSetiDefault.Get() : brushIconGray.Get() };
+    }
+    if (lower == L"gradlew" || lower == L"gradlew.bat" || lower == L"gradle.properties" ||
+        lower == L"gradle-wrapper.properties" ||
+        (lower.size() >= 11 && lower.compare(lower.size() - 11, 11, L".gradle.kts") == 0)) {
+        return { 0xE03C, brushSetiTs ? brushSetiTs.Get() : brushIconBlue.Get() };
+    }
 
     auto dot = lower.find_last_of(L'.');
     if (dot != std::wstring::npos) {
@@ -1734,10 +1763,11 @@ Theme::SetiIconInfo Theme::GetSetiIcon(const std::wstring& filename, bool isFold
         if (ext == L".py" || ext == L".pyw") return { 0xE07B, brushSetiPython ? brushSetiPython.Get() : brushIconBlue.Get() };
         if (ext == L".rs") return { 0xE082, brushSetiRust ? brushSetiRust.Get() : brushIconOrange.Get() };
         if (ext == L".go") return { 0xE039, brushSetiTs ? brushSetiTs.Get() : brushIconBlue.Get() };
-        if (ext == L".java") return { 0xE050, brushSetiJava ? brushSetiJava.Get() : brushIconRed.Get() };
+        if (ext == L".java" || ext == L".jar" || ext == L".class" || ext == L".jsp") return { 0xE050, brushSetiJava ? brushSetiJava.Get() : brushIconRed.Get() };
+        if (ext == L".gradle" || ext == L".groovy") return { 0xE03C, brushSetiTs ? brushSetiTs.Get() : brushIconBlue.Get() };
         if (ext == L".kt" || ext == L".kts") return { 0xE058, brushSetiHtml ? brushSetiHtml.Get() : brushIconOrange.Get() };
         if (ext == L".yaml" || ext == L".yml") return { 0xE0A6, brushSetiYaml ? brushSetiYaml.Get() : brushIconRed.Get() };
-        if (ext == L".xml") return { 0xE0A4, brushSetiJson ? brushSetiJson.Get() : brushIconYellow.Get() };
+        if (ext == L".xml" || ext == L".iml") return { 0xE0A4, brushSetiJson ? brushSetiJson.Get() : brushIconYellow.Get() };
         if (ext == L".svg") return { 0xE091, brushSetiImage ? brushSetiImage.Get() : brushIconPurple.Get() };
         if (ext == L".png" || ext == L".jpg" || ext == L".jpeg" || ext == L".gif" || ext == L".ico" || ext == L".webp") return { 0xE04C, brushSetiImage ? brushSetiImage.Get() : brushIconPurple.Get() };
         if (ext == L".bat" || ext == L".cmd" || ext == L".sh" || ext == L".bash") return { 0xE089, brushSetiShell ? brushSetiShell.Get() : brushIconGreen.Get() };
@@ -1747,8 +1777,19 @@ Theme::SetiIconInfo Theme::GetSetiIcon(const std::wstring& filename, bool isFold
         if (ext == L".csv" || ext == L".tsv") return { 0xE01E, brushSetiShell ? brushSetiShell.Get() : brushIconGreen.Get() };
         if (ext == L".xls" || ext == L".xlsx") return { 0xE0A3, brushSetiShell ? brushSetiShell.Get() : brushIconGreen.Get() };
         if (ext == L".zip" || ext == L".tar" || ext == L".gz" || ext == L".7z" || ext == L".rar") return { 0xE0A8, brushSetiJson ? brushSetiJson.Get() : brushIconYellow.Get() };
+        if (ext == L".apk" || ext == L".aab") {
+            if (fontFaBrands) {
+                return { 0xF17B, brushSetiAndroid ? brushSetiAndroid.Get() : brushIconGreen.Get(), fontFaBrands.Get() };
+            }
+            return { 0xE0A8, brushSetiShell ? brushSetiShell.Get() : brushIconGreen.Get() };
+        }
+        if (ext == L".task") return { 0xE096, brushSetiShell ? brushSetiShell.Get() : brushIconGreen.Get() };
+        if (ext == L".jks" || ext == L".keystore" || ext == L".p12" || ext == L".pfx" ||
+            ext == L".pem" || ext == L".crt" || ext == L".cer" || ext == L".key") {
+            return { 0xE05D, brushSetiJson ? brushSetiJson.Get() : brushIconYellow.Get() };
+        }
         if (ext == L".lock") return { 0xE05D, brushSetiDefault ? brushSetiDefault.Get() : brushIconGray.Get() };
-        if (ext == L".ini" || ext == L".conf" || ext == L".cfg" || ext == L".toml" || ext == L".properties" || ext == L".dist") {
+        if (ext == L".ini" || ext == L".conf" || ext == L".cfg" || ext == L".toml" || ext == L".properties" || ext == L".dist" || ext == L".pro") {
             return { 0xE019, brushSetiDefault ? brushSetiDefault.Get() : brushIconGray.Get() };
         }
         if (ext == L".txt" || ext == L".log") return { 0xE023, brushSetiDefault ? brushSetiDefault.Get() : brushIconGray.Get() };

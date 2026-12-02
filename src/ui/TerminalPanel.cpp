@@ -603,6 +603,39 @@ static void FillUpperLeftRoundedRect(ID2D1RenderTarget* pRT, ID2D1Brush* pBrush,
     pRT->FillGeometry(pPath.Get(), pBrush);
 }
 
+static Microsoft::WRL::ComPtr<ID2D1PathGeometry> CreateBottomRoundedRectGeometry(
+    ID2D1RenderTarget* pRT, const D2D1_RECT_F& rc, float radius) {
+    if (!pRT || radius <= 0.0f) return nullptr;
+    Microsoft::WRL::ComPtr<ID2D1Factory> pFactory;
+    pRT->GetFactory(&pFactory);
+    Microsoft::WRL::ComPtr<ID2D1PathGeometry> pPath;
+    Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
+    if (!pFactory || FAILED(pFactory->CreatePathGeometry(&pPath)) || FAILED(pPath->Open(&sink))) {
+        return nullptr;
+    }
+    const float maxR = (std::min)((rc.right - rc.left) * 0.5f, (rc.bottom - rc.top) * 0.5f);
+    const float r = (maxR > 0.0f) ? (std::min)(radius, maxR) : 0.0f;
+
+    sink->BeginFigure(D2D1::Point2F(rc.left, rc.top), D2D1_FIGURE_BEGIN_FILLED);
+    sink->AddLine(D2D1::Point2F(rc.right, rc.top));
+    sink->AddLine(D2D1::Point2F(rc.right, rc.bottom - r));
+    if (r > 0.0f) {
+        D2D1_ARC_SEGMENT brArc{ D2D1::Point2F(rc.right - r, rc.bottom), D2D1::SizeF(r, r), 0.0f,
+                                D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL };
+        sink->AddArc(brArc);
+    }
+    sink->AddLine(D2D1::Point2F(rc.left + r, rc.bottom));
+    if (r > 0.0f) {
+        D2D1_ARC_SEGMENT blArc{ D2D1::Point2F(rc.left, rc.bottom - r), D2D1::SizeF(r, r), 0.0f,
+                                D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL };
+        sink->AddArc(blArc);
+    }
+    sink->AddLine(D2D1::Point2F(rc.left, rc.top));
+    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+    sink->Close();
+    return pPath;
+}
+
 TerminalTab::~TerminalTab() {
     Terminate();
 }
@@ -3284,20 +3317,19 @@ void TerminalPanel::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppC
 
     pRT->PushAxisAlignedClip(m_panelBounds, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
-    // Check if terminal is maximized or nearing top edge -> apply 14px upper-left curvature (Image 4)
-    bool isMaximized = (m_isFullScreen || m_fullScreenProgress > 0.01f || panelY <= headerTopH + 2.0f);
-    float cornerRadius = isMaximized ? config.ScaleF(14.0f) : 0.0f;
+    // Bottom-only rounded corners (sharp top-left & top-right, rounded bottom-left & bottom-right)
+    float cornerRadius = config.ScaleF(8.0f);
+    auto pClipGeo = CreateBottomRoundedRectGeometry(pRT, m_panelBounds, cornerRadius);
+    if (pClipGeo) {
+        pRT->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), pClipGeo.Get()), nullptr);
+    }
 
     // 1. Panel Background
     D2D1_COLOR_F bgColor = theme.IsDarkMode() ? D2D1::ColorF(0.08f, 0.08f, 0.09f, 1.0f) : D2D1::ColorF(0.96f, 0.96f, 0.97f, 1.0f);
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> bgBrush;
     pRT->CreateSolidColorBrush(bgColor, &bgBrush);
     if (bgBrush) {
-        if (cornerRadius > 0.0f) {
-            FillUpperLeftRoundedRect(pRT, bgBrush.Get(), m_panelBounds, cornerRadius);
-        } else {
-            pRT->FillRectangle(m_panelBounds, bgBrush.Get());
-        }
+        pRT->FillRectangle(m_panelBounds, bgBrush.Get());
     }
 
     // 2. Top Resizing Splitter (100% drawn flush, centered hit handle)
@@ -3316,6 +3348,12 @@ void TerminalPanel::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppC
         RenderContent(pRT, theme, config, panelX, contentY, panelW, contentH);
     }
 
+    if (pClipGeo) {
+        pRT->PopLayer();
+        if (theme.brushBorderSubtle) {
+            pRT->DrawGeometry(pClipGeo.Get(), theme.brushBorderSubtle.Get(), 1.0f);
+        }
+    }
     pRT->PopAxisAlignedClip();
 
     // 5. Shell Dropdown Menu (Image 2) - Rendered outside panel clip so it floats freely

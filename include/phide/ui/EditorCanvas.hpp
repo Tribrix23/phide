@@ -1651,6 +1651,11 @@ private:
 public:
     // --- #22 & #23 & #24 Language Intelligence Overlay APIs ---
     [[nodiscard]] bool HitTestBreadcrumbErrorBadge(POINT pt) const noexcept;
+    [[nodiscard]] int HitTestMarkdownModeButton(POINT pt) const noexcept;
+    bool SetHoveredMarkdownModeButton(int btnIdx) noexcept;
+
+    D2D1_RECT_F m_mdModeBtns[3]{};
+    int m_hoveredMdModeBtn = -1;
 
     struct HoverCardState {
         bool visible = false;

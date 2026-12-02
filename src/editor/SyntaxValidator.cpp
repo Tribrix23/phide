@@ -5,6 +5,7 @@
 
 #include <windows.h>
 #include "phide/editor/SyntaxValidator.hpp"
+#include "phide/editor/IdePolishWave2Engines.hpp"
 #include "phide/editor/WebIntelliSenseData.hpp"
 #include "phide/plugin/PluginManager.hpp"
 #include <algorithm>
@@ -738,6 +739,11 @@ std::vector<lsp::Diagnostic> SyntaxValidator::Validate(
             diags.insert(diags.end(), pluginDiags.begin(), pluginDiags.end());
         }
     }
+    diags.erase(
+        std::remove_if(diags.begin(), diags.end(), [&](const lsp::Diagnostic& d) {
+            return DiagnosticSuppressHelper::IsDiagnosticSuppressed(buffer, d.line, d.code, d.message);
+        }),
+        diags.end());
     return diags;
 }
 
@@ -1146,6 +1152,7 @@ std::vector<lsp::Diagnostic> SyntaxValidator::ValidateCss(
 
     bool inBlock = false;
     bool inComment = false;
+    bool inDeclarationValue = false;
 
     for (size_t l = startLine; l < endLine; ++l) {
         const auto& line = buffer.GetLine(l);
@@ -1189,14 +1196,24 @@ std::vector<lsp::Diagnostic> SyntaxValidator::ValidateCss(
             if (ch == L'{') {
                 braceStack.push_back({ l, c });
                 inBlock = true;
+                inDeclarationValue = false;
                 c++;
                 continue;
             } else if (ch == L'}') {
+                inDeclarationValue = false;
                 if (braceStack.empty()) {
                     diagnostics.push_back({ l, c, 1, L"CSS Syntax Error: Unexpected closing brace '}'", 1 });
                 } else {
                     braceStack.pop_back();
                     inBlock = !braceStack.empty();
+                }
+                c++;
+                continue;
+            }
+
+            if (inBlock && inDeclarationValue) {
+                if (ch == L';') {
+                    inDeclarationValue = false;
                 }
                 c++;
                 continue;
@@ -1276,7 +1293,9 @@ std::vector<lsp::Diagnostic> SyntaxValidator::ValidateCss(
 
                 if (c >= line.length() || line[c] != L':') {
                     // Only flag missing colon if the statement actually ends with a ';'
-                    if (firstDelim == L';') {
+                    // and is not a function call (e.g. linear-gradient(...)).
+                    bool isFuncCall = (c < line.length() && line[c] == L'(');
+                    if (firstDelim == L';' && !isFuncCall) {
                         diagnostics.push_back({ l, propStart, propName.length(), L"CSS Syntax Error: Missing colon ':' after property '" + propName + L"'", 1 });
                         c = firstDelimPos + 1;
                     } else {
@@ -1306,9 +1325,29 @@ std::vector<lsp::Diagnostic> SyntaxValidator::ValidateCss(
                 size_t colonCol = c;
                 c++; // skip ':'
 
-                // Scan value until ';' or '}'
+                // Scan value until ';' or '}' (skipping strings and inline comments)
                 size_t valStart = c;
                 while (c < line.length() && line[c] != L';' && line[c] != L'}') {
+                    if (line[c] == L'"' || line[c] == L'\'') {
+                        wchar_t vq = line[c++];
+                        while (c < line.length()) {
+                            if (line[c] == L'\\') c += 2;
+                            else if (line[c] == vq) { c++; break; }
+                            else c++;
+                        }
+                        continue;
+                    }
+                    if (c + 1 < line.length() && line[c] == L'/' && line[c + 1] == L'*') {
+                        size_t endCmt = line.find(L"*/", c + 2);
+                        if (endCmt != std::wstring::npos) {
+                            c = endCmt + 2;
+                            continue;
+                        } else {
+                            inComment = true;
+                            c = line.length();
+                            break;
+                        }
+                    }
                     c++;
                 }
                 std::wstring valStr = line.substr(valStart, c - valStart);
@@ -1338,6 +1377,7 @@ std::vector<lsp::Diagnostic> SyntaxValidator::ValidateCss(
 
                 // 1. Check for empty property value (e.g. `width: ;`, `width:;`, or `width:` with no continuation).
                 // CSS Custom Properties (`--*`) explicitly allow empty/whitespace-only declaration values (e.g. Tailwind `--tw-pan-x: ;`).
+                bool missingSemicolon = false;
                 const bool isCustomProperty = (propName.rfind(L"--", 0) == 0);
                 if (trimmedVal.empty()) {
                     if (!isCustomProperty) {
@@ -1478,6 +1518,7 @@ std::vector<lsp::Diagnostic> SyntaxValidator::ValidateCss(
                                             while (endNonWs > valStart && iswspace(line[endNonWs - 1])) endNonWs--;
                                             size_t colMark = (endNonWs > 0) ? (endNonWs - 1) : colonCol;
                                             diagnostics.push_back({ l, colMark, 1, L"CSS Syntax Error: Missing semicolon ';' at end of declaration", 1 });
+                                            missingSemicolon = true;
                                         }
                                     }
                                 }
@@ -1505,7 +1546,11 @@ std::vector<lsp::Diagnostic> SyntaxValidator::ValidateCss(
                 }
 
                 if (c < line.length() && line[c] == L';') {
+                    inDeclarationValue = false;
                     c++;
+                } else if (c >= line.length() && !missingSemicolon) {
+                    // Value continues onto subsequent lines (e.g. multi-line background gradients)
+                    inDeclarationValue = true;
                 }
                 // NOTE: If line[c] == L'}', we do not consume it here, allowing the outer loop to process the block close
                 continue;

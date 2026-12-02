@@ -81,13 +81,7 @@ void TitleHeader::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
         }
     }
 
-    // 1. Draw Glass Purple-to-Black Header Background (starting at 0 when rail is right-docked, or railW on left)
-    D2D1_RECT_F rcHeader = D2D1::RectF(headerLeft, 0.0f, clientWidth, h);
-    if (m_pHeaderGradientBrush) {
-        pRT->FillRectangle(rcHeader, m_pHeaderGradientBrush.Get());
-    } else {
-        pRT->FillRectangle(rcHeader, theme.brushHeaderBg.Get());
-    }
+    // 1. Header sits transparently on top of the unified window-spanning diagonal gradient
 
     // Top-left brand badge when Primary Sidebar is docked on the right
     if (config.sideBarOnRight && !config.zenMode && railW > 4.0f && h > 4.0f) {
@@ -212,13 +206,22 @@ void TitleHeader::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
         pRT->FillRoundedRectangle(rrcTip, theme.brushTooltipBg.Get());
         pRT->DrawRoundedRectangle(rrcTip, theme.brushTooltipBorder.Get(), 1.0f);
 
-        pRT->DrawText(
-            hoveredItemPtr->label,
-            static_cast<UINT32>(textLen),
-            theme.fontTooltip ? theme.fontTooltip.Get() : theme.fontHint.Get(),
-            rcTip,
-            theme.brushTooltipText ? theme.brushTooltipText.Get() : theme.brushTextPrimary.Get()
-        );
+        IDWriteTextFormat* tipFmt = theme.fontTooltip ? theme.fontTooltip.Get() : theme.fontHint.Get();
+        if (tipFmt) {
+            DWRITE_TEXT_ALIGNMENT prevAlign = tipFmt->GetTextAlignment();
+            DWRITE_PARAGRAPH_ALIGNMENT prevPAlign = tipFmt->GetParagraphAlignment();
+            tipFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            tipFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            pRT->DrawText(
+                hoveredItemPtr->label,
+                static_cast<UINT32>(textLen),
+                tipFmt,
+                rcTip,
+                theme.brushTooltipText ? theme.brushTooltipText.Get() : theme.brushTextPrimary.Get()
+            );
+            tipFmt->SetTextAlignment(prevAlign);
+            tipFmt->SetParagraphAlignment(prevPAlign);
+        }
     }
 
     // 3. Render Top-Right Execution Control Widget (Run ▶, Debug 🐞, Terminal >_)
@@ -304,9 +307,16 @@ void TitleHeader::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
         } else if (m_selectedRunTargetIdx == 2) {
             m_icons.DrawTaskRunner(pRT, rcCfgIco, pRunCfgBrush, 1.3f);
         } else if (!m_activeFileName.empty()) {
-            m_icons.DrawFileIcon(pRT, theme, rcCfgIco, LucideIcons::GetIconTypeForPath(m_activeFileName, false, false));
+            auto setiInfo = theme.GetSetiIcon(m_activeFileName, false, false);
+            if (auto* pIcoFont = theme.GetIconFont(setiInfo); pIcoFont && setiInfo.pBrush) {
+                pRT->DrawText(&setiInfo.glyph, 1, pIcoFont, rcCfgIco, setiInfo.pBrush);
+            } else {
+                m_icons.DrawFileIcon(pRT, theme, rcCfgIco, LucideIcons::GetIconTypeForPath(m_activeFileName, false, false));
+            }
         } else {
-            m_icons.DrawFile(pRT, rcCfgIco, pRunCfgBrush, 1.3f);
+            m_icons.DrawFile(pRT, D2D1::RectF(rcCfgIco.left - config.ScaleF(4.5f), rcCfgIco.top - config.ScaleF(4.5f),
+                                              rcCfgIco.right + config.ScaleF(4.5f), rcCfgIco.bottom + config.ScaleF(4.5f)),
+                             pRunCfgBrush, 1.3f);
         }
 
         D2D1_RECT_F rcCfgTxt = D2D1::RectF(m_rcRunTarget.left + config.ScaleF(25.0f), m_rcRunTarget.top + config.ScaleF(2.0f),
@@ -359,12 +369,11 @@ void TitleHeader::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
     m_rcZoomReset = D2D1::RectF(zoomLeft + zoomBtnW, zoomTop, zoomRight - zoomBtnW, zoomBottom);
     m_rcZoomIn = D2D1::RectF(zoomRight - zoomBtnW, zoomTop, zoomRight, zoomBottom);
 
-    // 3c. Extensions Button with 2x2 square grid icon directly to the left of Zoom Controls (Image 1)
-    // Vertically aligned and matching height with m_rcZoomContainer
-    const float extBtnH = zoomBottom - zoomTop;
-    const float extBtnW = extBtnH;
-    const float extBtnY = zoomTop;
-    const float extBtnX = zoomLeft - config.ScaleF(8.0f) - extBtnW;
+    // 3c. Runtimes / Extensions Button (2x2 square grid icon) placed at the top of the right-side chrome rail
+    const float extBtnW = config.ScaleF(30.0f);
+    const float extBtnH = extBtnW;
+    const float extBtnX = clientWidth - btnW + (btnW - extBtnW) * 0.5f;
+    const float extBtnY = h + config.ScaleF(8.0f);
     m_rcExtensions = D2D1::RectF(extBtnX, extBtnY, extBtnX + extBtnW, extBtnY + extBtnH);
 
     D2D1_ROUNDED_RECT rrcExtensions = D2D1::RoundedRect(m_rcExtensions, 5.0f, 5.0f);
@@ -376,7 +385,7 @@ void TitleHeader::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
     ID2D1Brush* pExtBrush = theme.IsDarkMode() ? theme.brushTextWhite.Get() : theme.brushTextPrimary.Get();
     m_icons.DrawExtensionsGrid(pRT, m_rcExtensions, pExtBrush, 1.4f);
 
-    // Floating Tooltip for Hovered Extensions Button (Image 1)
+    // Floating Tooltip for Hovered Runtimes Button (opens to the left of the right rail)
     if (m_hoveredExtensions) {
         const float tipH    = config.ScaleF(24.0f);
         const float tipPadX = config.ScaleF(10.0f);
@@ -385,11 +394,10 @@ void TitleHeader::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
         float textW    = config.ScaleF(static_cast<float>(textLen * 6.5f + 14.0f));
         float tipW     = textW + tipPadX * 2.0f;
 
-        float tipX     = m_rcExtensions.left + (extBtnW - tipW) / 2.0f;
-        float tipY     = m_rcExtensions.bottom + config.ScaleF(6.0f);
+        float tipX     = m_rcExtensions.left - tipW - config.ScaleF(6.0f);
+        float tipY     = m_rcExtensions.top + (extBtnH - tipH) * 0.5f;
 
         if (tipX < 10.0f) tipX = 10.0f;
-        if (tipX + tipW > clientWidth - 10.0f) tipX = clientWidth - tipW - 10.0f;
 
         D2D1_RECT_F rcTip = D2D1::RectF(tipX, tipY, tipX + tipW, tipY + tipH);
         D2D1_ROUNDED_RECT rrcTip = D2D1::RoundedRect(rcTip, 4.0f, 4.0f);
@@ -406,7 +414,9 @@ void TitleHeader::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
 
     // 3c-1. Web Server (nginx) & Database (phpMyAdmin) Action Buttons with State Morphing (Image 2)
     // Server button dimensions and morph text
-    float srvW = extBtnW;
+    const float hdrActH = zoomBottom - zoomTop;
+    const float hdrActY = zoomTop;
+    float srvW = hdrActH;
     bool isSrvExpanded = false;
     std::wstring srvText;
     if (m_serverState == ServerState::Starting) {
@@ -424,7 +434,7 @@ void TitleHeader::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
     }
 
     // Database button dimensions and morph text
-    float dbW = extBtnW;
+    float dbW = hdrActH;
     bool isDbExpanded = false;
     std::wstring dbText;
     if (m_databaseState == DatabaseState::Starting) {
@@ -445,11 +455,11 @@ void TitleHeader::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
         dbText = m_hoveredDatabase ? L"View Log" : L"db failed";
     }
 
-    const float srvBtnX = extBtnX - config.ScaleF(6.0f) - srvW;
-    m_rcServer = D2D1::RectF(srvBtnX, extBtnY, srvBtnX + srvW, extBtnY + extBtnH);
+    const float srvBtnX = zoomLeft - config.ScaleF(8.0f) - srvW;
+    m_rcServer = D2D1::RectF(srvBtnX, hdrActY, srvBtnX + srvW, hdrActY + hdrActH);
 
     const float dbBtnX = srvBtnX - config.ScaleF(6.0f) - dbW;
-    m_rcDatabase = D2D1::RectF(dbBtnX, extBtnY, dbBtnX + dbW, extBtnY + extBtnH);
+    m_rcDatabase = D2D1::RectF(dbBtnX, hdrActY, dbBtnX + dbW, hdrActY + hdrActH);
     const float rightZoneLeftX = dbBtnX;
 
     // --- I1: Active CodeLens Test Filter Chip (centered in available header space) ---
@@ -469,7 +479,7 @@ void TitleHeader::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
                 Microsoft::WRL::ComPtr<IDWriteTextLayout> pL;
                 if (SUCCEEDED(theme.dwriteFactory->CreateTextLayout(
                         chipText.c_str(), static_cast<UINT32>(chipText.size()),
-                        pChipFmt, availMidW - config.ScaleF(28.0f), extBtnH, &pL)) && pL) {
+                        pChipFmt, availMidW - config.ScaleF(28.0f), hdrActH, &pL)) && pL) {
                     DWRITE_TEXT_METRICS tm{};
                     if (SUCCEEDED(pL->GetMetrics(&tm))) txtW = tm.widthIncludingTrailingWhitespace;
                 }
@@ -477,9 +487,9 @@ void TitleHeader::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
             const float closeW = config.ScaleF(18.0f);
             const float chipW = (std::min)(availMidW, txtW + config.ScaleF(18.0f) + closeW);
             const float chipX = midLeft + (availMidW - chipW) * 0.5f;
-            m_rcTestFilterChip = D2D1::RectF(chipX, extBtnY, chipX + chipW, extBtnY + extBtnH);
-            m_rcTestFilterClose = D2D1::RectF(chipX + chipW - closeW - config.ScaleF(2.0f), extBtnY + config.ScaleF(2.0f),
-                                              chipX + chipW - config.ScaleF(2.0f), extBtnY + extBtnH - config.ScaleF(2.0f));
+            m_rcTestFilterChip = D2D1::RectF(chipX, hdrActY, chipX + chipW, hdrActY + hdrActH);
+            m_rcTestFilterClose = D2D1::RectF(chipX + chipW - closeW - config.ScaleF(2.0f), hdrActY + config.ScaleF(2.0f),
+                                              chipX + chipW - config.ScaleF(2.0f), hdrActY + hdrActH - config.ScaleF(2.0f));
             Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> cBg, cBdr, cTxt, cCloseBg;
             pRT->CreateSolidColorBrush(D2D1::ColorF(0.14f, 0.48f, 0.84f, m_hoveredTestFilter == 1 ? 0.30f : 0.18f), &cBg);
             pRT->CreateSolidColorBrush(D2D1::ColorF(0.32f, 0.68f, 0.98f, 0.58f), &cBdr);
@@ -489,8 +499,8 @@ void TitleHeader::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
             if (cBg) pRT->FillRoundedRectangle(rrcChip, cBg.Get());
             if (cBdr) pRT->DrawRoundedRectangle(rrcChip, cBdr.Get(), 1.0f);
             if (pChipFmt && cTxt) {
-                D2D1_RECT_F rcChipLbl = D2D1::RectF(m_rcTestFilterChip.left + config.ScaleF(8.0f), extBtnY,
-                                                    m_rcTestFilterClose.left - config.ScaleF(2.0f), extBtnY + extBtnH);
+                D2D1_RECT_F rcChipLbl = D2D1::RectF(m_rcTestFilterChip.left + config.ScaleF(8.0f), hdrActY,
+                                                    m_rcTestFilterClose.left - config.ScaleF(2.0f), hdrActY + hdrActH);
                 pRT->DrawText(chipText.c_str(), static_cast<UINT32>(chipText.size()), pChipFmt, rcChipLbl, cTxt.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
                 if (cCloseBg) pRT->FillRoundedRectangle(D2D1::RoundedRect(m_rcTestFilterClose, 3.0f, 3.0f), cCloseBg.Get());
                 pRT->DrawText(L"\u00D7", 1, pChipFmt, m_rcTestFilterClose, cTxt.Get());
@@ -523,7 +533,7 @@ void TitleHeader::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
         pRT->DrawRoundedRectangle(rrcServer, theme.brushBorderSubtle.Get(), 0.8f);
     }
 
-    D2D1_RECT_F rcSrvIcon = D2D1::RectF(srvBtnX, extBtnY, srvBtnX + extBtnW, extBtnY + extBtnH);
+    D2D1_RECT_F rcSrvIcon = D2D1::RectF(srvBtnX, hdrActY, srvBtnX + hdrActH, hdrActY + hdrActH);
     ID2D1Brush* pSrvBrush = theme.IsDarkMode() ? theme.brushTextWhite.Get() : theme.brushTextPrimary.Get();
     if (m_serverState == ServerState::Running) {
         pSrvBrush = theme.brushRunGreen ? theme.brushRunGreen.Get() : theme.brushTextWhite.Get();
@@ -545,7 +555,7 @@ void TitleHeader::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
         if (m_hoveredServer && (m_serverState == ServerState::Running || m_serverState == ServerState::Failed)) {
             const float miniW = config.ScaleF(18.0f);
             const float miniH = config.ScaleF(18.0f);
-            const float miniY = extBtnY + (extBtnH - miniH) * 0.5f;
+            const float miniY = hdrActY + (hdrActH - miniH) * 0.5f;
 
             float srvSetX = m_rcServer.right - miniW - config.ScaleF(4.0f);
             m_rcSrvPillSettings = D2D1::RectF(srvSetX, miniY, srvSetX + miniW, miniY + miniH);
@@ -571,7 +581,7 @@ void TitleHeader::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
             m_rcSrvPillBrowser = D2D1::RectF(0, 0, 0, 0);
         }
 
-        D2D1_RECT_F rcSrvLabel = D2D1::RectF(srvBtnX + extBtnW - config.ScaleF(2.0f), extBtnY, labelRight, extBtnY + extBtnH);
+        D2D1_RECT_F rcSrvLabel = D2D1::RectF(srvBtnX + hdrActH - config.ScaleF(2.0f), hdrActY, labelRight, hdrActY + hdrActH);
         IDWriteTextFormat* pFmt = theme.fontCounterBadge ? theme.fontCounterBadge.Get() : (theme.fontHint ? theme.fontHint.Get() : theme.fontMenuItem.Get());
         pRT->DrawText(srvText.c_str(), static_cast<UINT32>(srvText.size()), pFmt, rcSrvLabel, pSrvBrush);
     } else if (m_serverLogOpened && (m_serverState == ServerState::Running || m_serverState == ServerState::Failed)) {
@@ -616,7 +626,7 @@ void TitleHeader::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
         pRT->DrawRoundedRectangle(rrcDatabase, theme.brushBorderSubtle.Get(), 0.8f);
     }
 
-    D2D1_RECT_F rcDbIcon = D2D1::RectF(dbBtnX, extBtnY, dbBtnX + extBtnW, extBtnY + extBtnH);
+    D2D1_RECT_F rcDbIcon = D2D1::RectF(dbBtnX, hdrActY, dbBtnX + hdrActH, hdrActY + hdrActH);
     ID2D1Brush* pDbBrush = theme.IsDarkMode() ? theme.brushTextWhite.Get() : theme.brushTextPrimary.Get();
     if (m_databaseState == DatabaseState::Running) {
         pDbBrush = theme.IsDarkMode() ? theme.brushTextWhite.Get() : theme.brushTextPrimary.Get();
@@ -642,7 +652,7 @@ void TitleHeader::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
         if (m_hoveredDatabase && (m_databaseState == DatabaseState::Running || m_databaseState == DatabaseState::Failed)) {
             const float miniW = config.ScaleF(18.0f);
             const float miniH = config.ScaleF(18.0f);
-            const float miniY = extBtnY + (extBtnH - miniH) * 0.5f;
+            const float miniY = hdrActY + (hdrActH - miniH) * 0.5f;
 
             float dbSetX = m_rcDatabase.right - miniW - config.ScaleF(4.0f);
             m_rcDbPillSettings = D2D1::RectF(dbSetX, miniY, dbSetX + miniW, miniY + miniH);
@@ -668,7 +678,7 @@ void TitleHeader::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
             m_rcDbPillBrowser = D2D1::RectF(0, 0, 0, 0);
         }
 
-        D2D1_RECT_F rcDbLabel = D2D1::RectF(dbBtnX + extBtnW - config.ScaleF(2.0f), extBtnY, dbLabelRight, extBtnY + extBtnH);
+        D2D1_RECT_F rcDbLabel = D2D1::RectF(dbBtnX + hdrActH - config.ScaleF(2.0f), hdrActY, dbLabelRight, hdrActY + hdrActH);
         IDWriteTextFormat* pFmt = theme.fontCounterBadge ? theme.fontCounterBadge.Get() : (theme.fontHint ? theme.fontHint.Get() : theme.fontMenuItem.Get());
         pRT->DrawText(dbText.c_str(), static_cast<UINT32>(dbText.size()), pFmt, rcDbLabel, pDbBrush);
     } else if (m_databaseLogOpened && (m_databaseState == DatabaseState::Running || m_databaseState == DatabaseState::Failed)) {

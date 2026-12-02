@@ -22,8 +22,8 @@ ActivityRail::ActivityRail() {
     // 4. More Actions (3 dots) with divider line
     m_items.push_back({ RailTabId::MoreActions, L"More Actions",               {} });
 
-    // 5. Bottom-anchored rail tools: Logcat, Debug, Student, Notebook, Packages
-    m_items.push_back({ RailTabId::Logcat,         L"Logcat", {} });
+    // 5. Bottom-anchored rail tools: Logs, Debug, Student, Notebook, Packages
+    m_items.push_back({ RailTabId::Logcat,         L"Logs", {} });
     m_items.push_back({ RailTabId::Debug,          L"Run and Debug (Ctrl+Shift+D)", {} });
     m_items.push_back({ RailTabId::RemoteExplorer, L"Remote Explorer",            {} });
     m_items.push_back({ RailTabId::Notebook,       L"Interactive Notebook (Ctrl+Shift+J)", {} });
@@ -84,23 +84,7 @@ void ActivityRail::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCo
         }
     }
 
-    // 1. Draw Rail Background with Vertical Purple Glass Gradient (seamless fusion with header)
-    D2D1_RECT_F rcRail = D2D1::RectF(railLeft, railTop, railRight, clientHeight);
-    if (m_pRailGradientBrush) {
-        pRT->FillRectangle(rcRail, m_pRailGradientBrush.Get());
-    } else {
-        pRT->FillRectangle(rcRail, theme.brushRailBg.Get());
-    }
-
-    // Inner border divider (right edge on left-docked rail, left edge on right-docked rail)
-    const float divX = config.sideBarOnRight ? (railLeft + 0.5f) : (railRight - 0.5f);
-    const float dividerStartY = config.sideBarOnRight ? railTop : (headerH + config.ScaleF(14.0f));
-    pRT->DrawLine(
-        D2D1::Point2F(divX, dividerStartY),
-        D2D1::Point2F(divX, clientHeight),
-        theme.brushBorderSubtle.Get(),
-        0.8f
-    );
+    // 1. Rail sits transparently on top of the unified window-spanning diagonal gradient (seamless fusion with header & workspace)
 
     // 2. Render Square Phide Brand Logo in Upper-Left Box ([0..railW] x [0..headerH]) when left-docked
     if (!config.sideBarOnRight) {
@@ -307,15 +291,22 @@ void ActivityRail::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCo
                 }
                 break;
             case RailTabId::Logcat: {
-                // Crisp Logcat list + badge icon
-                float pad = config.ScaleF(9.0f);
-                float lx = item.bounds.left + pad;
-                float rx = item.bounds.right - pad;
-                float cy = (item.bounds.top + item.bounds.bottom) * 0.5f;
-                float dy = config.ScaleF(4.5f);
-                pRT->DrawLine(D2D1::Point2F(lx, cy - dy), D2D1::Point2F(rx, cy - dy), iconBrush, 1.5f);
-                pRT->DrawLine(D2D1::Point2F(lx, cy),      D2D1::Point2F(rx - config.ScaleF(3.0f), cy), iconBrush, 1.5f);
-                pRT->DrawLine(D2D1::Point2F(lx, cy + dy), D2D1::Point2F(rx - config.ScaleF(1.0f), cy + dy), iconBrush, 1.5f);
+                // Crisp Logs / Console Output icon: rounded frame with log entries (bullet + line)
+                float pad = config.ScaleF(10.5f);
+                D2D1_RECT_F box = D2D1::RectF(item.bounds.left + pad, item.bounds.top + pad,
+                                              item.bounds.right - pad, item.bounds.bottom - pad);
+                pRT->DrawRoundedRectangle(D2D1::RoundedRect(box, config.ScaleF(2.5f), config.ScaleF(2.5f)), iconBrush, 1.4f);
+                float lx1 = box.left + config.ScaleF(2.8f);
+                float lx2 = box.left + config.ScaleF(5.2f);
+                float rx = box.right - config.ScaleF(2.8f);
+                float cy = (box.top + box.bottom) * 0.5f;
+                float dy = config.ScaleF(3.0f);
+                pRT->DrawLine(D2D1::Point2F(lx1, cy - dy), D2D1::Point2F(lx1 + 1.1f, cy - dy), iconBrush, 1.5f);
+                pRT->DrawLine(D2D1::Point2F(lx2, cy - dy), D2D1::Point2F(rx, cy - dy), iconBrush, 1.25f);
+                pRT->DrawLine(D2D1::Point2F(lx1, cy),      D2D1::Point2F(lx1 + 1.1f, cy),      iconBrush, 1.5f);
+                pRT->DrawLine(D2D1::Point2F(lx2, cy),      D2D1::Point2F(rx - config.ScaleF(1.6f), cy), iconBrush, 1.25f);
+                pRT->DrawLine(D2D1::Point2F(lx1, cy + dy), D2D1::Point2F(lx1 + 1.1f, cy + dy), iconBrush, 1.5f);
+                pRT->DrawLine(D2D1::Point2F(lx2, cy + dy), D2D1::Point2F(rx - config.ScaleF(0.8f), cy + dy), iconBrush, 1.25f);
                 break;
             }
             case RailTabId::Debug:

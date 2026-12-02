@@ -2079,14 +2079,14 @@ void DrawerPanel::RenderExplorerPane(ID2D1RenderTarget* pRT, Theme& theme, const
                 if (m_createIsFolder) {
                     auto setiInfo = theme.GetSetiIcon(L"folder", true, false);
                     if (theme.fontSeti && setiInfo.pBrush) {
-                        pRT->DrawText(&setiInfo.glyph, 1, theme.fontSeti.Get(), iconBounds, setiInfo.pBrush);
+                        pRT->DrawText(&setiInfo.glyph, 1, theme.GetIconFont(setiInfo), iconBounds, setiInfo.pBrush);
                     } else {
                         m_icons.DrawFileIcon(pRT, theme, iconBounds, FileIconType::Folder);
                     }
                 } else {
                     auto setiInfo = theme.GetSetiIcon(m_createText.empty() ? L"file.txt" : m_createText, false, false);
                     if (theme.fontSeti && setiInfo.pBrush) {
-                        pRT->DrawText(&setiInfo.glyph, 1, theme.fontSeti.Get(), iconBounds, setiInfo.pBrush);
+                        pRT->DrawText(&setiInfo.glyph, 1, theme.GetIconFont(setiInfo), iconBounds, setiInfo.pBrush);
                     } else {
                         auto fType = LucideIcons::GetIconTypeForPath(m_createText.empty() ? L"file.txt" : m_createText, false, false);
                         m_icons.DrawFileIcon(pRT, theme, iconBounds, fType);
@@ -2343,7 +2343,7 @@ void DrawerPanel::RenderExplorerPane(ID2D1RenderTarget* pRT, Theme& theme, const
                         auto setiInfo = theme.GetSetiIcon(item.label, false, false);
                         ID2D1Brush* pIconBrush = isGitIgnored ? theme.brushTextMuted.Get() : setiInfo.pBrush;
                         if (theme.fontSeti && pIconBrush) {
-                            pRT->DrawText(&setiInfo.glyph, 1, theme.fontSeti.Get(), iconBounds, pIconBrush);
+                            pRT->DrawText(&setiInfo.glyph, 1, theme.GetIconFont(setiInfo), iconBounds, pIconBrush);
                         }
                     }
                 } else {
@@ -2351,7 +2351,7 @@ void DrawerPanel::RenderExplorerPane(ID2D1RenderTarget* pRT, Theme& theme, const
                     auto setiInfo = theme.GetSetiIcon(effectiveLabel, item.isFolder, item.isExpanded);
                     ID2D1Brush* pIconBrush = isGitIgnored ? theme.brushTextMuted.Get() : setiInfo.pBrush;
                     if (theme.fontSeti && pIconBrush) {
-                        pRT->DrawText(&setiInfo.glyph, 1, theme.fontSeti.Get(), iconBounds, pIconBrush);
+                        pRT->DrawText(&setiInfo.glyph, 1, theme.GetIconFont(setiInfo), iconBounds, pIconBrush);
                     } else {
                         auto iconType = LucideIcons::GetIconTypeForPath(effectiveLabel, item.isFolder, item.isExpanded);
                         m_icons.DrawFileIcon(pRT, theme, iconBounds, iconType);
@@ -3419,7 +3419,7 @@ void DrawerPanel::RenderSearchPane(ID2D1RenderTarget* pRT, Theme& theme, const a
                 } else {
                     auto setiInfo = theme.GetSetiIcon(group.fileName, false, false);
                     if (theme.fontSeti && setiInfo.pBrush) {
-                        pRT->DrawText(&setiInfo.glyph, 1, theme.fontSeti.Get(), rcIcon, setiInfo.pBrush);
+                        pRT->DrawText(&setiInfo.glyph, 1, theme.GetIconFont(setiInfo), rcIcon, setiInfo.pBrush);
                     }
                 }
 
@@ -12725,13 +12725,13 @@ void DrawerPanel::RenderSourceControlPane(ID2D1RenderTarget* pRT, Theme& theme, 
                             } else {
                                 auto setiInfo = theme.GetSetiIcon(item.fileName, false, false);
                                 if (theme.fontSeti && setiInfo.pBrush) {
-                                    pRT->DrawText(&setiInfo.glyph, 1, theme.fontSeti.Get(), rcIcon, setiInfo.pBrush);
+                                    pRT->DrawText(&setiInfo.glyph, 1, theme.GetIconFont(setiInfo), rcIcon, setiInfo.pBrush);
                                 }
                             }
                         } else {
                             auto setiInfo = theme.GetSetiIcon(item.fileName, false, false);
                             if (theme.fontSeti && setiInfo.pBrush) {
-                                pRT->DrawText(&setiInfo.glyph, 1, theme.fontSeti.Get(), rcIcon, setiInfo.pBrush);
+                                pRT->DrawText(&setiInfo.glyph, 1, theme.GetIconFont(setiInfo), rcIcon, setiInfo.pBrush);
                             } else {
                                 auto iconType = LucideIcons::GetIconTypeForPath(item.fileName, false, false);
                                 m_icons.DrawFileIcon(pRT, theme, rcIcon, iconType);
@@ -12993,13 +12993,13 @@ void DrawerPanel::RenderSourceControlPane(ID2D1RenderTarget* pRT, Theme& theme, 
                             } else {
                                 auto setiInfo = theme.GetSetiIcon(item.fileName, false, false);
                                 if (theme.fontSeti && setiInfo.pBrush) {
-                                    pRT->DrawText(&setiInfo.glyph, 1, theme.fontSeti.Get(), rcIcon, setiInfo.pBrush);
+                                    pRT->DrawText(&setiInfo.glyph, 1, theme.GetIconFont(setiInfo), rcIcon, setiInfo.pBrush);
                                 }
                             }
                         } else {
                             auto setiInfo = theme.GetSetiIcon(item.fileName, false, false);
                             if (theme.fontSeti && setiInfo.pBrush) {
-                                pRT->DrawText(&setiInfo.glyph, 1, theme.fontSeti.Get(), rcIcon, setiInfo.pBrush);
+                                pRT->DrawText(&setiInfo.glyph, 1, theme.GetIconFont(setiInfo), rcIcon, setiInfo.pBrush);
                             } else {
                                 auto iconType = LucideIcons::GetIconTypeForPath(item.fileName, false, false);
                                 m_icons.DrawFileIcon(pRT, theme, rcIcon, iconType);
@@ -14271,7 +14271,7 @@ void DrawerPanel::RenderSourceControlPane(ID2D1RenderTarget* pRT, Theme& theme, 
                         } else {
                             auto setiInfo = theme.GetSetiIcon(cf.fileName, false, false);
                             if (theme.fontSeti && setiInfo.pBrush) {
-                                pRT->DrawText(&setiInfo.glyph, 1, theme.fontSeti.Get(), rcFileIcon, setiInfo.pBrush);
+                                pRT->DrawText(&setiInfo.glyph, 1, theme.GetIconFont(setiInfo), rcFileIcon, setiInfo.pBrush);
                             } else {
                                 auto iconType = LucideIcons::GetIconTypeForPath(cf.fileName, false, false);
                                 m_icons.DrawFileIcon(pRT, theme, rcFileIcon, iconType);
@@ -17209,7 +17209,7 @@ void DrawerPanel::RenderRemotePane(ID2D1RenderTarget* pRT, Theme& theme, const a
                         D2D1_RECT_F rcIcon = D2D1::RectF(rcFileRow.left, y + config.ScaleF(2.0f), rcFileRow.left + config.ScaleF(18.0f), y + fRowH - config.ScaleF(2.0f));
                         if (theme.fontSeti) {
                             wchar_t g[2] = { seti.glyph, L'\0' };
-                            pRT->DrawText(g, 1, theme.fontSeti.Get(), rcIcon, seti.pBrush ? seti.pBrush : theme.brushTextSecondary.Get());
+                            pRT->DrawText(g, 1, theme.GetIconFont(seti), rcIcon, seti.pBrush ? seti.pBrush : theme.brushTextSecondary.Get());
                         }
 
                         D2D1_RECT_F rcName = D2D1::RectF(rcIcon.right + config.ScaleF(4.0f), y, rcFileRow.right, y + fRowH);
@@ -17350,7 +17350,7 @@ void DrawerPanel::RenderRemotePane(ID2D1RenderTarget* pRT, Theme& theme, const a
                         D2D1_RECT_F rcIcon = D2D1::RectF(rcFileRow.left, y + config.ScaleF(2.0f), rcFileRow.left + config.ScaleF(18.0f), y + fRowH - config.ScaleF(2.0f));
                         if (theme.fontSeti) {
                             wchar_t g[2] = { seti.glyph, L'\0' };
-                            pRT->DrawText(g, 1, theme.fontSeti.Get(), rcIcon, seti.pBrush ? seti.pBrush : theme.brushTextSecondary.Get());
+                            pRT->DrawText(g, 1, theme.GetIconFont(seti), rcIcon, seti.pBrush ? seti.pBrush : theme.brushTextSecondary.Get());
                         }
                         D2D1_RECT_F rcName = D2D1::RectF(rcIcon.right + config.ScaleF(4.0f), y, rcFileRow.right, y + fRowH);
                         pRT->PushAxisAlignedClip(rcName, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);

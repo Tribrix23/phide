@@ -48,6 +48,17 @@ public:
         const std::wstring& targetLineText,
         const std::wstring& code,
         const std::wstring& message);
+
+    [[nodiscard]] static bool IsDiagnosticSuppressed(
+        const Buffer& buffer,
+        size_t line,
+        const std::wstring& code = L"",
+        const std::wstring& message = L"");
+
+    [[nodiscard]] static bool HasSuppressCommentAboveOrInline(
+        const Buffer& buffer,
+        size_t line,
+        const std::wstring& code = L"");
 };
 
 // =============================================================================

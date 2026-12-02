@@ -29,6 +29,10 @@
 #include "phide/editor/IntelliSenseEngine.hpp"
 #include "phide/lsp/LspClient.hpp"
 
+struct ICoreWebView2Environment;
+struct ICoreWebView2Controller;
+struct ICoreWebView2;
+
 namespace phide::ui {
 
 /**
@@ -85,9 +89,12 @@ public:
         };
         if (!sameWs(m_workspacePath, wsPath)) {
             m_workspacePath = wsPath;
+            m_kernel.SetWorkspaceDir(wsPath);
             m_workspaceVersion++;
         }
     }
+    void HideWebViews();
+    void SetSuppressWebViews(bool suppress) noexcept { m_suppressWebViews = suppress; }
     [[nodiscard]] const std::wstring& GetWorkspacePath() const noexcept { return m_workspacePath; }
     [[nodiscard]] std::wstring GetKernelPythonPathForTest() const { return m_kernel.GetPythonPath(); }
     [[nodiscard]] std::wstring GetKernelWorkingDirForTest() const { return m_kernel.GetWorkingDir(); }
@@ -251,6 +258,7 @@ private:
     std::wstring m_workspacePath;
     uint64_t m_workspaceVersion = 1;
     float m_scrollY = 0.0f;
+    float m_pendingWheelDelta = 0.0f;
     float m_totalHeight = 0.0f;
     float m_viewHeight = 0.0f;
     bool m_isDraggingScrollbar = false;
@@ -514,6 +522,30 @@ private:
                                const D2D1_RECT_F& bounds, int cellIdx);
     bool ProbeWicImageDimensions(const std::vector<BYTE>& bytes, uint32_t& outW, uint32_t& outH);
     CachedMdImage EnsureMarkdownImage(const editor::OpenDocument& doc, const std::wstring& rawTarget);
+
+    struct HtmlOutputWebView {
+        uint64_t htmlId = 0;
+        std::string loadedHtml;
+        bool loadedDark = false;
+        Microsoft::WRL::ComPtr<ICoreWebView2Controller> controller;
+        Microsoft::WRL::ComPtr<ICoreWebView2> webView;
+        bool ready = false;
+        bool creating = false;
+        bool visible = false;
+        float measuredHeight = 0.0f;
+        std::string pendingHtml;
+        std::wstring pendingBaseDir;
+        D2D1_RECT_F lastBounds{};
+        RECT lastWinRect{};
+    };
+    Microsoft::WRL::ComPtr<ICoreWebView2Environment> m_htmlWebEnv;
+    bool m_htmlWebEnvInitializing = false;
+    bool m_suppressWebViews = false;
+    std::unordered_map<uint64_t, std::unique_ptr<HtmlOutputWebView>> m_htmlWebViews;
+    std::string WrapHtmlForNotebook(uint64_t htmlId, const std::string& rawHtml, bool isDarkTheme) const;
+    void EnsureHtmlWebViewForOutput(uint64_t htmlId, const std::string& htmlUtf8,
+                                    const std::wstring& baseDir, const D2D1_RECT_F& bounds, bool isDarkTheme);
+
     D2D1_RECT_F m_lastTooltipRect{};
 };
 

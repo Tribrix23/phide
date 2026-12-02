@@ -1008,20 +1008,20 @@ void QuickOpenModal::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::App
                         pRT->DrawBitmap(pPyBmp, rcPy, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
                     } else {
                         auto setiInfo = theme.GetSetiIcon(item.iconFileName, false, false);
-                        if (theme.fontSeti && setiInfo.pBrush) {
+                        if (auto* pIcoFont = theme.GetIconFont(setiInfo); pIcoFont && setiInfo.pBrush) {
                             D2D1_RECT_F rcSeti = D2D1::RectF(iconX - config.ScaleF(2.0f), iconY - config.ScaleF(2.0f),
                                                              iconX + iconSize + config.ScaleF(2.0f), iconY + iconSize + config.ScaleF(2.0f));
-                            pRT->DrawText(&setiInfo.glyph, 1, theme.fontSeti.Get(), rcSeti, setiInfo.pBrush);
+                            pRT->DrawText(&setiInfo.glyph, 1, pIcoFont, rcSeti, setiInfo.pBrush);
                         } else {
                             m_icons.DrawFileIcon(pRT, theme, rcIcon, item.iconType);
                         }
                     }
                 } else {
                     auto setiInfo = theme.GetSetiIcon(item.iconFileName, item.isDirectory, false);
-                    if (theme.fontSeti && setiInfo.pBrush) {
+                    if (auto* pIcoFont = theme.GetIconFont(setiInfo); pIcoFont && setiInfo.pBrush) {
                         D2D1_RECT_F rcSeti = D2D1::RectF(iconX - config.ScaleF(2.0f), iconY - config.ScaleF(2.0f),
                                                          iconX + iconSize + config.ScaleF(2.0f), iconY + iconSize + config.ScaleF(2.0f));
-                        pRT->DrawText(&setiInfo.glyph, 1, theme.fontSeti.Get(), rcSeti, setiInfo.pBrush);
+                        pRT->DrawText(&setiInfo.glyph, 1, pIcoFont, rcSeti, setiInfo.pBrush);
                     } else {
                         m_icons.DrawFileIcon(pRT, theme, rcIcon, item.iconType);
                     }
