@@ -154,6 +154,13 @@ void KeyboardShortcutsView::InitializeShortcuts() {
         { L"View: Show Explorer", { L"Ctrl", L"Shift", L"E" }, L"global", L"Default" },
         { L"View: Show Source Control", { L"Ctrl", L"Shift", L"G" }, L"global", L"Default" },
         { L"View: SQL Query Console", { L"Ctrl", L"Shift", L"Q" }, L"global", L"Default" },
+        { L"View: Move Primary Side Bar Right", {}, L"global", L"Default" },
+        { L"View: Toggle Activity Bar", {}, L"global", L"Default" },
+        { L"View: Toggle Minimap", {}, L"global", L"Default" },
+        { L"View: Toggle Centered Layout", {}, L"global", L"Default" },
+        { L"Workspace: Manage Workspace Trust / Restricted Mode", {}, L"global", L"Default" },
+        { L"Notebook: Run Active Cell", { L"Ctrl", L"Enter" }, L"notebookFocus", L"Default" },
+        { L"Notebook: Run All Cells", { L"Ctrl", L"Shift", L"Enter" }, L"notebookFocus", L"Default" },
 
         // --- Terminal & Window ---
         { L"Terminal: Create New Terminal", { L"Ctrl", L"Shift", L"`" }, L"global", L"Default" },
@@ -164,7 +171,7 @@ void KeyboardShortcutsView::InitializeShortcuts() {
         { L"Search: Preview Staged Multi-File Replace", {}, L"global", L"Default" },
         { L"Search: Undo Last Workspace Replace", {}, L"global", L"Default" },
         { L"History: Selection History Scrubber", { L"Ctrl", L"K", L"Ctrl", L"H" }, L"editorTextFocus", L"Default" },
-        { L"Scratchpad: New Persistent Workspace Scratchpad", { L"Ctrl", L"Alt", L"N" }, L"global", L"Default" },
+        { L"Scratchpad: New Persistent Workspace Scratchpad", { L"Ctrl", L"Alt", L"Shift", L"N" }, L"global", L"Default" },
         { L"Scratchpad: Switch Scratchpad Language", {}, L"editorTextFocus", L"Default" },
         { L"View: Go to Framework Route", {}, L"global", L"Default" },
         { L"Layout: Apply Code Focus Preset", {}, L"global", L"Default" },
@@ -184,17 +191,34 @@ void KeyboardShortcutsView::InitializeShortcuts() {
 }
 
 std::vector<size_t> KeyboardShortcutsView::GetFilteredIndices() const {
-    std::vector<size_t> indices;
-    if (m_searchQuery.empty()) {
-        for (size_t i = 0; i < m_shortcuts.size(); ++i) indices.push_back(i);
-        return indices;
-    }
+    auto matchesCategory = [&](const ShortcutItem& item) -> bool {
+        if (m_activeCategoryFilter == 0) return true;
+        if (m_activeCategoryFilter == 8) return item.source == L"User";
+        const std::wstring& c = item.command;
+        auto starts = [&](const wchar_t* prefix) { return c.rfind(prefix, 0) == 0; };
+        switch (m_activeCategoryFilter) {
+            case 1: return starts(L"Editor:");
+            case 2: return starts(L"File:") || starts(L"Workspace:");
+            case 3: return starts(L"Navigation:") || starts(L"Bookmarks:") || starts(L"Search:");
+            case 4: return starts(L"Debug:") || starts(L"Run:");
+            case 5: return starts(L"Code:") || starts(L"Source Control:") || starts(L"Notebook:");
+            case 6: return starts(L"View:") || starts(L"Layout:");
+            case 7: return starts(L"Terminal:") || starts(L"Window:") || starts(L"History:") || starts(L"Scratchpad:") || starts(L"Clipboard");
+            default: return true;
+        }
+    };
 
+    std::vector<size_t> indices;
     std::wstring q = m_searchQuery;
     for (auto& c : q) c = towlower(c);
 
     for (size_t i = 0; i < m_shortcuts.size(); ++i) {
         const auto& item = m_shortcuts[i];
+        if (!matchesCategory(item)) continue;
+        if (q.empty()) {
+            indices.push_back(i);
+            continue;
+        }
         std::wstring cmd = item.command;
         for (auto& c : cmd) c = towlower(c);
 
@@ -267,14 +291,41 @@ void KeyboardShortcutsView::Render(ID2D1RenderTarget* pRT, Theme& theme, const a
     const float marginX = config.ScaleF(24.0f);
     float curY = top + config.ScaleF(14.0f);
 
-    // 1. Search Bar at Top: "Type to search in keybindings"
+    // 1. Search Bar at Top + Reset All button
     const float searchH = config.ScaleF(32.0f);
+    bool hasAnyUserModified = false;
+    for (const auto& s : m_shortcuts) {
+        if (s.source == L"User") { hasAnyUserModified = true; break; }
+    }
+    const float resetAllW = hasAnyUserModified ? config.ScaleF(92.0f) : 0.0f;
+    const float resetAllGap = hasAnyUserModified ? config.ScaleF(10.0f) : 0.0f;
     m_searchBoxBounds = D2D1::RectF(
         left + marginX,
         curY,
-        left + width - marginX,
+        left + width - marginX - resetAllW - resetAllGap,
         curY + searchH
     );
+
+    if (hasAnyUserModified) {
+        m_resetAllBounds = D2D1::RectF(m_searchBoxBounds.right + resetAllGap, curY, left + width - marginX, curY + searchH);
+        D2D1_ROUNDED_RECT rrcResetAll = D2D1::RoundedRect(m_resetAllBounds, 4.0f, 4.0f);
+        if (m_hoveredResetAll) {
+            pRT->FillRoundedRectangle(rrcResetAll, theme.brushItemHover.Get());
+        }
+        pRT->DrawRoundedRectangle(rrcResetAll, m_hoveredResetAll ? theme.brushBrandAccent.Get() : theme.brushBorderSubtle.Get(), 1.0f);
+        if (theme.fontMenuShortcut) {
+            DWRITE_TEXT_ALIGNMENT prevA = theme.fontMenuShortcut->GetTextAlignment();
+            DWRITE_PARAGRAPH_ALIGNMENT prevPA = theme.fontMenuShortcut->GetParagraphAlignment();
+            theme.fontMenuShortcut->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            theme.fontMenuShortcut->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            pRT->DrawText(L"Reset All", 9, theme.fontMenuShortcut.Get(), m_resetAllBounds,
+                          theme.brushTextPrimary.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            theme.fontMenuShortcut->SetTextAlignment(prevA);
+            theme.fontMenuShortcut->SetParagraphAlignment(prevPA);
+        }
+    } else {
+        m_resetAllBounds = {};
+    }
 
     D2D1_ROUNDED_RECT rrcSearch = D2D1::RoundedRect(m_searchBoxBounds, 4.0f, 4.0f);
     pRT->FillRoundedRectangle(rrcSearch, theme.IsDarkMode() ? theme.brushDrawerBg.Get() : theme.brushCanvasBg.Get());
@@ -286,7 +337,7 @@ void KeyboardShortcutsView::Render(ID2D1RenderTarget* pRT, Theme& theme, const a
         pRT->DrawRoundedRectangle(rrcSearch, theme.brushBorderHover.Get(), 1.0f);
     }
 
-    // Search Icon glyph (Magnifying Glass 🔍)
+    // Search Icon glyph
     const wchar_t* searchGlyph = L"\u26B2";
     D2D1_RECT_F rcIcon = D2D1::RectF(
         m_searchBoxBounds.left + config.ScaleF(8.0f),
@@ -296,18 +347,30 @@ void KeyboardShortcutsView::Render(ID2D1RenderTarget* pRT, Theme& theme, const a
     );
     pRT->DrawText(searchGlyph, 1, theme.fontMenu.Get(), rcIcon, theme.brushTextMuted.Get());
 
+    if (!m_searchQuery.empty()) {
+        m_searchClearBounds = D2D1::RectF(m_searchBoxBounds.right - config.ScaleF(28.0f), curY + config.ScaleF(4.0f),
+                                          m_searchBoxBounds.right - config.ScaleF(4.0f), curY + searchH - config.ScaleF(4.0f));
+        if (m_hoveredSearchClear) {
+            pRT->FillRoundedRectangle(D2D1::RoundedRect(m_searchClearBounds, 3.0f, 3.0f), theme.brushItemHover.Get());
+        }
+        pRT->DrawText(L"\u2715", 1, theme.fontMenuShortcut.Get(), m_searchClearBounds,
+                      m_hoveredSearchClear ? theme.brushTextPrimary.Get() : theme.brushTextMuted.Get());
+    } else {
+        m_searchClearBounds = {};
+    }
+
     // Search Text / Placeholder
     D2D1_RECT_F rcSearchText = D2D1::RectF(
         m_searchBoxBounds.left + config.ScaleF(32.0f),
         curY,
-        m_searchBoxBounds.right - config.ScaleF(10.0f),
+        m_searchBoxBounds.right - config.ScaleF(34.0f),
         curY + searchH
     );
 
     ID2D1Brush* textBrush = theme.brushTextPrimary ? theme.brushTextPrimary.Get() : theme.brushTextWhite.Get();
 
     if (m_searchQuery.empty()) {
-        const wchar_t* placeholder = L"Type to search in keybindings";
+        const wchar_t* placeholder = L"Type to search in keybindings (command or key)...";
         pRT->DrawText(placeholder, static_cast<UINT32>(wcslen(placeholder)),
                       theme.fontBody.Get(), rcSearchText, theme.brushTextMuted.Get());
     } else {
@@ -338,7 +401,52 @@ void KeyboardShortcutsView::Render(ID2D1RenderTarget* pRT, Theme& theme, const a
         }
     }
 
-    curY += searchH + config.ScaleF(14.0f);
+    curY += searchH + config.ScaleF(10.0f);
+
+    // 1b. Category Filter Pills (IntelliJ Keymap style)
+    {
+        static const wchar_t* kCats[] = { L"All", L"Editor", L"File", L"Navigation", L"Debug", L"Code", L"View", L"Terminal", L"Modified" };
+        m_categoryTabBounds.clear();
+        const float catH = config.ScaleF(24.0f);
+        float cx = left + marginX;
+        IDWriteTextFormat* pTabFmt = theme.fontMenuShortcut ? theme.fontMenuShortcut.Get() : theme.fontBody.Get();
+        for (int ci = 0; ci < 9; ++ci) {
+            float tw = static_cast<float>(wcslen(kCats[ci])) * config.ScaleF(7.2f) + config.ScaleF(18.0f);
+            if (theme.dwriteFactory && pTabFmt) {
+                Microsoft::WRL::ComPtr<IDWriteTextLayout> pL;
+                if (SUCCEEDED(theme.dwriteFactory->CreateTextLayout(kCats[ci], static_cast<UINT32>(wcslen(kCats[ci])), pTabFmt, 200.0f, catH, &pL))) {
+                    DWRITE_TEXT_METRICS tm{};
+                    if (SUCCEEDED(pL->GetMetrics(&tm))) tw = tm.widthIncludingTrailingWhitespace + config.ScaleF(18.0f);
+                }
+            }
+            if (cx + tw > left + width - marginX) break;
+            D2D1_RECT_F rcTab = D2D1::RectF(cx, curY, cx + tw, curY + catH);
+            m_categoryTabBounds.push_back(rcTab);
+            bool isAct = (m_activeCategoryFilter == ci);
+            bool isHov = (m_hoveredCategoryTab == ci);
+            D2D1_ROUNDED_RECT rrcTab = D2D1::RoundedRect(rcTab, 4.0f, 4.0f);
+            if (isAct) {
+                pRT->FillRoundedRectangle(rrcTab, theme.brushBrandAccent ? theme.brushBrandAccent.Get() : theme.brushItemHover.Get());
+            } else if (isHov) {
+                pRT->FillRoundedRectangle(rrcTab, theme.brushItemHover.Get());
+            } else {
+                pRT->DrawRoundedRectangle(rrcTab, theme.brushBorderSubtle.Get(), 0.75f);
+            }
+            ID2D1Brush* pTxt = isAct ? (theme.brushTextWhite ? theme.brushTextWhite.Get() : theme.brushTextPrimary.Get())
+                                     : (isHov ? theme.brushTextPrimary.Get() : theme.brushTextSecondary.Get());
+            if (pTabFmt) {
+                DWRITE_TEXT_ALIGNMENT prevA = pTabFmt->GetTextAlignment();
+                DWRITE_PARAGRAPH_ALIGNMENT prevPA = pTabFmt->GetParagraphAlignment();
+                pTabFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                pTabFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                pRT->DrawText(kCats[ci], static_cast<UINT32>(wcslen(kCats[ci])), pTabFmt, rcTab, pTxt, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                pTabFmt->SetTextAlignment(prevA);
+                pTabFmt->SetParagraphAlignment(prevPA);
+            }
+            cx += tw + config.ScaleF(6.0f);
+        }
+        curY += catH + config.ScaleF(10.0f);
+    }
 
     // 2. Table Column Headers
     const float headerH = config.ScaleF(26.0f);
@@ -427,18 +535,26 @@ void KeyboardShortcutsView::Render(ID2D1RenderTarget* pRT, Theme& theme, const a
     }
 
     // 3. Table Rows with Clipping
-    D2D1_RECT_F rcListClip = D2D1::RectF(left + marginX, curY, left + width - marginX, top + height - config.ScaleF(10.0f));
+    D2D1_RECT_F rcListClip = D2D1::RectF(left + marginX, curY, left + width - marginX - config.ScaleF(10.0f), top + height - config.ScaleF(10.0f));
     pRT->PushAxisAlignedClip(rcListClip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
     m_rowActionRects.clear();
-    float rowY = curY - m_scrollOffsetY;
     const float rowH = config.ScaleF(30.0f);
+    m_listTopY = curY;
+    m_rowHeight = rowH;
+    const float listVisibleH = (std::max)(10.0f, rcListClip.bottom - rcListClip.top);
+
+    auto filtered = GetFilteredIndices();
+    const float totalListH = static_cast<float>(filtered.size()) * rowH;
+    m_maxScrollOffsetY = (std::max)(0.0f, totalListH - listVisibleH);
+    if (m_scrollOffsetY > m_maxScrollOffsetY) m_scrollOffsetY = m_maxScrollOffsetY;
+
+    float rowY = curY - m_scrollOffsetY;
     const float badgeH = config.ScaleF(20.0f);
 
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> conflictTextBrush;
     pRT->CreateSolidColorBrush(D2D1::ColorF(0.95f, 0.52f, 0.25f, 1.0f), &conflictTextBrush);
 
-    auto filtered = GetFilteredIndices();
     for (size_t idx = 0; idx < filtered.size(); ++idx) {
         if (rowY + rowH >= rcListClip.top && rowY <= rcListClip.bottom) {
             size_t itemIdx = filtered[idx];
@@ -473,6 +589,11 @@ void KeyboardShortcutsView::Render(ID2D1RenderTarget* pRT, Theme& theme, const a
             D2D1_RECT_F rcKeyCol = D2D1::RectF(col1X, rowY, col2X - config.ScaleF(6.0f), rowY + rowH);
             pRT->PushAxisAlignedClip(rcKeyCol, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
             for (size_t p = 0; p < item.keyPills.size(); ++p) {
+                if (p > 0) {
+                    D2D1_RECT_F rcPlus = D2D1::RectF(curBadgeX - config.ScaleF(2.0f), rowY, curBadgeX + config.ScaleF(8.0f), rowY + rowH);
+                    pRT->DrawText(L"+", 1, theme.fontMenuShortcut.Get(), rcPlus, theme.brushTextMuted.Get());
+                    curBadgeX += config.ScaleF(9.0f);
+                }
                 DrawKeycapBadge(pRT, theme, config, item.keyPills[p], curBadgeX, rowCenterY, badgeH, hasConflict, isUserMod);
             }
             pRT->PopAxisAlignedClip();
@@ -516,11 +637,22 @@ void KeyboardShortcutsView::Render(ID2D1RenderTarget* pRT, Theme& theme, const a
             pRT->PopAxisAlignedClip();
 
             if (isHovered || isBeingRecorded || item.source == L"User") {
+                IDWriteTextFormat* pActFmt = theme.fontMenuShortcut.Get();
+                DWRITE_TEXT_ALIGNMENT prevA = pActFmt ? pActFmt->GetTextAlignment() : DWRITE_TEXT_ALIGNMENT_LEADING;
+                DWRITE_PARAGRAPH_ALIGNMENT prevPA = pActFmt ? pActFmt->GetParagraphAlignment() : DWRITE_PARAGRAPH_ALIGNMENT_NEAR;
+                if (pActFmt) {
+                    pActFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                    pActFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                }
                 pRT->DrawRoundedRectangle(D2D1::RoundedRect(rar.editBounds, 3.0f, 3.0f), theme.brushBorderSubtle.Get(), 1.0f);
-                pRT->DrawText(L"Edit", 4, theme.fontMenuShortcut.Get(), rar.editBounds, theme.brushTextPrimary.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                pRT->DrawText(L"Edit", 4, pActFmt, rar.editBounds, theme.brushTextPrimary.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
                 if (resetW > 0.0f) {
                     pRT->DrawRoundedRectangle(D2D1::RoundedRect(rar.resetBounds, 3.0f, 3.0f), theme.brushBorderSubtle.Get(), 1.0f);
-                    pRT->DrawText(L"Reset", 5, theme.fontMenuShortcut.Get(), rar.resetBounds, theme.brushTextMuted.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    pRT->DrawText(L"Reset", 5, pActFmt, rar.resetBounds, theme.brushTextMuted.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                }
+                if (pActFmt) {
+                    pActFmt->SetTextAlignment(prevA);
+                    pActFmt->SetParagraphAlignment(prevPA);
                 }
             }
 
@@ -535,27 +667,71 @@ void KeyboardShortcutsView::Render(ID2D1RenderTarget* pRT, Theme& theme, const a
     }
 
     pRT->PopAxisAlignedClip();
+
+    if (m_maxScrollOffsetY > 0.0f) {
+        const float sbW = config.ScaleF(6.0f);
+        const float sbX = left + width - marginX - sbW;
+        m_rcScrollTrack = D2D1::RectF(sbX, rcListClip.top, sbX + sbW, rcListClip.bottom);
+        float trackH = m_rcScrollTrack.bottom - m_rcScrollTrack.top;
+        float thumbH = (std::max)(config.ScaleF(28.0f), trackH * (listVisibleH / totalListH));
+        float thumbY = m_rcScrollTrack.top + (m_scrollOffsetY / m_maxScrollOffsetY) * (trackH - thumbH);
+        m_rcScrollThumb = D2D1::RectF(sbX, thumbY, sbX + sbW, thumbY + thumbH);
+        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> sbBrush;
+        pRT->CreateSolidColorBrush(theme.IsDarkMode() ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.35f) : D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.30f), &sbBrush);
+        if (sbBrush) pRT->FillRoundedRectangle(D2D1::RoundedRect(m_rcScrollThumb, 3.0f, 3.0f), sbBrush.Get());
+    } else {
+        m_rcScrollTrack = {};
+        m_rcScrollThumb = {};
+    }
 }
 
 bool KeyboardShortcutsView::HandleMouseMove(POINT clientPt) {
     int oldHover = m_hoveredRow;
+    int oldCat = m_hoveredCategoryTab;
+    bool oldClear = m_hoveredSearchClear;
+    bool oldResetAll = m_hoveredResetAll;
+
     m_hoveredRow = -1;
+    m_hoveredCategoryTab = -1;
+    m_hoveredSearchClear = false;
+    m_hoveredResetAll = false;
+    m_isMouseOver = (clientPt.x >= m_viewBounds.left && clientPt.x <= m_viewBounds.right &&
+                     clientPt.y >= m_viewBounds.top && clientPt.y <= m_viewBounds.bottom);
 
-    float curY = m_searchBoxBounds.bottom + 27.0f + (m_isRecording ? 42.0f : 0.0f);
-    float rowY = curY - m_scrollOffsetY;
-    const float rowH = 30.0f;
-
-    auto filtered = GetFilteredIndices();
-    for (size_t idx = 0; idx < filtered.size(); ++idx) {
-        if (clientPt.x >= m_viewBounds.left && clientPt.x <= m_viewBounds.right &&
-            clientPt.y >= rowY && clientPt.y < rowY + rowH) {
-            m_hoveredRow = static_cast<int>(idx);
+    if (m_searchClearBounds.right > m_searchClearBounds.left &&
+        clientPt.x >= m_searchClearBounds.left && clientPt.x <= m_searchClearBounds.right &&
+        clientPt.y >= m_searchClearBounds.top && clientPt.y <= m_searchClearBounds.bottom) {
+        m_hoveredSearchClear = true;
+    }
+    if (m_resetAllBounds.right > m_resetAllBounds.left &&
+        clientPt.x >= m_resetAllBounds.left && clientPt.x <= m_resetAllBounds.right &&
+        clientPt.y >= m_resetAllBounds.top && clientPt.y <= m_resetAllBounds.bottom) {
+        m_hoveredResetAll = true;
+    }
+    for (size_t i = 0; i < m_categoryTabBounds.size(); ++i) {
+        const auto& rc = m_categoryTabBounds[i];
+        if (clientPt.x >= rc.left && clientPt.x <= rc.right &&
+            clientPt.y >= rc.top && clientPt.y <= rc.bottom) {
+            m_hoveredCategoryTab = static_cast<int>(i);
             break;
         }
-        rowY += rowH;
     }
 
-    return (m_hoveredRow != oldHover);
+    if (clientPt.y >= m_listTopY && m_rowHeight > 1.0f) {
+        float rowY = m_listTopY - m_scrollOffsetY;
+        auto filtered = GetFilteredIndices();
+        for (size_t idx = 0; idx < filtered.size(); ++idx) {
+            if (clientPt.x >= m_viewBounds.left && clientPt.x <= m_viewBounds.right &&
+                clientPt.y >= rowY && clientPt.y < rowY + m_rowHeight) {
+                m_hoveredRow = static_cast<int>(idx);
+                break;
+            }
+            rowY += m_rowHeight;
+        }
+    }
+
+    return (m_hoveredRow != oldHover || m_hoveredCategoryTab != oldCat ||
+            m_hoveredSearchClear != oldClear || m_hoveredResetAll != oldResetAll);
 }
 
 bool KeyboardShortcutsView::HandleLButtonDown(POINT clientPt) {
@@ -571,6 +747,21 @@ bool KeyboardShortcutsView::HandleLButtonDown(POINT clientPt) {
         }
     }
 
+    if (m_resetAllBounds.right > m_resetAllBounds.left &&
+        clientPt.x >= m_resetAllBounds.left && clientPt.x <= m_resetAllBounds.right &&
+        clientPt.y >= m_resetAllBounds.top && clientPt.y <= m_resetAllBounds.bottom) {
+        return ResetAllToDefaults();
+    }
+
+    if (m_searchClearBounds.right > m_searchClearBounds.left &&
+        clientPt.x >= m_searchClearBounds.left && clientPt.x <= m_searchClearBounds.right &&
+        clientPt.y >= m_searchClearBounds.top && clientPt.y <= m_searchClearBounds.bottom) {
+        m_searchQuery.clear();
+        m_scrollOffsetY = 0.0f;
+        m_isSearchFocused = true;
+        return true;
+    }
+
     if (clientPt.x >= m_searchBoxBounds.left && clientPt.x <= m_searchBoxBounds.right &&
         clientPt.y >= m_searchBoxBounds.top && clientPt.y <= m_searchBoxBounds.bottom) {
         m_isSearchFocused = true;
@@ -578,6 +769,16 @@ bool KeyboardShortcutsView::HandleLButtonDown(POINT clientPt) {
         return true;
     }
     m_isSearchFocused = false;
+
+    for (size_t i = 0; i < m_categoryTabBounds.size(); ++i) {
+        const auto& rc = m_categoryTabBounds[i];
+        if (clientPt.x >= rc.left && clientPt.x <= rc.right &&
+            clientPt.y >= rc.top && clientPt.y <= rc.bottom) {
+            m_activeCategoryFilter = static_cast<int>(i);
+            m_scrollOffsetY = 0.0f;
+            return true;
+        }
+    }
 
     for (const auto& rar : m_rowActionRects) {
         if (clientPt.x >= rar.editBounds.left && clientPt.x <= rar.editBounds.right &&
@@ -601,10 +802,13 @@ bool KeyboardShortcutsView::HandleLButtonDown(POINT clientPt) {
 }
 
 bool KeyboardShortcutsView::HandleMouseWheel(short delta) {
-    const float scrollSpeed = 40.0f;
+    if (m_maxScrollOffsetY <= 0.0f) return false;
+    const float scrollSpeed = 48.0f;
+    float oldOff = m_scrollOffsetY;
     m_scrollOffsetY -= (delta > 0 ? scrollSpeed : -scrollSpeed);
     if (m_scrollOffsetY < 0.0f) m_scrollOffsetY = 0.0f;
-    return true;
+    if (m_scrollOffsetY > m_maxScrollOffsetY) m_scrollOffsetY = m_maxScrollOffsetY;
+    return (m_scrollOffsetY != oldOff);
 }
 
 bool KeyboardShortcutsView::HandleChar(wchar_t ch) {
@@ -913,7 +1117,7 @@ void KeyboardShortcutsView::PopulateDefaultIdsAndBackups() {
         s.source = L"Default";
         m_shortcuts.push_back(std::move(s));
     };
-    ensureCmd(L"cmd_mru_switcher", L"View: MRU Quick Tab Switcher", { L"Ctrl", L"Tab" }, L"global");
+    ensureCmd(L"cmd_mru_switcher", L"View: MRU Quick Tab Switcher", { L"Ctrl", L"Alt", L"Tab" }, L"global");
     ensureCmd(L"cmd_split_lock_scroll", L"View: Toggle Split Synchronized Scroll", {}, L"editorTextFocus");
     ensureCmd(L"cmd_split_swap_panes", L"View: Swap Split Editor Panes", {}, L"editorTextFocus");
     ensureCmd(L"cmd_regex_quick_test", L"Regex: Open Inline Quick-Test Lab", { L"Alt", L"R" }, L"editorTextFocus");
@@ -1007,6 +1211,25 @@ bool KeyboardShortcutsView::ResetItemToDefault(int itemIdx) {
         SaveUserKeybindings(m_userKeybindingsPath);
     }
     return true;
+}
+
+bool KeyboardShortcutsView::ResetAllToDefaults() {
+    bool changed = false;
+    for (auto& item : m_shortcuts) {
+        if (item.source == L"User") {
+            item.keyPills = item.defaultKeyPills;
+            item.source = L"Default";
+            changed = true;
+        }
+    }
+    if (changed) {
+        CancelRecording();
+        RecomputeConflicts();
+        if (!m_userKeybindingsPath.empty()) {
+            SaveUserKeybindings(m_userKeybindingsPath);
+        }
+    }
+    return changed;
 }
 
 bool KeyboardShortcutsView::SetShortcutKeys(const std::wstring& idOrCommand, const std::vector<std::wstring>& newKeyPills) {

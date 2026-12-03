@@ -255,6 +255,17 @@ public:
 
     [[nodiscard]] D2D1_RECT_F GetExtensionsBounds() const noexcept { return m_rcExtensions; }
 
+    /** @brief Checks if mouse is over the Notifications (bell) button directly below Runtimes. */
+    [[nodiscard]] bool HitTestNotifications(POINT pt) const noexcept;
+    /** @brief Updates hover state for the Notifications button. */
+    bool SetHoveredNotifications(bool hovered) noexcept;
+    void SetNotificationsActive(bool active) noexcept { m_activeNotifications = active; }
+    void SetHasUnreadNotifications(bool hasUnread) noexcept { m_hasUnreadNotifications = hasUnread; }
+    void SetNotificationsDockPos(int pos) noexcept { m_notificationsDockPos = pos; }
+    void SetShowNotificationsBell(bool show) noexcept { m_showNotificationsBell = show; }
+    void SetRightRailBottomY(float y) noexcept { m_rightRailBottomY = y; }
+    [[nodiscard]] bool IsNotificationsActive() const noexcept { return m_activeNotifications; }
+
     // Server & Database State Machine & Dropdowns
     ServerDatabaseConfig& GetServerDatabaseConfig() noexcept { return m_serverDbConfig; }
     [[nodiscard]] const ServerDatabaseConfig& GetServerDatabaseConfig() const noexcept { return m_serverDbConfig; }
@@ -462,6 +473,15 @@ private:
     D2D1_RECT_F m_rcExtensions{};
     bool m_hoveredExtensions = false;
     bool m_activeExtensions = false;
+
+    // Notifications (Bell) button on the right rail
+    D2D1_RECT_F m_rcNotifications{};
+    bool m_hoveredNotifications = false;
+    bool m_activeNotifications = false;
+    bool m_hasUnreadNotifications = false;
+    bool m_showNotificationsBell = true;
+    int m_notificationsDockPos = 5; ///< 5=RightTop, 4=RightBottom, 3=BottomRight
+    float m_rightRailBottomY = 0.0f;
 
     // Server & Database State Machine & Dropdown Controls (Image 2)
     ServerDatabaseConfig m_serverDbConfig;

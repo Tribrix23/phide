@@ -48,6 +48,7 @@
 #include "phide/ui/DatabaseSettingsModal.hpp"
 #include "phide/ui/TerminalPanel.hpp"
 #include "phide/ui/ExtensionsPanel.hpp"
+#include "phide/ui/NotificationsPanel.hpp"
 #include "phide/dev/DevWorkflowEngines.hpp"
 #include "phide/dev/DapClient.hpp"
 #include "phide/server/LiveServer.hpp"
@@ -1060,6 +1061,11 @@ private:
     ui::DatabaseSettingsModal m_dbSettingsModal;
     ui::TerminalPanel m_terminal;
     ui::ExtensionsPanel m_extensionsPanel;
+    ui::NotificationsPanel m_notificationsPanel;
+    bool m_notificationsLeftOpen = false;
+    bool m_notificationsBottomOpen = false;
+    void OpenNotificationsInDock(ui::NotificationDockPos pos);
+    void CloseNotificationsAllDocks();
     bool m_isTerminalFocused = false;
 
     std::unordered_map<std::wstring, ProjectDecision> m_projectDecisionCache;
@@ -1882,6 +1888,11 @@ private:
     std::optional<PendingOpenFolder> m_pendingOpenFolder;
     void ApplyPendingOpenFolder();
     void CompleteOpenFolderSideEffects(const std::wstring& path, const std::wstring& detectedRuntime);
+    bool IsFolderTrusted(const std::wstring& folderPath) const;
+    void TrustWorkspaceFolder(const std::wstring& folderPath);
+    /** @brief Revokes trust for the given workspace folder and enforces Restricted Mode. */
+    void RestrictWorkspaceFolder(const std::wstring& folderPath);
+    void SyncWorkspaceTrustState(const std::wstring& folderPath, bool openTrustTabIfUntrusted);
 
 public:
     [[nodiscard]] std::wstring ResolvePythonExeForFile(const std::wstring& filePath) const;
@@ -1904,6 +1915,7 @@ private:
     bool HitTestRightSidebarSplitter(POINT pt) const;
 
     std::wstring m_cachedWorkspaceDir = L"<uninitialized>";
+    bool m_isWorkspaceTrusted = true;
     std::wstring m_cachedProjectRuntimeId;
     std::wstring m_currentStatusBarRuntimeId;
     std::wstring DetectWorkspaceProjectRuntime(const std::wstring& openDir);

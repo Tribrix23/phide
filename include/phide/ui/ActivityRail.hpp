@@ -110,6 +110,16 @@ public:
     [[nodiscard]] D2D1_RECT_F GetItemBounds(RailTabId id) const noexcept;
     [[nodiscard]] const LucideIcons& GetLucide() const noexcept { return m_lucide; }
 
+    /** @brief Configures the optional Notifications Bell icon when docked to LeftTop, LeftBottom, or BottomLeft. */
+    void SetNotificationsBellConfig(bool show, int dockPos, bool active, bool unread) noexcept {
+        m_showNotifBell = show;
+        m_notifDockPos = dockPos;
+        m_notifActive = active;
+        m_notifUnread = unread;
+    }
+    [[nodiscard]] bool HitTestNotifications(POINT pt) const noexcept;
+    bool SetHoveredNotifications(bool hovered) noexcept;
+
 private:
     RailTabId m_hoveredTab = RailTabId::None;
     bool m_bottomDebugActive = false;
@@ -136,6 +146,14 @@ private:
     // Phide Square Brand Logo (embedded from user image)
     Microsoft::WRL::ComPtr<ID2D1Bitmap> m_pLogoBitmap;
     D2D1_RECT_F m_rcLogo{};
+
+    // Notifications Bell icon when docked to LeftTop (under Git), LeftBottom (under More), or BottomLeft (above Logcat)
+    bool m_showNotifBell = false;
+    int m_notifDockPos = 5;
+    bool m_notifActive = false;
+    bool m_notifUnread = false;
+    bool m_hoveredNotifBell = false;
+    D2D1_RECT_F m_rcNotifBell{};
 };
 
 } // namespace phide::ui

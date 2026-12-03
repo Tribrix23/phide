@@ -1856,21 +1856,60 @@ void LucideIcons::DrawFileNetwork(ID2D1RenderTarget* pRT, const D2D1_RECT_F& bou
 
 void LucideIcons::DrawBell(ID2D1RenderTarget* pRT, const D2D1_RECT_F& bounds, ID2D1Brush* pBrush, float strokeWidth) const {
     if (!pRT || !pBrush) return;
+    EnsureStrokeStyle(pRT, const_cast<Microsoft::WRL::ComPtr<ID2D1StrokeStyle>&>(m_pStrokeStyle));
     const float w = bounds.right - bounds.left;
     const float h = bounds.bottom - bounds.top;
     const float s = (std::min)(w, h) / 24.0f;
     const float ox = bounds.left + (w - 24.0f * s) * 0.5f;
     const float oy = bounds.top + (h - 24.0f * s) * 0.5f;
 
-    // Top loop: (10.0, 4.0) -> (14.0, 4.0)
-    pRT->DrawLine(MapPoint(10.0f, 4.0f, ox, oy, s), MapPoint(14.0f, 4.0f, ox, oy, s), pBrush, strokeWidth, m_pStrokeStyle.Get());
-    // Bell body sides
-    pRT->DrawLine(MapPoint(10.0f, 4.0f, ox, oy, s), MapPoint(6.0f, 17.0f, ox, oy, s), pBrush, strokeWidth, m_pStrokeStyle.Get());
-    pRT->DrawLine(MapPoint(14.0f, 4.0f, ox, oy, s), MapPoint(18.0f, 17.0f, ox, oy, s), pBrush, strokeWidth, m_pStrokeStyle.Get());
-    // Rim
-    pRT->DrawLine(MapPoint(4.0f, 17.0f, ox, oy, s), MapPoint(20.0f, 17.0f, ox, oy, s), pBrush, strokeWidth, m_pStrokeStyle.Get());
-    // Clapper at bottom (10.5, 20.0) -> (13.5, 20.0)
-    pRT->DrawLine(MapPoint(10.5f, 20.0f, ox, oy, s), MapPoint(13.5f, 20.0f, ox, oy, s), pBrush, strokeWidth, m_pStrokeStyle.Get());
+    Microsoft::WRL::ComPtr<ID2D1Factory> pFactory;
+    pRT->GetFactory(&pFactory);
+    if (pFactory) {
+        Microsoft::WRL::ComPtr<ID2D1PathGeometry> pGeo;
+        if (SUCCEEDED(pFactory->CreatePathGeometry(&pGeo))) {
+            Microsoft::WRL::ComPtr<ID2D1GeometrySink> pSink;
+            if (SUCCEEDED(pGeo->Open(&pSink))) {
+                // Smooth Lucide-style bell dome & flared skirt
+                pSink->BeginFigure(MapPoint(6.0f, 10.5f, ox, oy, s), D2D1_FIGURE_BEGIN_HOLLOW);
+                pSink->AddBezier(D2D1::BezierSegment(
+                    MapPoint(6.0f, 6.2f, ox, oy, s),
+                    MapPoint(8.5f, 3.5f, ox, oy, s),
+                    MapPoint(12.0f, 3.5f, ox, oy, s)));
+                pSink->AddBezier(D2D1::BezierSegment(
+                    MapPoint(15.5f, 3.5f, ox, oy, s),
+                    MapPoint(18.0f, 6.2f, ox, oy, s),
+                    MapPoint(18.0f, 10.5f, ox, oy, s)));
+                pSink->AddBezier(D2D1::BezierSegment(
+                    MapPoint(18.0f, 14.2f, ox, oy, s),
+                    MapPoint(19.2f, 15.8f, ox, oy, s),
+                    MapPoint(20.5f, 17.0f, ox, oy, s)));
+                pSink->AddLine(MapPoint(3.5f, 17.0f, ox, oy, s));
+                pSink->AddBezier(D2D1::BezierSegment(
+                    MapPoint(4.8f, 15.8f, ox, oy, s),
+                    MapPoint(6.0f, 14.2f, ox, oy, s),
+                    MapPoint(6.0f, 10.5f, ox, oy, s)));
+                pSink->EndFigure(D2D1_FIGURE_END_OPEN);
+                pSink->Close();
+                pRT->DrawGeometry(pGeo.Get(), pBrush, strokeWidth, m_pStrokeStyle.Get());
+            }
+        }
+        // Curved clapper arc at bottom
+        Microsoft::WRL::ComPtr<ID2D1PathGeometry> pClap;
+        if (SUCCEEDED(pFactory->CreatePathGeometry(&pClap))) {
+            Microsoft::WRL::ComPtr<ID2D1GeometrySink> pSink;
+            if (SUCCEEDED(pClap->Open(&pSink))) {
+                pSink->BeginFigure(MapPoint(10.0f, 19.2f, ox, oy, s), D2D1_FIGURE_BEGIN_HOLLOW);
+                pSink->AddBezier(D2D1::BezierSegment(
+                    MapPoint(10.6f, 20.8f, ox, oy, s),
+                    MapPoint(13.4f, 20.8f, ox, oy, s),
+                    MapPoint(14.0f, 19.2f, ox, oy, s)));
+                pSink->EndFigure(D2D1_FIGURE_END_OPEN);
+                pSink->Close();
+                pRT->DrawGeometry(pClap.Get(), pBrush, strokeWidth, m_pStrokeStyle.Get());
+            }
+        }
+    }
 }
 
 void LucideIcons::DrawGitHub(ID2D1RenderTarget* pRT, const D2D1_RECT_F& bounds, ID2D1Brush* pBrush, float strokeWidth) const {

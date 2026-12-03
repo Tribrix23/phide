@@ -40,9 +40,13 @@ enum class SettingCategory {
  */
 enum class SettingControl {
     Toggle,        ///< Modern iOS/Fluent rounded toggle switch
+    Checkbox,      ///< Native checklist checkbox
+    Slider,        ///< Interactive horizontal range slider with live value pill
+    RadioGroup,    ///< Segmented radio/choice pills
     NumberStepper, ///< [-] [ value ] [+] tactile buttons
     Dropdown,      ///< Clickable cycle pill with chevron
-    TextEdit       ///< Text / preset selector
+    TextBox,       ///< Inline editable text input field
+    RulerChoice    ///< Off toggle pill + editable column numbers input box (default "100")
 };
 
 /**
@@ -59,10 +63,11 @@ struct SettingItem {
     bool isAppearance        = false; ///< Surfaces in the Appearance settings tab
     SettingControl control   = SettingControl::Toggle;
 
-    // Dropdown / Preset values
+    // Dropdown / RadioGroup options
     std::vector<std::wstring> options;
+    std::wstring placeholder; ///< Placeholder for TextBox
 
-    // Number stepper bounds
+    // Number stepper / Slider bounds
     float minVal  = 1.0f;
     float maxVal  = 100.0f;
     float stepVal = 1.0f;
@@ -73,6 +78,10 @@ struct SettingItem {
     D2D1_RECT_F controlBounds{};
     D2D1_RECT_F minusBounds{};
     D2D1_RECT_F plusBounds{};
+    D2D1_RECT_F sliderTrackBounds{};
+    std::vector<D2D1_RECT_F> optionBounds;
+    D2D1_RECT_F rulerOffBounds{};     ///< "Off" radio/check pill bounds for RulerChoice
+    D2D1_RECT_F rulerInputBounds{};   ///< Inline column input box bounds for RulerChoice
 };
 
 /**
@@ -126,7 +135,12 @@ public:
     bool HandleKeyDown(WPARAM key);
 
     [[nodiscard]] bool IsSearchFocused() const noexcept { return m_isSearchFocused; }
-    void SetSearchFocused(bool focused) noexcept { m_isSearchFocused = focused; }
+    [[nodiscard]] bool IsTextInputActive() const noexcept { return m_isSearchFocused || m_editingItemIdx >= 0; }
+    void SetSearchFocused(bool focused) noexcept { m_isSearchFocused = focused; if (focused) m_editingItemIdx = -1; }
+    bool HandleSliderDrag(POINT clientPt, app::AppConfig& config, std::wstring& outModifiedSettingId);
+    bool HandleTextChar(wchar_t ch, app::AppConfig& config, Theme& theme, std::wstring& outModifiedSettingId);
+    bool HandleTextKeyDown(WPARAM key, app::AppConfig& config, Theme& theme, std::wstring& outModifiedSettingId);
+    [[nodiscard]] bool IsDraggingSlider() const noexcept { return m_draggingSliderIdx >= 0; }
     [[nodiscard]] const std::wstring& GetSearchQuery() const noexcept { return m_searchQuery; }
     void SetSearchQuery(const std::wstring& q) { m_searchQuery = q; m_scrollOffsetY = 0.0f; }
 
@@ -170,8 +184,14 @@ private:
     int m_hoveredCardIdx = -1;
     int m_hoveredCategoryIdx = -1;
     int m_hoveredScopeIdx = -1;
+    int m_hoveredRadioIdx = -1;
     bool m_hoveredSearchClear = false;
-    std::string m_hoveredControlSubId; ///< "toggle", "minus", "plus", "dropdown"
+    std::string m_hoveredControlSubId; ///< "toggle", "checkbox", "slider", "radio", "textbox", "minus", "plus", "dropdown"
+
+    // Active inline TextBox & Slider drag state
+    int m_editingItemIdx = -1;
+    std::wstring m_editingTextBuffer;
+    int m_draggingSliderIdx = -1;
 
     // Dropdown popup state
     int m_openDropdownItemIdx = -1;
@@ -204,6 +224,15 @@ private:
     [[nodiscard]] std::vector<size_t> GetFilteredItemIndices() const;
     void DrawToggleSwitch(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfig& config,
                           const D2D1_RECT_F& bounds, bool isChecked, bool isHovered);
+    void DrawCheckbox(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfig& config,
+                      const D2D1_RECT_F& bounds, bool isChecked, bool isHovered);
+    void DrawSlider(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfig& config,
+                    SettingItem& item, float currentVal, const std::wstring& valStr, bool isHovered, bool isDragging);
+    void DrawRadioGroup(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfig& config,
+                        SettingItem& item, const std::wstring& currentVal, int hoveredOptIdx);
+    void DrawTextBox(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfig& config,
+                     const D2D1_RECT_F& bounds, const std::wstring& text, const std::wstring& placeholder,
+                     bool isFocused, bool isHovered);
     void DrawStepper(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfig& config,
                      const SettingItem& item, const std::wstring& valStr, bool isHoveredMinus, bool isHoveredPlus);
     void DrawDropdown(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfig& config,

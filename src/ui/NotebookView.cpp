@@ -4,6 +4,7 @@
  */
 
 #include "phide/ui/NotebookView.hpp"
+#include "phide/app/WorkspaceTrustGuard.hpp"
 #include "phide/ui/EditorCanvas.hpp"
 #include "phide/editor/SyntaxValidator.hpp"
 #include "phide/editor/BracketPairAnalyzer.hpp"
@@ -8328,6 +8329,7 @@ std::wstring NotebookView::FindPythonExecutable(const std::wstring& targetFilePa
 }
 
 void NotebookView::RunCell(int cellIdx, editor::OpenDocument& doc, HWND hwnd) {
+    if (!phide::app::WorkspaceTrustGuard::IsTrusted()) return;
     if (!doc.notebookDoc || cellIdx < 0 || cellIdx >= static_cast<int>(doc.notebookDoc->cells.size())) return;
     auto nb = doc.notebookDoc;
     auto& cell = nb->cells[cellIdx];
@@ -8451,6 +8453,7 @@ void NotebookView::RunCell(int cellIdx, editor::OpenDocument& doc, HWND hwnd) {
 }
 
 void NotebookView::RunAllCells(editor::OpenDocument& doc, HWND hwnd) {
+    if (!phide::app::WorkspaceTrustGuard::IsTrusted()) return;
     if (!doc.notebookDoc || doc.notebookDoc->cells.empty()) return;
     m_shouldStop.store(false);
     m_isQueueRunning.store(true);

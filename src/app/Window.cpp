@@ -8,6 +8,7 @@
  */
 
 #include "phide/app/Window.hpp"
+#include "phide/app/WorkspaceTrustGuard.hpp"
 #include "phide/app/LocalTimeline.hpp"
 #include "phide/editor/SyntaxValidator.hpp"
 #include "phide/editor/PythonEnvironment.hpp"
@@ -2287,6 +2288,7 @@ void Window::LoadSessionState() {
             RefreshWorkspaceEnvVars();
             RefreshDatabaseSchemaAsync();
             RefreshWorkspaceCommentAnnotsAsync();
+            SyncWorkspaceTrustState(lastOpenFolder, true);
         }
 
         auto openDocIntoGroup = [&](const std::wstring& p) {
@@ -2566,7 +2568,7 @@ void Window::GetPrimarySidebarRect(float clientW, float& outDrawerLeft, float& o
         outDrawerLeft = outRailLeft;
         return;
     }
-    outRailW = m_config.ScaleF(static_cast<float>(m_config.railWidth));
+    outRailW = m_config.showActivityBar ? m_config.ScaleF(static_cast<float>(m_config.railWidth)) : 0.0f;
     outDrawerW = m_config.ScaleF(static_cast<float>(m_config.drawerWidth)) * m_drawerAnimProgress;
     if (m_config.sideBarOnRight) {
         outRailLeft = (std::max)(0.0f, clientW - outRailW);
@@ -2632,7 +2634,7 @@ void Window::GetCanvasLayout(float clientW, float& outCanvasLeft, float& outCanv
     outCanvasWidth = availableW;
 
     if (m_config.centeredLayout) {
-        float targetW = (std::min)(availableW * 0.85f, m_config.ScaleF(1240.0f));
+        float targetW = (std::min)(availableW * 0.97f, m_config.ScaleF(1800.0f));
         if (availableW > m_config.ScaleF(400.0f) && targetW < availableW) {
             const float margin = (availableW - targetW) * 0.5f;
             outCanvasLeft = rawCanvasLeft + margin;
@@ -6273,6 +6275,162 @@ void Window::CompleteOpenFolderSideEffects(const std::wstring& path, const std::
     RefreshActiveDocOutlineAndBreadcrumbs();
     SaveSessionState();
     RunManualGarbageCollection(false);
+    SyncWorkspaceTrustState(path, true);
+}
+
+static std::wstring NormalizeTrustPath(const std::wstring& raw) {
+    std::wstring s = raw;
+    for (auto& c : s) {
+        if (c == L'/') c = L'\\';
+        else c = static_cast<wchar_t>(towlower(c));
+    }
+    while (s.size() > 3 && s.back() == L'\\') s.pop_back();
+    return s;
+}
+
+static std::filesystem::path GetTrustedWorkspacesFilePath() {
+    wchar_t localApp[MAX_PATH]{};
+    if (GetEnvironmentVariableW(L"LOCALAPPDATA", localApp, MAX_PATH) > 0 && localApp[0] != 0) {
+        return std::filesystem::path(localApp) / L"phide" / L"trusted_workspaces.txt";
+    }
+    return std::filesystem::path(L"trusted_workspaces.txt");
+}
+
+bool Window::IsFolderTrusted(const std::wstring& folderPath) const {
+    if (folderPath.empty()) return true;
+    std::wstring normTarget = NormalizeTrustPath(folderPath);
+    std::ifstream ifs(GetTrustedWorkspacesFilePath());
+    if (!ifs.is_open()) return false;
+    std::string line;
+    while (std::getline(ifs, line)) {
+        while (!line.empty() && (line.back() == '\r' || line.back() == '\n' || line.back() == ' ')) line.pop_back();
+        if (line.empty()) continue;
+        int wlen = MultiByteToWideChar(CP_UTF8, 0, line.c_str(), static_cast<int>(line.size()), nullptr, 0);
+        if (wlen <= 0) continue;
+        std::wstring wline(static_cast<size_t>(wlen), L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, line.c_str(), static_cast<int>(line.size()), wline.data(), wlen);
+        std::wstring normTrusted = NormalizeTrustPath(wline);
+        if (normTarget == normTrusted) return true;
+        if (normTarget.size() > normTrusted.size() &&
+            normTarget.compare(0, normTrusted.size(), normTrusted) == 0 &&
+            (normTarget[normTrusted.size()] == L'\\' || normTrusted.back() == L'\\')) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void Window::TrustWorkspaceFolder(const std::wstring& folderPath) {
+    if (folderPath.empty()) return;
+    std::wstring norm = NormalizeTrustPath(folderPath);
+    if (!IsFolderTrusted(norm)) {
+        std::error_code ec;
+        std::filesystem::path tf = GetTrustedWorkspacesFilePath();
+        std::filesystem::create_directories(tf.parent_path(), ec);
+        std::ofstream ofs(tf, std::ios::app | std::ios::binary);
+        if (ofs.is_open()) {
+            int ulen = WideCharToMultiByte(CP_UTF8, 0, norm.c_str(), static_cast<int>(norm.size()), nullptr, 0, nullptr, nullptr);
+            if (ulen > 0) {
+                std::string u8(static_cast<size_t>(ulen), '\0');
+                WideCharToMultiByte(CP_UTF8, 0, norm.c_str(), static_cast<int>(norm.size()), u8.data(), ulen, nullptr, nullptr);
+                ofs << u8 << "\n";
+            }
+        }
+    }
+    PHIDE_LOG_INFO(System, L"Workspace trusted by user: " + folderPath);
+    m_isWorkspaceTrusted = true;
+    m_config.workspaceTrusted = true;
+    WorkspaceTrustGuard::SetTrusted(true);
+    m_editor.SetWorkspaceTrusted(true, m_drawer.HasOpenFolder() ? m_drawer.GetOpenFolderPath() : folderPath);
+    if (m_hwnd) InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
+/**
+ * @brief Revokes trust for the specified folder (and any parent rule covering it),
+ *        enforces execution-service-level Restricted Mode, and stops active servers/debuggers.
+ */
+void Window::RestrictWorkspaceFolder(const std::wstring& folderPath) {
+    if (!folderPath.empty()) {
+        std::wstring normTarget = NormalizeTrustPath(folderPath);
+        std::filesystem::path tf = GetTrustedWorkspacesFilePath();
+        std::vector<std::string> keptLines;
+        std::ifstream ifs(tf);
+        if (ifs.is_open()) {
+            std::string line;
+            while (std::getline(ifs, line)) {
+                while (!line.empty() && (line.back() == '\r' || line.back() == '\n' || line.back() == ' ')) line.pop_back();
+                if (line.empty()) continue;
+                int wlen = MultiByteToWideChar(CP_UTF8, 0, line.c_str(), static_cast<int>(line.size()), nullptr, 0);
+                if (wlen <= 0) continue;
+                std::wstring wline(static_cast<size_t>(wlen), L'\0');
+                MultiByteToWideChar(CP_UTF8, 0, line.c_str(), static_cast<int>(line.size()), wline.data(), wlen);
+                std::wstring normTrusted = NormalizeTrustPath(wline);
+                bool coversTarget = (normTarget == normTrusted) ||
+                    (normTarget.size() > normTrusted.size() &&
+                     normTarget.compare(0, normTrusted.size(), normTrusted) == 0 &&
+                     (normTarget[normTrusted.size()] == L'\\' || normTrusted.back() == L'\\'));
+                if (!coversTarget) {
+                    keptLines.push_back(line);
+                }
+            }
+        }
+        std::ofstream ofs(tf, std::ios::trunc | std::ios::binary);
+        if (ofs.is_open()) {
+            for (const auto& l : keptLines) {
+                ofs << l << "\n";
+            }
+        }
+    }
+    PHIDE_LOG_INFO(System, L"Workspace switched to Restricted Mode: " + folderPath);
+    m_isWorkspaceTrusted = false;
+    m_config.workspaceTrusted = false;
+    WorkspaceTrustGuard::SetTrusted(false);
+    m_editor.SetWorkspaceTrusted(false, m_drawer.HasOpenFolder() ? m_drawer.GetOpenFolderPath() : folderPath);
+    m_terminal.StopDebugSession();
+    StopAllLiveServers();
+    m_notificationsPanel.AddNotification(
+        ui::NotificationLevel::Warning,
+        L"Restricted Mode Enabled",
+        L"Execution services (terminal, Live Server, debugger, linters) are now blocked for this folder.",
+        { { L"Change Restriction", L"change_restriction" }, { L"Dismiss", L"dismiss" } },
+        true
+    );
+    if (m_hwnd) InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
+/**
+ * @brief Synchronizes Workspace Trust state for the opened folder.
+ *        Untrusted folders enter Restricted Mode with the top banner visible;
+ *        the Workspace Trust modal is opened on demand when the user clicks "Change Restriction".
+ */
+void Window::SyncWorkspaceTrustState(const std::wstring& folderPath, bool openTrustTabIfUntrusted) {
+    (void)openTrustTabIfUntrusted;
+    if (folderPath.empty()) {
+        m_isWorkspaceTrusted = true;
+        m_config.workspaceTrusted = true;
+        WorkspaceTrustGuard::SetTrusted(true);
+        m_editor.SetWorkspaceTrusted(true, L"");
+        m_editor.CloseWorkspaceTrustModal();
+        return;
+    }
+    m_isWorkspaceTrusted = IsFolderTrusted(folderPath);
+    m_config.workspaceTrusted = m_isWorkspaceTrusted;
+    WorkspaceTrustGuard::SetTrusted(m_isWorkspaceTrusted);
+    m_editor.SetWorkspaceTrusted(m_isWorkspaceTrusted, folderPath);
+    if (!m_isWorkspaceTrusted) {
+        std::wstring fn = std::filesystem::path(folderPath).filename().wstring();
+        if (fn.empty()) fn = folderPath;
+        m_notificationsPanel.AddNotification(
+            ui::NotificationLevel::Warning,
+            L"Restricted Mode: " + fn,
+            L"Editing, tasks, and debugging are disabled until this folder is trusted.",
+            { { L"Change Restriction", L"change_restriction" }, { L"Trust Folder", L"trust_folder" }, { L"Dismiss", L"dismiss" } },
+            true
+        );
+    } else {
+        m_editor.CloseWorkspaceTrustModal();
+    }
+    if (m_hwnd) InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
 std::wstring Window::ResolvePythonExeForFile(const std::wstring& filePath) const {
@@ -9606,27 +9764,14 @@ bool Window::HandleUnsavedSettingsPopupResult(bool confirmed, bool cancelBtnClic
 }
 
 void Window::DoOpenDatabaseSettings(ui::DatabaseModalTab initialTab) {
-    UpdateDatabaseModalRuntimeStatus();
+    m_dbSettingsModal.Open(initialTab);
+    m_header.CloseServerDatabaseDropdowns();
+    m_dbSettingsModal.SetCopiedFeedback(L"Checking status...");
+    InvalidateRect(m_hwnd, nullptr, FALSE);
 
-    std::wstring sqlName;
-    auto checkDirForSql = [](const std::filesystem::path& dir) -> std::wstring {
-        if (dir.empty()) return L"";
-        std::error_code ec;
-        if (std::filesystem::exists(dir / L"database.sql", ec)) return L"database.sql";
-        for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
-            if (entry.is_regular_file(ec) && entry.path().extension() == L".sql") {
-                return entry.path().filename().wstring();
-            }
-        }
-        return L"";
-    };
-
-    if (!m_workspace.GetRootPath().empty()) {
-        sqlName = checkDirForSql(m_workspace.GetRootPath());
-    }
-    if (sqlName.empty() && !m_runningProjectRoot.empty()) {
-        sqlName = checkDirForSql(m_runningProjectRoot);
-    }
+    std::filesystem::path wsRoot = m_workspace.GetRootPath();
+    std::filesystem::path runRoot = m_runningProjectRoot;
+    std::filesystem::path phideRoot = GetPhideRoot();
     std::wstring activeDocPath;
     if (m_focusedGroupIdx >= 0 && m_focusedGroupIdx < (int)m_editorGroups.size()) {
         auto& grp = m_editorGroups[m_focusedGroupIdx];
@@ -9634,23 +9779,40 @@ void Window::DoOpenDatabaseSettings(ui::DatabaseModalTab initialTab) {
             activeDocPath = grp.docs[grp.activeDocIdx].filePath;
         }
     }
-    if (sqlName.empty() && !activeDocPath.empty()) {
-        sqlName = checkDirForSql(std::filesystem::path(activeDocPath).parent_path());
-    }
-    m_dbSettingsModal.SetSqlFileAvailable(sqlName);
+    HWND hwndTarget = m_hwnd.load();
 
-    {
-        auto phps = server::LiveServer::DiscoverInstalledPhpVersions(GetPhideRoot());
+    std::thread([this, wsRoot, runRoot, phideRoot, activeDocPath, hwndTarget]() {
+        if (m_isDestroying.load()) return;
+        auto checkDirForSql = [](const std::filesystem::path& dir) -> std::wstring {
+            if (dir.empty()) return L"";
+            std::error_code ec;
+            if (std::filesystem::exists(dir / L"database.sql", ec)) return L"database.sql";
+            for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+                if (entry.is_regular_file(ec) && entry.path().extension() == L".sql") {
+                    return entry.path().filename().wstring();
+                }
+            }
+            return L"";
+        };
+
+        std::wstring sqlName = checkDirForSql(wsRoot);
+        if (sqlName.empty() && !runRoot.empty()) sqlName = checkDirForSql(runRoot);
+        if (sqlName.empty() && !activeDocPath.empty()) sqlName = checkDirForSql(std::filesystem::path(activeDocPath).parent_path());
+
+        auto phps = server::LiveServer::DiscoverInstalledPhpVersions(phideRoot);
         std::vector<std::pair<std::wstring, std::wstring>> phpPairs;
         for (const auto& p : phps) {
             phpPairs.push_back({ L"PHP " + p.version + L" (" + std::filesystem::path(p.exePath).parent_path().filename().wstring() + L")", p.exePath });
         }
+        if (m_isDestroying.load()) return;
+        m_dbSettingsModal.SetSqlFileAvailable(sqlName);
         m_dbSettingsModal.SetAvailablePhpVersions(phpPairs);
-    }
-
-    m_dbSettingsModal.Open(initialTab);
-    m_header.CloseServerDatabaseDropdowns();
-    InvalidateRect(m_hwnd, nullptr, FALSE);
+        UpdateDatabaseModalRuntimeStatus();
+        m_dbSettingsModal.SetCopiedFeedback(L"");
+        if (hwndTarget && IsWindow(hwndTarget)) {
+            InvalidateRect(hwndTarget, nullptr, FALSE);
+        }
+    }).detach();
 }
 
 void Window::RunManualGarbageCollection(bool aggressive) {
@@ -9712,18 +9874,7 @@ void Window::RunManualGarbageCollection(bool aggressive) {
 }
 
 void Window::DoOpenServerSettings() {
-    UpdateDatabaseModalRuntimeStatus();
-    {
-        auto phps = server::LiveServer::DiscoverInstalledPhpVersions(GetPhideRoot());
-        std::vector<std::pair<std::wstring, std::wstring>> phpPairs;
-        for (const auto& p : phps) {
-            phpPairs.push_back({ L"PHP " + p.version + L" (" + std::filesystem::path(p.exePath).parent_path().filename().wstring() + L")", p.exePath });
-        }
-        m_dbSettingsModal.SetAvailablePhpVersions(phpPairs);
-    }
-    m_dbSettingsModal.Open(ui::DatabaseModalTab::NginxServer);
-    m_header.CloseServerDatabaseDropdowns();
-    InvalidateRect(m_hwnd, nullptr, FALSE);
+    DoOpenDatabaseSettings(ui::DatabaseModalTab::NginxServer);
 }
 
 void Window::DoShowSearch() {
@@ -10079,7 +10230,9 @@ void Window::AnimateTerminalClose() {
 }
 
 void Window::AnimateRightSidebarOpen() {
-    m_extensionsPanel.Open();
+    if (!m_notificationsPanel.IsOpen()) {
+        m_extensionsPanel.Open();
+    }
     m_targetRightSidebarProgress = 1.0f;
     m_isRightSidebarAnimating = true;
     SetTimer(m_hwnd, m_animTimerId, 16, nullptr);
@@ -10091,7 +10244,66 @@ void Window::AnimateRightSidebarClose() {
     SetTimer(m_hwnd, m_animTimerId, 16, nullptr);
 }
 
+void Window::OpenNotificationsInDock(ui::NotificationDockPos pos) {
+    m_notificationsPanel.SetDockPos(pos);
+    m_notificationsPanel.SetBellVisible(true);
+    m_notificationsPanel.MarkAllRead();
+    m_notificationsLeftOpen = false;
+    m_notificationsBottomOpen = false;
+
+    if (pos == ui::NotificationDockPos::LeftTop || pos == ui::NotificationDockPos::LeftBottom) {
+        if (m_extensionsPanel.IsOpen()) AnimateRightSidebarClose();
+        m_notificationsPanel.Open();
+        m_notificationsLeftOpen = true;
+        m_config.isDrawerOpen = true;
+        m_targetDrawerProgress = 1.0f;
+        m_isDrawerAnimating = true;
+        SetTimer(m_hwnd, m_animTimerId, 16, nullptr);
+    } else if (pos == ui::NotificationDockPos::BottomLeft || pos == ui::NotificationDockPos::BottomRight) {
+        if (m_extensionsPanel.IsOpen()) AnimateRightSidebarClose();
+        m_bottomProblemsActive = false;
+        m_bottomRemoteActive = false;
+        m_bottomLogcatActive = false;
+        m_notificationsPanel.Open();
+        m_notificationsBottomOpen = true;
+        if (!m_terminal.IsOpen()) m_terminal.SetIsOpen(true);
+        m_targetTerminalProgress = 1.0f;
+        m_terminalAnimProgress = 1.0f;
+        m_isTerminalAnimating = false;
+    } else {
+        m_extensionsPanel.Close();
+        m_notificationsPanel.Open();
+        AnimateRightSidebarOpen();
+    }
+    UpdateEditorGroupBounds();
+    InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
+void Window::CloseNotificationsAllDocks() {
+    if (m_notificationsLeftOpen) {
+        m_notificationsLeftOpen = false;
+        m_notificationsPanel.Close();
+        m_config.isDrawerOpen = false;
+        m_targetDrawerProgress = 0.0f;
+        m_isDrawerAnimating = true;
+        SetTimer(m_hwnd, m_animTimerId, 16, nullptr);
+    } else if (m_notificationsBottomOpen) {
+        m_notificationsBottomOpen = false;
+        m_notificationsPanel.Close();
+        AnimateTerminalClose();
+    } else {
+        m_notificationsPanel.Close();
+        AnimateRightSidebarClose();
+    }
+    InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
 void Window::DoCreateTerminal() {
+    if (!m_isWorkspaceTrusted) {
+        m_editor.OpenWorkspaceTrustModal();
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+        return;
+    }
     std::wstring dir;
     if (m_drawer.HasOpenFolder()) {
         dir = m_drawer.GetOpenFolderPath();
@@ -10152,10 +10364,11 @@ void Window::DoCreateTerminal() {
         m_terminal.Open(dir);
         m_isTerminalFocused = true;
         AnimateTerminalOpen();
-    } else if (IsBottomProblemsVisible() || IsBottomRemoteVisible() || IsBottomLogcatVisible()) {
+    } else if (IsBottomProblemsVisible() || IsBottomRemoteVisible() || IsBottomLogcatVisible() || m_notificationsBottomOpen) {
         m_bottomProblemsActive = false;
         m_bottomRemoteActive = false;
         m_bottomLogcatActive = false;
+        m_notificationsBottomOpen = false;
         m_problemsSearchFocused = false;
         m_isTerminalFocused = true;
         AnimateTerminalOpen();
@@ -13043,6 +13256,11 @@ void Window::DoOpenCommitEditMsg() {
 }
 
 void Window::DoRunActiveDocument() {
+    if (!m_isWorkspaceTrusted) {
+        m_editor.OpenWorkspaceTrustModal();
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+        return;
+    }
     auto* pDoc = GetActiveDoc();
     if (!pDoc) return;
 
@@ -13211,6 +13429,11 @@ void Window::DoRunActiveDocument() {
 }
 
 void Window::DoDebugActiveDocument() {
+    if (!m_isWorkspaceTrusted) {
+        m_editor.OpenWorkspaceTrustModal();
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+        return;
+    }
     auto* pDoc = GetActiveDoc();
     if (!pDoc) return;
 
@@ -13879,32 +14102,27 @@ void Window::StartMysqlServer() {
         m_hMysqlProcess = pi.hProcess;
         CloseHandle(pi.hThread);
 
-        bool exitedEarly = false;
-        for (int attempt = 0; attempt < 60; ++attempt) {
-            if (IsPortListening(m_mysqlPort)) break;
-            if (WaitForSingleObject(m_hMysqlProcess, 0) == WAIT_OBJECT_0) {
-                exitedEarly = true;
-                break;
+        int mysqlPortSnap = m_mysqlPort;
+        HWND hwndTarget = m_hwnd.load();
+        HANDLE hDup = nullptr;
+        DuplicateHandle(GetCurrentProcess(), m_hMysqlProcess, GetCurrentProcess(), &hDup, 0, FALSE, DUPLICATE_SAME_ACCESS);
+        std::thread([this, hDup, mysqlPortSnap, hwndTarget]() {
+            for (int attempt = 0; attempt < 60 && !m_isDestroying.load(); ++attempt) {
+                if (IsPortListening(mysqlPortSnap)) {
+                    PHIDE_LOG_INFO(Server, L"Started MySQL daemon cleanly on port " + std::to_wstring(mysqlPortSnap));
+                    m_editor.UpdateMysqlProfilesPort(mysqlPortSnap);
+                    RefreshDatabaseSchemaAsync();
+                    if (hwndTarget && IsWindow(hwndTarget)) InvalidateRect(hwndTarget, nullptr, FALSE);
+                    break;
+                }
+                if (hDup && WaitForSingleObject(hDup, 0) == WAIT_OBJECT_0) {
+                    break;
+                }
+                Sleep(50);
             }
-            Sleep(50);
-        }
-
-        if (IsPortListening(m_mysqlPort)) {
-            PHIDE_LOG_INFO(Server, L"Started MySQL daemon cleanly on port " + std::to_wstring(m_mysqlPort));
-            m_editor.UpdateMysqlProfilesPort(m_mysqlPort);
-            RefreshDatabaseSchemaAsync();
-            return;
-        }
-
-        if (exitedEarly) {
-            PHIDE_LOG_WARN(Server, L"mysqld.exe exited early before binding port " + std::to_wstring(m_mysqlPort) + L"; retrying next open port.");
-            CloseHandle(m_hMysqlProcess);
-            m_hMysqlProcess = nullptr;
-            candidatePort++;
-            continue;
-        }
-        // Still initializing without exit; leave loop and avoid leaking dead process if it crashes later
-        break;
+            if (hDup) CloseHandle(hDup);
+        }).detach();
+        return;
     }
 }
 
@@ -15589,6 +15807,71 @@ bool Window::Create(HINSTANCE hInstance, int nCmdShow) {
     // Wire Package Manager & Notebook HWND for embedded WebView2
     m_editor.GetPackageManagerView().SetHwnd(m_hwnd);
     m_editor.GetNotebookView().SetHostHwnd(m_hwnd);
+    m_editor.SetOnTrustCurrentFolder([this]() {
+        std::wstring ws = m_drawer.HasOpenFolder() ? m_drawer.GetOpenFolderPath() : m_workspace.GetRootPath().wstring();
+        TrustWorkspaceFolder(ws);
+    });
+    m_editor.SetOnTrustParentFolder([this]() {
+        std::wstring ws = m_drawer.HasOpenFolder() ? m_drawer.GetOpenFolderPath() : m_workspace.GetRootPath().wstring();
+        std::filesystem::path parent = std::filesystem::path(ws).parent_path();
+        TrustWorkspaceFolder(parent.empty() ? ws : parent.wstring());
+    });
+    m_editor.SetOnRestrictCurrentFolder([this]() {
+        std::wstring ws = m_drawer.HasOpenFolder() ? m_drawer.GetOpenFolderPath() : m_workspace.GetRootPath().wstring();
+        RestrictWorkspaceFolder(ws);
+    });
+    m_editor.SetOnOpenWorkspaceTrustView([this]() {
+        m_editor.OpenWorkspaceTrustModal();
+    });
+    m_notificationsPanel.SetOnRequestClose([this]() {
+        CloseNotificationsAllDocks();
+    });
+    m_notificationsPanel.SetOnRemoveFromSidebar([this]() {
+        CloseNotificationsAllDocks();
+    });
+    m_notificationsPanel.SetOnMoveTo([this](ui::NotificationDockPos newPos) {
+        if (m_notificationsLeftOpen) {
+            m_config.isDrawerOpen = false;
+            m_targetDrawerProgress = 0.0f;
+            m_isDrawerAnimating = true;
+        }
+        if (m_notificationsBottomOpen) AnimateTerminalClose();
+        if (m_rightSidebarAnimProgress > 0.001f) AnimateRightSidebarClose();
+        OpenNotificationsInDock(newPos);
+    });
+    m_notificationsPanel.SetOnResize([this](int delta) {
+        auto pos = m_notificationsPanel.GetDockPos();
+        if (pos == ui::NotificationDockPos::LeftTop || pos == ui::NotificationDockPos::LeftBottom) {
+            m_config.drawerWidth = (delta == 0) ? 280 : (std::clamp)(m_config.drawerWidth + delta * 60, 220, 560);
+            UpdateEditorGroupBounds();
+        } else if (pos == ui::NotificationDockPos::BottomLeft || pos == ui::NotificationDockPos::BottomRight) {
+            float h = (delta == 0) ? 280.0f : (std::clamp)(m_config.terminalHeight + static_cast<float>(delta * 60), 160.0f, 540.0f);
+            m_config.terminalHeight = h;
+            m_terminal.SetHeight(h);
+        } else {
+            m_config.rightSidebarWidth = (delta == 0) ? 320 : (std::clamp)(m_config.rightSidebarWidth + delta * 60, 240, 600);
+            UpdateEditorGroupBounds();
+        }
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+    });
+    m_notificationsPanel.SetOnAction([this](uint64_t notifId, const std::wstring& actionId) {
+        if (actionId == L"trust_folder") {
+            std::wstring ws = m_drawer.HasOpenFolder() ? m_drawer.GetOpenFolderPath() : m_workspace.GetRootPath().wstring();
+            TrustWorkspaceFolder(ws);
+            m_notificationsPanel.RemoveById(notifId);
+            m_notificationsPanel.AddNotification(ui::NotificationLevel::Success, L"Workspace Trusted",
+                L"Full editing, tasks, and debugging are now enabled for this folder.");
+        } else if (actionId == L"change_restriction") {
+            m_editor.OpenWorkspaceTrustModal();
+        } else if (actionId == L"open_settings") {
+            DoOpenSettings();
+        } else if (actionId == L"open_runtimes") {
+            m_notificationsPanel.Close();
+            m_extensionsPanel.Open();
+            AnimateRightSidebarOpen();
+        }
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+    });
     m_editor.GetApiTesterView().SetHwnd(m_hwnd);
     m_editor.GetApiTesterView().SetOnJumpToErrorLocation([this](const std::wstring& targetPath, size_t line1Based) {
         if (targetPath.empty()) return;
@@ -16496,13 +16779,13 @@ void Window::OnPaint() {
     m_terminal.SetFullScreenProgress(m_termFullScreenProgress);
 
     // Apply margin gap when bottom dock (Terminal, Problems, Remote Explorer, or Logcat panel) is open
-    const bool hasBottomDock = IsBottomProblemsVisible() || IsBottomRemoteVisible() || IsBottomLogcatVisible() ||
+    const bool hasBottomDock = IsBottomProblemsVisible() || IsBottomRemoteVisible() || IsBottomLogcatVisible() || m_notificationsBottomOpen ||
         (m_terminalAnimProgress > 0.001f && m_terminal.IsOpen() && m_terminal.GetDockPosition() == 0);
     const float termGap = hasBottomDock
         ? (m_config.ScaleF(8.0f) * (1.0f - ((IsBottomProblemsVisible() || IsBottomRemoteVisible() || IsBottomLogcatVisible()) ? 0.0f : m_termFullScreenProgress)))
         : 0.0f;
 
-    const float effectiveRailW = m_config.zenMode ? 0.0f : railW;
+    const float effectiveRailW = (m_config.zenMode || !m_config.showActivityBar) ? 0.0f : railW;
     const float effectiveStatusBarH = (m_config.showStatusBar && !m_config.zenMode) ? m_config.ScaleF(22.0f) : 0.0f;
     const float effectiveTermH = m_config.zenMode ? 0.0f : currentTermH;
     const float effectiveTermGap = m_config.zenMode ? 0.0f : termGap;
@@ -16600,7 +16883,7 @@ void Window::OnPaint() {
         } else {
             m_pRenderTarget->PushAxisAlignedClip(editorClip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         }
-        const bool suppressNbWebViews = (m_popupMenu.IsOpen() || m_themePicker.IsOpen() || m_colorPicker.IsOpen() ||
+        const bool suppressNbWebViews = (m_editor.IsWorkspaceTrustModalOpen() || m_popupMenu.IsOpen() || m_themePicker.IsOpen() || m_colorPicker.IsOpen() ||
             m_remoteModal.IsOpen() || m_quickOpen.IsOpen() || m_confirmDiscardModal.IsOpen() ||
             m_gitErrorModal.IsOpen() || m_dbSettingsModal.IsOpen() ||
             m_drawer.IsPublishRepoModalOpen() || m_drawer.IsGitPromptModalOpen() || m_drawer.IsGitHubLoginModalOpen() ||
@@ -16642,7 +16925,7 @@ void Window::OnPaint() {
                 float paneW = (std::max)(20.0f, group.bounds.right - group.bounds.left);
                 float gutterW = ui::EditorCanvas::ComputeGutterWidth(m_config, doc.buffer.GetLineCount());
                 float breadcrumbH = m_config.showBreadcrumbs ? m_config.ScaleF(24.0f) : 0.0f;
-                float topY = group.bounds.top + tabH + breadcrumbH;
+                float topY = group.bounds.top + tabH + breadcrumbH + m_editor.GetTopBannerOffset(m_config);
                 float lineH = m_config.ScaleF(std::round(m_config.fontSize * m_config.lineHeightMultiplier));
                 float charW = m_config.ScaleF(7.8f);
 
@@ -16706,7 +16989,12 @@ void Window::OnPaint() {
             m_pRenderTarget->GetTransform(&prevXf);
             m_pRenderTarget->SetTransform(D2D1::Matrix3x2F::Translation(drawerDx, 0.0f) * prevXf);
         }
-        m_drawer.Render(m_pRenderTarget.Get(), m_theme, m_config, drawerH, currentDrawerW, true);
+        if (m_notificationsLeftOpen && m_notificationsPanel.IsOpen()) {
+            const float notifLeft = m_config.sideBarOnRight ? dRailW : dLeft;
+            m_notificationsPanel.Render(m_pRenderTarget.Get(), m_theme, m_config, notifLeft, headerH, currentDrawerW, (std::max)(50.0f, drawerH - headerH), false);
+        } else {
+            m_drawer.Render(m_pRenderTarget.Get(), m_theme, m_config, drawerH, currentDrawerW, true);
+        }
         if (drawerDx != 0.0f) {
             m_pRenderTarget->SetTransform(prevXf);
         }
@@ -16722,7 +17010,11 @@ void Window::OnPaint() {
         float rightSidebarH = (std::max)(50.0f, editorH - headerH);
         D2D1_RECT_F clipRect = D2D1::RectF(rightSidebarX, headerH, clientW - primaryRightReserved, headerH + rightSidebarH);
         m_pRenderTarget->PushAxisAlignedClip(clipRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-        m_extensionsPanel.Render(m_pRenderTarget.Get(), m_theme, m_config, rightSidebarX, headerH, fullRightSidebarW, rightSidebarH, !hasBottomDock);
+        if (m_notificationsPanel.IsOpen()) {
+            m_notificationsPanel.Render(m_pRenderTarget.Get(), m_theme, m_config, rightSidebarX, headerH, fullRightSidebarW, rightSidebarH, !hasBottomDock);
+        } else {
+            m_extensionsPanel.Render(m_pRenderTarget.Get(), m_theme, m_config, rightSidebarX, headerH, fullRightSidebarW, rightSidebarH, !hasBottomDock);
+        }
         m_pRenderTarget->PopAxisAlignedClip();
     } else if (m_extensionsPanel.HasActiveProcesses()) {
         auto* curDoc = GetActiveDoc();
@@ -16763,27 +17055,43 @@ void Window::OnPaint() {
     if (m_terminal.GetDockPosition() == 1 && FindVisibleTerminalEditorGroup() < 0) {
         m_terminal.ClearBounds();
     }
-    if (IsBottomProblemsVisible()) {
-        const float dockRightClientW = (m_config.sideBarOnRight && !m_config.zenMode) ? (clientW - effectiveRailW) : (clientW - rightChromeRailW);
-        RenderBottomProblemsPanel(m_pRenderTarget.Get(), dockRightClientW, clientH, statusBarH, terminalLeft);
-    } else if (IsBottomRemoteVisible()) {
-        const float dockRightClientW = (m_config.sideBarOnRight && !m_config.zenMode) ? (clientW - effectiveRailW) : (clientW - rightChromeRailW);
-        RenderBottomRemotePanel(m_pRenderTarget.Get(), dockRightClientW, clientH, statusBarH, terminalLeft);
-    } else if (IsBottomLogcatVisible()) {
-        const float dockRightClientW = (m_config.sideBarOnRight && !m_config.zenMode) ? (clientW - effectiveRailW) : (clientW - rightChromeRailW);
-        RenderBottomLogcatPanel(m_pRenderTarget.Get(), dockRightClientW, clientH, statusBarH, terminalLeft);
-    } else if (m_terminal.IsOpen()) {
-        if (m_terminal.GetDockPosition() == 2) {
-            float termW = m_terminal.GetRightWidth();
-            float termX = clientW - rightChromeRailW - termW;
-            float termY = headerH;
-            float termH = (std::max)(50.0f, clientH - statusBarH - headerH);
-            m_terminal.RenderBounds(m_pRenderTarget.Get(), m_theme, m_config,
-                                    D2D1::RectF(termX, termY, clientW - rightChromeRailW, termY + termH), clientH, true);
-        } else if (m_terminal.GetDockPosition() == 0 && m_terminalAnimProgress > 0.001f) {
-            const float termRenderClientW = (m_config.sideBarOnRight && !m_config.zenMode) ? (clientW - effectiveRailW) : (clientW - rightChromeRailW);
-            m_terminal.Render(m_pRenderTarget.Get(), m_theme, m_config, termRenderClientW, clientH - statusBarH, terminalLeft, currentTermH);
+    if (IsBottomProblemsVisible() || IsBottomRemoteVisible() || IsBottomLogcatVisible() || m_notificationsBottomOpen ||
+        (m_terminal.IsOpen() && m_terminal.GetDockPosition() == 0 && m_terminalAnimProgress > 0.001f)) {
+        float dockLeft = terminalLeft;
+        float dockRight = (m_config.sideBarOnRight && !m_config.zenMode) ? (clientW - effectiveRailW) : (clientW - rightChromeRailW);
+        if (m_config.panelAlignCenter && !m_config.zenMode) {
+            if (!m_config.sideBarOnRight) {
+                dockLeft += currentDrawerW;
+            } else {
+                dockRight -= currentDrawerW;
+            }
+            if (hasRightSidebar) {
+                dockRight -= currentRightSidebarW;
+            }
+            if (dockRight < dockLeft + m_config.ScaleF(120.0f)) {
+                dockLeft = terminalLeft;
+                dockRight = (m_config.sideBarOnRight && !m_config.zenMode) ? (clientW - effectiveRailW) : (clientW - rightChromeRailW);
+            }
         }
+        if (IsBottomProblemsVisible()) {
+            RenderBottomProblemsPanel(m_pRenderTarget.Get(), dockRight, clientH, statusBarH, dockLeft);
+        } else if (IsBottomRemoteVisible()) {
+            RenderBottomRemotePanel(m_pRenderTarget.Get(), dockRight, clientH, statusBarH, dockLeft);
+        } else if (IsBottomLogcatVisible()) {
+            RenderBottomLogcatPanel(m_pRenderTarget.Get(), dockRight, clientH, statusBarH, dockLeft);
+        } else if (m_notificationsBottomOpen && m_notificationsPanel.IsOpen()) {
+            float nTop = clientH - statusBarH - currentTermH;
+            m_notificationsPanel.Render(m_pRenderTarget.Get(), m_theme, m_config, dockLeft, nTop, (std::max)(60.0f, dockRight - dockLeft), currentTermH, false);
+        } else if (m_terminal.IsOpen() && m_terminal.GetDockPosition() == 0 && m_terminalAnimProgress > 0.001f) {
+            m_terminal.Render(m_pRenderTarget.Get(), m_theme, m_config, dockRight, clientH - statusBarH, dockLeft, currentTermH);
+        }
+    } else if (m_terminal.IsOpen() && m_terminal.GetDockPosition() == 2) {
+        float termW = m_terminal.GetRightWidth();
+        float termX = clientW - rightChromeRailW - termW;
+        float termY = headerH;
+        float termH = (std::max)(50.0f, clientH - statusBarH - headerH);
+        m_terminal.RenderBounds(m_pRenderTarget.Get(), m_theme, m_config,
+                                D2D1::RectF(termX, termY, clientW - rightChromeRailW, termY + termH), clientH, true);
     } else {
         m_terminal.ClearBounds();
     }
@@ -16999,13 +17307,17 @@ void Window::OnPaint() {
     }
 
     // 4. Render Collapsed Activity Rail (Home -> Search -> Git with customized tooltips)
-    if (!m_config.zenMode) {
+    if (!m_config.zenMode && m_config.showActivityBar) {
         m_rail.SetGitLoading(m_drawer.HasOpenFolder() ? m_drawer.IsGitLoading() : false);
         m_rail.SetGitBadgeCount(m_drawer.HasOpenFolder() ? m_drawer.GetGitChanges().size() : 0);
         m_rail.SetBottomDebugActive(!IsBottomProblemsVisible() && !IsBottomRemoteVisible() && !IsBottomLogcatVisible() &&
                                     m_terminal.IsOpen() && m_terminalAnimProgress > 0.01f && m_terminal.IsDebugConsoleActive());
         m_rail.SetBottomRemoteActive(IsBottomRemoteVisible());
         m_rail.SetBottomLogcatActive(IsBottomLogcatVisible());
+        m_rail.SetNotificationsBellConfig(m_notificationsPanel.IsBellVisible(),
+                                          static_cast<int>(m_notificationsPanel.GetDockPos()),
+                                          m_notificationsPanel.IsOpen(),
+                                          m_notificationsPanel.HasUnread());
         m_rail.Render(m_pRenderTarget.Get(), m_theme, m_config, clientH - statusBarH, clientW);
     }
 
@@ -17016,9 +17328,17 @@ void Window::OnPaint() {
 
     // 4. Render Dark Frameless Title Header at Top (hidden in Zen Mode)
     m_header.SetExtensionsActive(m_extensionsPanel.IsOpen());
+    m_header.SetNotificationsActive(m_notificationsPanel.IsOpen());
+    m_header.SetHasUnreadNotifications(m_notificationsPanel.HasUnread());
+    m_header.SetNotificationsDockPos(static_cast<int>(m_notificationsPanel.GetDockPos()));
+    m_header.SetShowNotificationsBell(m_notificationsPanel.IsBellVisible());
+    m_header.SetRightRailBottomY(clientH - statusBarH);
     UpdateExecutionButtonStates();
     if (!m_config.zenMode) {
-        if (auto* pActiveHeaderDoc = GetActiveDoc()) {
+        auto* pActiveHeaderDoc = GetActiveDoc();
+        if (!pActiveHeaderDoc) {
+            m_lastRunnableFileName.clear();
+        } else {
             if (!pActiveHeaderDoc->isSpecialView && !pActiveHeaderDoc->isImageView &&
                 !pActiveHeaderDoc->isDiffView && !pActiveHeaderDoc->isFolderView) {
                 std::wstring lf = pActiveHeaderDoc->fileName;
@@ -17037,6 +17357,11 @@ void Window::OnPaint() {
         }
         m_header.SetActiveFileName(m_lastRunnableFileName);
         m_header.Render(m_pRenderTarget.Get(), m_theme, m_config, clientW, IsZoomed(m_hwnd));
+    }
+
+    // 4b. Render Notifications '⋮' Menu & Submenus unclipped above all sidebars/editors
+    if (m_notificationsPanel.IsOpen()) {
+        m_notificationsPanel.RenderOverlay(m_pRenderTarget.Get(), m_theme, m_config);
     }
 
     // 5. Render Active Popup Dropdown Menu Overlay (only in the HWND that owns the popup)
@@ -17253,8 +17578,12 @@ void Window::OnPaint() {
         }
     }
 
+    if (m_editor.IsWorkspaceTrustModalOpen()) {
+        m_editor.RenderWorkspaceTrustModal(m_pRenderTarget.Get(), m_theme, m_config, clientW, clientH);
+    }
+
     // Hide native child WebView2 HWND while modal overlays / menus / fullscreen terminal cover the canvas
-    if (m_popupMenu.IsOpen() || m_themePicker.IsOpen() || m_colorPicker.IsOpen() ||
+    if (m_editor.IsWorkspaceTrustModalOpen() || m_popupMenu.IsOpen() || m_themePicker.IsOpen() || m_colorPicker.IsOpen() ||
         m_remoteModal.IsOpen() || m_quickOpen.IsOpen() || m_confirmDiscardModal.IsOpen() ||
         m_gitErrorModal.IsOpen() || m_dbSettingsModal.IsOpen() ||
         m_drawer.IsPublishRepoModalOpen() || m_drawer.IsGitPromptModalOpen() || m_drawer.IsGitHubLoginModalOpen() ||
@@ -19743,7 +20072,7 @@ bool Window::HitTestLeftSidebarSplitter(POINT pt) const {
 }
 
 bool Window::HitTestRightSidebarSplitter(POINT pt) const {
-    if (m_rightSidebarAnimProgress < 0.5f || !m_extensionsPanel.IsOpen()) return false;
+    if (m_rightSidebarAnimProgress < 0.5f || (!m_extensionsPanel.IsOpen() && !m_notificationsPanel.IsOpen())) return false;
     RECT rcClient;
     GetClientRect(m_hwnd, &rcClient);
     float clientW = static_cast<float>(rcClient.right - rcClient.left);
@@ -20695,7 +21024,7 @@ void Window::HandleMouseMove(POINT clientPt, WPARAM wParam) {
                                     m_hasDragDropTarget = true;
                                 } else {
                                     const float breadcrumbH = m_config.showBreadcrumbs ? m_config.ScaleF(24.0f) : 0.0f;
-                                    const float topY = group.bounds.top + tabH + breadcrumbH;
+                                    const float topY = group.bounds.top + tabH + breadcrumbH + m_editor.GetTopBannerOffset(m_config);
                                     const float lineH = m_config.ScaleF(std::round(m_config.fontSize * m_config.lineHeightMultiplier));
                                     float relY = static_cast<float>(clientPt.y) - (topY + m_config.ScaleF(6.0f));
                                     if (relY < 0.0f) relY = 0.0f;
@@ -21072,6 +21401,14 @@ void Window::HandleMouseMove(POINT clientPt, WPARAM wParam) {
         }
     }
 
+    // Consume mouse-move events while the Workspace Trust modal is open so the editor behind it is unaffected
+    if (m_editor.HandleWorkspaceTrustMouseMove(clientPt)) {
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+    }
+    if (!m_activeFloatingWindow && m_editor.IsWorkspaceTrustModalOpen()) {
+        return;
+    }
+
     // Check horizontal scrollbar dragging
     if (pActiveDoc && pActiveDoc->isDraggingHScrollbar) {
         if ((wParam & MK_LBUTTON) == 0) {
@@ -21119,12 +21456,32 @@ void Window::HandleMouseMove(POINT clientPt, WPARAM wParam) {
                 needRepaint = true;
             }
         } else if (pActiveDoc->viewType == L"settings") {
-            if (m_editor.GetSettingsView().IsDraggingScrollbar()) {
+            if (m_editor.GetSettingsView().IsDraggingScrollbar() || m_editor.GetSettingsView().IsDraggingSlider()) {
                 if ((wParam & MK_LBUTTON) == 0) {
                     m_editor.GetSettingsView().ReleaseScrollbarDrag();
+                    m_editor.GetSettingsView().HandleLButtonUp(clientPt);
                     ReleaseCapture();
                     InvalidateRect(m_hwnd, nullptr, FALSE);
                     return;
+                }
+            }
+            if (m_editor.GetSettingsView().IsDraggingSlider()) {
+                std::wstring sliderModId;
+                if (m_editor.GetSettingsView().HandleSliderDrag(clientPt, m_config, sliderModId)) {
+                    if (sliderModId == L"editor.fontSize" || sliderModId == L"editor.lineHeight") {
+                        m_config.zoomLevel = m_config.fontSize / 15.0f;
+                        m_theme.SetEditorFont(m_config.fontFamily, m_config.fontSize);
+                        m_editor.ResetCharWidth();
+                        SyncThemeAndFontToFloatingWindows();
+                    } else if (sliderModId == L"terminal.integrated.defaultHeight") {
+                        m_terminal.SetHeight(m_config.terminalHeight);
+                    } else if (sliderModId == L"terminal.integrated.rightWidth") {
+                        m_terminal.SetRightWidth(m_config.terminalRightWidth);
+                    }
+                    if (!sliderModId.empty() && m_editor.GetSettingsView().GetActiveScope() == 2) {
+                        SaveCurrentWorkspaceSetting(sliderModId);
+                    }
+                    needRepaint = true;
                 }
             }
             if (m_editor.GetSettingsView().HandleMouseMove(clientPt)) {
@@ -21232,6 +21589,7 @@ void Window::HandleMouseMove(POINT clientPt, WPARAM wParam) {
     if (m_header.SetHoveredRunTarget(m_header.HitTestRunTarget(clientPt))) needRepaint = true;
     if (m_editor.SetHoveredMarkdownModeButton(m_editor.HitTestMarkdownModeButton(clientPt))) needRepaint = true;
     if (m_header.SetHoveredExtensions(m_header.HitTestExtensions(clientPt))) needRepaint = true;
+    if (m_header.SetHoveredNotifications(m_header.HitTestNotifications(clientPt))) needRepaint = true;
     if (m_header.SetHoveredDatabase(m_header.HitTestDatabase(clientPt))) needRepaint = true;
     if (m_header.SetHoveredServer(m_header.HitTestServer(clientPt))) needRepaint = true;
     int hovTestFilter = m_header.HitTestTestFilterClose(clientPt) ? 2 : (m_header.HitTestTestFilterChip(clientPt) ? 1 : 0);
@@ -21265,8 +21623,12 @@ void Window::HandleMouseMove(POINT clientPt, WPARAM wParam) {
     if (m_header.SetHoveredDbSettings(hovDbSet)) needRepaint = true;
     if (m_header.SetHoveredServerSettings(hovSrvSet)) needRepaint = true;
 
-    // Check Extensions right sidebar or floating processes HUD hover
-    if ((m_rightSidebarAnimProgress > 0.001f && m_extensionsPanel.IsOpen()) || m_extensionsPanel.HasActiveProcesses()) {
+    // Check Extensions / Notifications panel hover (Right, Left, or Bottom dock)
+    if (m_notificationsPanel.IsOpen() && (m_notificationsLeftOpen || m_notificationsBottomOpen || m_rightSidebarAnimProgress > 0.001f)) {
+        if (m_notificationsPanel.HandleMouseMove(clientPt)) {
+            needRepaint = true;
+        }
+    } else if ((m_rightSidebarAnimProgress > 0.001f && m_extensionsPanel.IsOpen()) || m_extensionsPanel.HasActiveProcesses()) {
         if (m_extensionsPanel.HandleMouseMove(clientPt)) {
             needRepaint = true;
         }
@@ -21330,6 +21692,7 @@ void Window::HandleMouseMove(POINT clientPt, WPARAM wParam) {
     // Check Rail icon hover (triggers customized tooltip)
     auto hoveredRail = m_rail.HitTest(clientPt);
     if (m_rail.SetHoveredTab(hoveredRail)) needRepaint = true;
+    if (m_rail.SetHoveredNotifications(m_rail.HitTestNotifications(clientPt))) needRepaint = true;
     if (m_editor.SetHoveredSplitTrayBtn(clientPt)) needRepaint = true;
 
     // Check Drawer hover
@@ -21757,6 +22120,28 @@ bool Window::HandlePopupMenuClick(POINT clientPt) {
                     case ui::MenuActionId::MoveSideBarRight:
                         m_config.sideBarOnRight = !m_config.sideBarOnRight;
                         UpdateEditorGroupBounds();
+                        SaveSessionState();
+                        InvalidateRect(m_hwnd, nullptr, FALSE);
+                        break;
+                    case ui::MenuActionId::ActivityBarPositionSide:
+                        m_config.showActivityBar = true;
+                        UpdateEditorGroupBounds();
+                        SaveSessionState();
+                        InvalidateRect(m_hwnd, nullptr, FALSE);
+                        break;
+                    case ui::MenuActionId::ActivityBarPositionHidden:
+                        m_config.showActivityBar = false;
+                        UpdateEditorGroupBounds();
+                        SaveSessionState();
+                        InvalidateRect(m_hwnd, nullptr, FALSE);
+                        break;
+                    case ui::MenuActionId::AlignPanelCenter:
+                        m_config.panelAlignCenter = true;
+                        SaveSessionState();
+                        InvalidateRect(m_hwnd, nullptr, FALSE);
+                        break;
+                    case ui::MenuActionId::AlignPanelJustify:
+                        m_config.panelAlignCenter = false;
                         SaveSessionState();
                         InvalidateRect(m_hwnd, nullptr, FALSE);
                         break;
@@ -22498,7 +22883,7 @@ bool Window::HandlePopupMenuClick(POINT clientPt) {
                         break;
                     case ui::MenuActionId::HelpAbout:
                         MessageBoxW(m_hwnd,
-                            L"Phide - Web Development IDE\nVersion 2026.g (Direct2D Native Desktop)\n\nFast, lightweight, native C++ desktop IDE for Web & PHP development.\n\nAuthor: John David Laniohan Perez\nEmail: john12david12perez@gmail.com",
+                            L"Phide - Web Development IDE\nVersion 2026 Bougainvillea (Direct2D Native Desktop)\n\nFast, lightweight, native C++ desktop IDE for Web & PHP development.\n\nAuthor: John David Laniohan Perez\nEmail: john12david12perez@gmail.com",
                             L"About Phide - Web Development IDE",
                             MB_OK | MB_ICONINFORMATION);
                         break;
@@ -22934,6 +23319,11 @@ void Window::HandleLButtonDown(POINT clientPt) {
             pActiveDoc->hoveredDiagnosticLine = static_cast<size_t>(-1);
         }
     }
+    if (!m_activeFloatingWindow && m_editor.HandleWorkspaceTrustMouseDown(clientPt)) {
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+        return;
+    }
+
     if (!m_activeFloatingWindow) {
     if (m_drawer.IsGitHubLoginModalOpen()) {
         if (m_drawer.HandleGitHubLoginMouseDown(clientPt)) {
@@ -24052,14 +24442,26 @@ void Window::HandleLButtonDown(POINT clientPt) {
         return;
     }
 
-    // 3e. Extensions 2x2 Grid Button Click (Toggles Right Sidebar)
+    // 3e. Extensions 2x2 Grid Button Click (Toggles Runtimes Right Sidebar)
     if (m_header.HitTestExtensions(clientPt)) {
         if (m_extensionsPanel.IsOpen()) {
             AnimateRightSidebarClose();
         } else {
+            m_notificationsPanel.Close();
+            m_extensionsPanel.Open();
             AnimateRightSidebarOpen();
         }
         InvalidateRect(m_hwnd, nullptr, FALSE);
+        return;
+    }
+
+    // 3e-1. Notifications Bell Button Click (Header Right Rail OR Activity Rail Left/Bottom)
+    if (m_header.HitTestNotifications(clientPt) || m_rail.HitTestNotifications(clientPt)) {
+        if (m_notificationsPanel.IsOpen()) {
+            CloseNotificationsAllDocks();
+        } else {
+            OpenNotificationsInDock(m_notificationsPanel.GetDockPos());
+        }
         return;
     }
 
@@ -24110,7 +24512,15 @@ void Window::HandleLButtonDown(POINT clientPt) {
         return;
     }
 
-    // 3f. Extensions Right Sidebar Panel Clicks
+    // 3f. Extensions / Notifications Panel Clicks (Right, Left, or Bottom dock)
+    if (m_notificationsPanel.IsOpen() &&
+        (m_notificationsLeftOpen || m_notificationsBottomOpen || m_rightSidebarAnimProgress > 0.001f) &&
+        m_notificationsPanel.HitTest(clientPt)) {
+        if (m_notificationsPanel.HandleLButtonDown(clientPt)) {
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+            return;
+        }
+    }
     if (m_rightSidebarAnimProgress > 0.001f && m_extensionsPanel.IsOpen() && m_extensionsPanel.HitTest(clientPt)) {
         bool handled = m_extensionsPanel.HandleLButtonDown(clientPt);
         if (handled) {
@@ -24477,7 +24887,7 @@ void Window::HandleLButtonDown(POINT clientPt) {
                     m_drawer.SetSearchFocus(0);
                     std::wstring modifiedId;
                     if (m_editor.GetSettingsView().HandleLButtonDown(clientPt, m_config, m_theme, modifiedId)) {
-                        if (m_editor.GetSettingsView().IsDraggingScrollbar()) {
+                        if (m_editor.GetSettingsView().IsDraggingScrollbar() || m_editor.GetSettingsView().IsDraggingSlider()) {
                             SetCapture(m_hwnd);
                         }
                         if (!modifiedId.empty()) {
@@ -24544,6 +24954,13 @@ void Window::HandleLButtonDown(POINT clientPt) {
                                 UpdateEditorGroupBounds();
                             } else if (modifiedId == L"editor.cursorBlinking") {
                                 m_editor.ResetCaretBlink();
+                            } else if (modifiedId == L"security.workspaceTrust") {
+                                std::wstring ws = m_drawer.HasOpenFolder() ? m_drawer.GetOpenFolderPath() : m_workspace.GetRootPath().wstring();
+                                if (m_config.workspaceTrusted) {
+                                    TrustWorkspaceFolder(ws);
+                                } else {
+                                    RestrictWorkspaceFolder(ws);
+                                }
                             }
                             if (m_editor.GetSettingsView().GetActiveScope() == 2) {
                                 SaveCurrentWorkspaceSetting(modifiedId);
@@ -25060,7 +25477,7 @@ void Window::HandleLButtonDown(POINT clientPt) {
                         float rightX = dividerX + dividerW;
                         const float tabH = EffectiveTabBarHeight();
                         const float breadcrumbH = m_config.showBreadcrumbs ? m_config.ScaleF(24.0f) : 0.0f;
-                        float codeTopY = group.bounds.top + tabH + breadcrumbH + subHeaderH;
+                        float codeTopY = group.bounds.top + tabH + breadcrumbH + m_editor.GetTopBannerOffset(m_config) + subHeaderH;
 
                         if (clientPt.y >= codeTopY && lineH > 0.0f) {
                             size_t clickedLine = doc.scrollLine + static_cast<size_t>((clientPt.y - codeTopY) / lineH);
@@ -26156,6 +26573,10 @@ void Window::HandleLButtonDown(POINT clientPt) {
 
     // 7. Activity Rail Clicks (Files, Search, Git, Debug, Packages)
     auto railHit = m_rail.HitTest(clientPt);
+    if (railHit != ui::RailTabId::None && m_notificationsLeftOpen) {
+        m_notificationsLeftOpen = false;
+        m_notificationsPanel.Close();
+    }
     if (railHit != ui::RailTabId::None) {
         if (railHit == ui::RailTabId::FileNetwork) {
             OpenSpecialView(L"graph", L"Graph view");
@@ -27347,6 +27768,11 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                     SetCursor(LoadCursor(nullptr, IDC_ARROW));
                     return TRUE;
                 }
+                // Keep arrow/hand cursor over Workspace Trust modal and prevent editor I-beam bleed-through
+                if (m_editor.IsWorkspaceTrustModalOpen()) {
+                    SetCursor(LoadCursor(nullptr, m_editor.IsPointOverWorkspaceTrustLink(pt) ? IDC_HAND : IDC_ARROW));
+                    return TRUE;
+                }
 
                 // 00.01 Publish Repo Modal
                 if (m_drawer.IsPublishRepoModalOpen()) {
@@ -27555,7 +27981,7 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                 }
 
                 // Set pointer (hand) cursor when hovering over sidebar icons
-                if (m_rail.HitTest(pt) != ui::RailTabId::None) {
+                if (m_rail.HitTest(pt) != ui::RailTabId::None || m_rail.HitTestNotifications(pt)) {
                     SetCursor(LoadCursor(nullptr, IDC_HAND));
                     return TRUE;
                 }
@@ -27632,6 +28058,7 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                     m_header.HitTestSettings(pt) ||
                     m_header.HitTestRunTarget(pt) ||
                     m_header.HitTestExtensions(pt) ||
+                    m_header.HitTestNotifications(pt) ||
                     m_header.HitTestDatabase(pt) ||
                     m_header.HitTestServer(pt) ||
                     m_header.HitTestTestFilterChip(pt) ||
@@ -27649,7 +28076,13 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                     return TRUE;
                 }
 
-                // Extensions Right Sidebar Panel
+                // Extensions / Notifications Panel (Right, Left, or Bottom dock)
+                if (m_notificationsPanel.IsOpen() &&
+                    (m_notificationsLeftOpen || m_notificationsBottomOpen || m_rightSidebarAnimProgress > 0.001f) &&
+                    m_notificationsPanel.HitTest(pt)) {
+                    SetCursor(LoadCursor(nullptr, m_notificationsPanel.IsPointOverInteractive(pt) ? IDC_HAND : IDC_ARROW));
+                    return TRUE;
+                }
                 if (m_rightSidebarAnimProgress > 0.001f && m_extensionsPanel.IsOpen() && m_extensionsPanel.HitTest(pt)) {
                     SetCursor(LoadCursor(nullptr, IDC_HAND));
                     return TRUE;
@@ -27927,6 +28360,10 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                 }
 
                 if (!m_activeFloatingWindow) {
+                    if (m_editor.IsPointOverWorkspaceTrustLink(pt)) {
+                        SetCursor(LoadCursor(nullptr, IDC_HAND));
+                        return TRUE;
+                    }
                     if (m_popupMenu.IsOpen() && (m_popupMenuOwnerHwnd == nullptr || m_popupMenuOwnerHwnd == m_hwnd.load()) &&
                         m_popupMenu.HitTestMenuArea(pt)) {
                         SetCursor(LoadCursor(nullptr, IDC_HAND));
@@ -28023,7 +28460,7 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                     float gutterW = ui::EditorCanvas::ComputeGutterWidth(m_config, pHoverPaneDoc->buffer.GetLineCount());
                     float tabH    = EffectiveTabBarHeight();
                     float breadcrumbH = m_config.showBreadcrumbs ? m_config.ScaleF(24.0f) : 0.0f;
-                    float topY    = paneTop + tabH + breadcrumbH;
+                    float topY    = paneTop + tabH + breadcrumbH + m_editor.GetTopBannerOffset(m_config);
                     if (pHoverPaneDoc->hasExternalDiskConflict) topY += m_config.ScaleF(34.0f);
                     float scrollbarW = m_config.ScaleF(14.0f);
 
@@ -28088,6 +28525,11 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                     }
 
                     if (m_editor.HitTestColorSwatch(pt)) {
+                        SetCursor(LoadCursor(nullptr, IDC_HAND));
+                        return TRUE;
+                    }
+
+                    if (m_editor.IsPointOverWorkspaceTrustLink(pt)) {
                         SetCursor(LoadCursor(nullptr, IDC_HAND));
                         return TRUE;
                     }
@@ -28407,6 +28849,9 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
             }
             m_hoverDwellPending = false;
 
+            if (!m_activeFloatingWindow && m_editor.IsWorkspaceTrustModalOpen()) {
+                return 0;
+            }
             if (!m_activeFloatingWindow && IsBottomLogcatVisible() && HandleBottomLogcatMouseWheel(pt, delta)) {
                 InvalidateRect(m_hwnd, nullptr, FALSE);
                 return 0;
@@ -28434,6 +28879,15 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                 !((IsBottomProblemsVisible() || IsBottomRemoteVisible()) && m_terminal.GetDockPosition() == 0) &&
                 m_terminal.HitTest(pt)) {
                 if (m_terminal.OnMouseWheel(pt, delta)) {
+                    InvalidateRect(m_hwnd, nullptr, FALSE);
+                    return 0;
+                }
+            }
+
+            if (!m_activeFloatingWindow && m_notificationsPanel.IsOpen() &&
+                (m_notificationsLeftOpen || m_notificationsBottomOpen || m_rightSidebarAnimProgress > 0.001f) &&
+                m_notificationsPanel.HitTest(pt)) {
+                if (m_notificationsPanel.HandleMouseWheel(pt, delta)) {
                     InvalidateRect(m_hwnd, nullptr, FALSE);
                     return 0;
                 }
@@ -28998,8 +29452,15 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                         }
                     }
                 } else if (pDoc->isSpecialView && pDoc->viewType == L"settings") {
-                    if (m_editor.GetSettingsView().IsSearchFocused()) {
-                        if (m_editor.GetSettingsView().HandleChar(ch)) {
+                    if (m_editor.GetSettingsView().IsTextInputActive()) {
+                        std::wstring modId;
+                        if (m_editor.GetSettingsView().HandleTextChar(ch, m_config, m_theme, modId)) {
+                            if (!modId.empty()) {
+                                if (m_editor.GetSettingsView().GetActiveScope() == 2) {
+                                    SaveCurrentWorkspaceSetting(modId);
+                                }
+                                SaveSessionState();
+                            }
                             InvalidateRect(m_hwnd, nullptr, FALSE);
                             return 0;
                         }
@@ -29067,7 +29528,7 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                 } else {
                     // Printable characters only (Enter and Tab are cleanly handled in WM_KEYDOWN)
                     if (ch >= 32 && ch != 127) {
-                        if (pDoc->isFileLoading || pDoc->buffer.IsMemoryMappedReadOnly()) {
+                        if (pDoc->isFileLoading || pDoc->buffer.IsMemoryMappedReadOnly() || !m_isWorkspaceTrusted) {
                             return 0;
                         }
                         if (pDoc->isDiffView && (pDoc->diffActivePane == 0 || pDoc->isDiffRightReadOnly)) {
@@ -29839,7 +30300,7 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                       (m_config.activeRailTab == static_cast<int>(ui::RailTabId::Debug) && m_drawerAnimProgress > 0.001f && m_drawer.IsDebugSideWatchFocused()))) ||
                     (m_editor.GetFindBar().isOpen && m_editor.GetFindBar().focusedInput > 0) ||
                     (pOvDoc && pOvDoc->isSpecialView && pOvDoc->viewType == L"keybindings" && m_editor.GetKeyboardShortcutsView().IsSearchFocused()) ||
-                    (pOvDoc && pOvDoc->isSpecialView && pOvDoc->viewType == L"settings" && m_editor.GetSettingsView().IsSearchFocused());
+                    (pOvDoc && pOvDoc->isSpecialView && pOvDoc->viewType == L"settings" && m_editor.GetSettingsView().IsTextInputActive());
                 if (!modalBlocking && (!inlineInputFocused || isCtrlOv || isAltOv || (wParam >= VK_F1 && wParam <= VK_F12)) &&
                     (isCtrlOv || isAltOv || isSpecialOv)) {
                     bool hasEd = (pOvDoc && !pOvDoc->isSpecialView && !pOvDoc->isFolderView);
@@ -30424,6 +30885,28 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                     return 0;
                 }
             }
+            if (!m_activeFloatingWindow && m_editor.IsWorkspaceTrustModalOpen()) {
+                if (wParam == VK_ESCAPE) {
+                    m_editor.CloseWorkspaceTrustModal();
+                    InvalidateRect(m_hwnd, nullptr, FALSE);
+                    return 0;
+                }
+                bool ctrlDown = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+                bool shiftDown = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+                if (ctrlDown && wParam == VK_RETURN) {
+                    std::wstring ws = m_drawer.HasOpenFolder() ? m_drawer.GetOpenFolderPath() : m_workspace.GetRootPath().wstring();
+                    if (shiftDown) {
+                        std::filesystem::path parent = std::filesystem::path(ws).parent_path();
+                        TrustWorkspaceFolder(parent.empty() ? ws : parent.wstring());
+                    } else {
+                        TrustWorkspaceFolder(ws);
+                    }
+                    m_editor.CloseWorkspaceTrustModal();
+                    InvalidateRect(m_hwnd, nullptr, FALSE);
+                    return 0;
+                }
+                return 0;
+            }
             if (wParam == VK_ESCAPE && m_popupMenu.IsOpen()) {
                 m_popupMenu.Close();
                 m_popupMenuOwnerHwnd = nullptr;
@@ -30565,8 +31048,15 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                         return 0;
                     }
                 } else if (pDoc->viewType == L"settings") {
-                    if (m_editor.GetSettingsView().IsSearchFocused()) {
-                        if (m_editor.GetSettingsView().HandleKeyDown(wParam)) {
+                    if (m_editor.GetSettingsView().IsTextInputActive()) {
+                        std::wstring modId;
+                        if (m_editor.GetSettingsView().HandleTextKeyDown(wParam, m_config, m_theme, modId)) {
+                            if (!modId.empty()) {
+                                if (m_editor.GetSettingsView().GetActiveScope() == 2) {
+                                    SaveCurrentWorkspaceSetting(modId);
+                                }
+                                SaveSessionState();
+                            }
                             InvalidateRect(m_hwnd, nullptr, FALSE);
                             return 0;
                         }
@@ -31215,7 +31705,7 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                 }
 
                 if (wParam == VK_BACK || wParam == VK_DELETE) {
-                    if (pDoc->buffer.IsMemoryMappedReadOnly()) return 0;
+                    if (pDoc->buffer.IsMemoryMappedReadOnly() || !m_isWorkspaceTrusted) return 0;
                     m_explorerHasFocus = false;
                     if (!pDoc->secondarySelections.empty() || pDoc->isColumnSelection) {
                         bool modified = (wParam == VK_BACK)
@@ -31508,7 +31998,8 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                     UpdatePrediction();
                     InvalidateRect(m_hwnd, nullptr, FALSE);
                 } else if (wParam == VK_TAB) {
-                    if (pDoc->buffer.IsMemoryMappedReadOnly()) return 0;
+                    if (!m_isWorkspaceTrusted) return 0;
+            if (pDoc->buffer.IsMemoryMappedReadOnly()) return 0;
                     bool isShiftPressed = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
                     if (!m_editor.GetKeyboardShortcutsView().IsActionDefaultUnchanged(isShiftPressed ? L"cmd_outdent_line" : L"cmd_indent_line")) {
                         return 0;
@@ -31714,7 +32205,8 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                         return 0;
                     }
 
-                    if (pDoc->buffer.IsMemoryMappedReadOnly()) return 0;
+                    if (!m_isWorkspaceTrusted) return 0;
+            if (pDoc->buffer.IsMemoryMappedReadOnly()) return 0;
                     if (pDoc->HasSelection()) {
                         pDoc->DeleteSelection();
                     }
@@ -32190,8 +32682,11 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                 if (std::abs(diffRightSidebar) < 0.005f) {
                     m_rightSidebarAnimProgress = m_targetRightSidebarProgress;
                     m_isRightSidebarAnimating = false;
-                    if (m_rightSidebarAnimProgress <= 0.001f && m_extensionsPanel.IsOpen()) {
-                        m_extensionsPanel.Close();
+                    if (m_rightSidebarAnimProgress <= 0.001f) {
+                        if (m_extensionsPanel.IsOpen()) m_extensionsPanel.Close();
+                        if (!m_notificationsLeftOpen && !m_notificationsBottomOpen && m_notificationsPanel.IsOpen()) {
+                            m_notificationsPanel.Close();
+                        }
                     }
                 } else {
                     m_rightSidebarAnimProgress += diffRightSidebar * speed;
@@ -41819,7 +42314,7 @@ void Window::RenderFloatingWindow(FloatingDockWindow& fw) {
         if (clientH > titleH + 2.0f) {
             D2D1_RECT_F editorClip = D2D1::RectF(0.0f, titleH, clientW, clientH);
             m_pRenderTarget->PushAxisAlignedClip(editorClip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-            const bool suppressNbWebViews = (m_popupMenu.IsOpen() || m_themePicker.IsOpen() || m_colorPicker.IsOpen() ||
+            const bool suppressNbWebViews = (m_editor.IsWorkspaceTrustModalOpen() || m_popupMenu.IsOpen() || m_themePicker.IsOpen() || m_colorPicker.IsOpen() ||
             m_remoteModal.IsOpen() || m_quickOpen.IsOpen() || m_confirmDiscardModal.IsOpen() ||
             m_gitErrorModal.IsOpen() || m_dbSettingsModal.IsOpen() ||
             m_drawer.IsPublishRepoModalOpen() || m_drawer.IsGitPromptModalOpen() || m_drawer.IsGitHubLoginModalOpen() ||

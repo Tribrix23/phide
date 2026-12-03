@@ -63,8 +63,10 @@ struct AppConfig {
     bool centeredLayout = false;        ///< True if editor canvas is centered horizontally.
     bool showMenuBar = true;            ///< True if top menu bar items are visible.
     bool sideBarOnRight = false;        ///< True if primary activity rail & drawer are moved to the right.
+    bool panelAlignCenter = false;      ///< True if bottom panel aligns with editor column instead of full width.
     bool enableStickyScroll = true;     ///< True if sticky scroll header is enabled.
     bool enablePrivacyMask = false;     ///< True to mask .env values and secret literals on screen.
+    bool workspaceTrusted = true;       ///< Runtime state reflecting whether the active project folder is trusted.
     bool renderControlChars = false;    ///< True if control characters are rendered.
 
     struct ZenPreState {
@@ -207,7 +209,7 @@ struct AppConfig {
     bool liveServerAutoOpenBrowser = true;
     bool liveServerHttps = false;
     std::wstring liveServerRoot = L"/";
-    std::wstring editorRulers = L"off";                  ///< Comma-separated column rulers (e.g., "80", "80, 120") or "off".
+    std::wstring editorRulers = L"100";                  ///< Comma-separated column rulers (e.g., "80", "80, 120") or "off".
 
     /**
      * @brief Parses `editorRulers` into sorted unique positive column numbers (capped at 8 guides).

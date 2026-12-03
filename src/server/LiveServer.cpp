@@ -1,5 +1,6 @@
 #include "phide/server/LiveServer.hpp"
 #include "phide/app/Logger.hpp"
+#include "phide/app/WorkspaceTrustGuard.hpp"
 #include <iostream>
 #include <fstream>
 #include <sstream>
@@ -443,6 +444,10 @@ bool LiveServer::SendClientRawOrTls(SOCKET clientSock, TlsSocketSession* tlsSess
 }
 
 bool LiveServer::Start(const std::wstring& rootDir, const std::wstring& defaultHtmlFile, int preferredPort) {
+    if (!phide::app::WorkspaceTrustGuard::IsTrusted()) {
+        PHIDE_LOG_WARN(Server, L"Blocked LiveServer::Start in Restricted Mode.");
+        return false;
+    }
     Stop();
     InitTlsCredentials();
 

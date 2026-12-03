@@ -1869,10 +1869,19 @@ void EditorCanvas::RenderSinglePane(ID2D1RenderTarget* pRT, Theme& theme, const 
     }
 
     float contentTopY = headerH + tabH + breadcrumbH;
+    const float topBannerH = GetTopBannerOffset(config);
+    if (topBannerH > 0.0f) {
+        RenderRestrictedModeBanner(pRT, theme, config, canvasLeft, contentTopY, canvasWidth, topBannerH);
+        contentTopY += topBannerH;
+    } else {
+        m_rcRestrictedChangeBtn = {};
+    }
     if (isPaneFocused) {
         m_lastActivePaneBounds = D2D1::RectF(canvasLeft, contentTopY, canvasLeft + canvasWidth, clientHeight);
     }
-    if (activeDoc.isSpecialView && activeDoc.viewType == L"keybindings") {
+    if (activeDoc.isSpecialView && activeDoc.viewType == L"workspace_trust") {
+        RenderWorkspaceTrustView(pRT, theme, config, canvasLeft, canvasWidth, contentTopY, clientHeight);
+    } else if (activeDoc.isSpecialView && activeDoc.viewType == L"keybindings") {
         m_keybindingsView.Render(pRT, theme, config, canvasLeft, canvasWidth, contentTopY, clientHeight - contentTopY);
     } else if (activeDoc.isSpecialView && activeDoc.viewType == L"packages") {
         if (outRenderedPackages) *outRenderedPackages = true;
@@ -9253,7 +9262,7 @@ bool EditorCanvas::HitTestGutter(POINT pt, const app::AppConfig& config, const e
     }
     const float tabH    = ShouldHideTabBar(groupCount, docCount) ? 0.0f : config.ScaleF(34.0f);
     const float breadcrumbH = config.showBreadcrumbs ? config.ScaleF(24.0f) : 0.0f;
-    float topY    = paneTop + tabH + breadcrumbH;
+    float topY    = paneTop + tabH + breadcrumbH + GetTopBannerOffset(config);
     if (doc.hasExternalDiskConflict) topY += config.ScaleF(34.0f);
     if (!doc.mergeConflicts.empty() && !doc.isMergeView && !doc.isDiffView) topY += config.ScaleF(30.0f);
     const float gutterW = ComputeGutterWidth(config, doc.buffer.GetLineCount());
@@ -9358,7 +9367,7 @@ bool EditorCanvas::HitTestCodeArea(POINT pt, const app::AppConfig& config, const
     }
     const float tabH    = ShouldHideTabBar(groupCount, docCount) ? 0.0f : config.ScaleF(34.0f);
     const float breadcrumbH = config.showBreadcrumbs ? config.ScaleF(24.0f) : 0.0f;
-    float topY    = paneTop + tabH + breadcrumbH;
+    float topY    = paneTop + tabH + breadcrumbH + GetTopBannerOffset(config);
     if (doc.hasExternalDiskConflict) topY += config.ScaleF(34.0f);
     if (!doc.mergeConflicts.empty() && !doc.isMergeView && !doc.isDiffView) topY += config.ScaleF(30.0f);
     const float gutterW = ComputeGutterWidth(config, doc.buffer.GetLineCount());
@@ -10683,6 +10692,535 @@ ID2D1Bitmap* EditorCanvas::GetLearningHubBitmap(ID2D1RenderTarget* pRT, const st
 /**
  * @brief Renders the Student Tutorials & Learning Hub view (Student hat 🎓) matching the modern Hub design.
  */
+void EditorCanvas::RenderRestrictedModeBanner(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfig& config,
+                                            float left, float top, float width, float height) {
+    if (!pRT || width < 60.0f) return;
+    const bool dark = theme.IsDarkMode();
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> bgBrush, borderBrush, pillBg, pillBorder, linkBrush, warnBrush;
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.11f, 0.17f, 0.28f, 1.0f) : D2D1::ColorF(0.90f, 0.94f, 0.99f, 1.0f), &bgBrush);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.24f, 0.45f, 0.78f, 0.48f) : D2D1::ColorF(0.20f, 0.48f, 0.85f, 0.30f), &borderBrush);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.18f, 0.28f, 0.44f, 0.90f) : D2D1::ColorF(0.81f, 0.88f, 0.98f, 1.0f), &pillBg);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.35f, 0.58f, 0.90f, 0.55f) : D2D1::ColorF(0.22f, 0.48f, 0.86f, 0.40f), &pillBorder);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.45f, 0.73f, 1.00f, 1.0f) : D2D1::ColorF(0.09f, 0.42f, 0.85f, 1.0f), &linkBrush);
+    pRT->CreateSolidColorBrush(D2D1::ColorF(0.95f, 0.68f, 0.18f, 1.0f), &warnBrush);
+
+    D2D1_RECT_F rcBanner = D2D1::RectF(left, top, left + width, top + height);
+    if (bgBrush) pRT->FillRectangle(rcBanner, bgBrush.Get());
+    if (borderBrush) {
+        pRT->DrawLine(D2D1::Point2F(left, top + height - 0.5f), D2D1::Point2F(left + width, top + height - 0.5f), borderBrush.Get(), 1.0f);
+    }
+
+    const float padX = config.ScaleF(14.0f);
+    const float icoSz = config.ScaleF(15.0f);
+    D2D1_RECT_F rcIco = D2D1::RectF(left + padX, top + (height - icoSz) * 0.5f, left + padX + icoSz, top + (height + icoSz) * 0.5f);
+    m_icons.DrawAuditShield(pRT, rcIco, warnBrush ? warnBrush.Get() : theme.brushBrandAccent.Get(), 1.4f);
+
+    // Right side: [Read Mode] pill + clickable [Change Restriction]
+    const float linkW = config.ScaleF(152.0f);
+    const float pillW = config.ScaleF(82.0f);
+    const float pillH = config.ScaleF(20.0f);
+    const float gap = config.ScaleF(10.0f);
+    float linkX = left + width - padX - linkW;
+    float pillX = linkX - gap - pillW;
+
+    m_rcRestrictedChangeBtn = D2D1::RectF(linkX, top + config.ScaleF(4.0f), linkX + linkW, top + height - config.ScaleF(4.0f));
+    D2D1_RECT_F rcPill = D2D1::RectF(pillX, top + (height - pillH) * 0.5f, pillX + pillW, top + (height + pillH) * 0.5f);
+
+    if (pillBg) pRT->FillRoundedRectangle(D2D1::RoundedRect(rcPill, config.ScaleF(4.0f), config.ScaleF(4.0f)), pillBg.Get());
+    if (pillBorder) pRT->DrawRoundedRectangle(D2D1::RoundedRect(rcPill, config.ScaleF(4.0f), config.ScaleF(4.0f)), pillBorder.Get(), 0.9f);
+
+    IDWriteTextFormat* pFmt = theme.fontMenuItem ? theme.fontMenuItem.Get() : theme.fontBody.Get();
+    if (pFmt) {
+        DWRITE_TEXT_ALIGNMENT prevA = pFmt->GetTextAlignment();
+        DWRITE_PARAGRAPH_ALIGNMENT prevPA = pFmt->GetParagraphAlignment();
+        DWRITE_WORD_WRAPPING prevWW = pFmt->GetWordWrapping();
+        pFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        pFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+
+        pFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        pRT->DrawText(L"Read Mode", 9, pFmt, rcPill, warnBrush ? warnBrush.Get() : theme.brushTextPrimary.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+
+        pRT->DrawText(L"Change Restriction", 18, pFmt, m_rcRestrictedChangeBtn,
+                      linkBrush ? linkBrush.Get() : theme.brushBrandAccent.Get(), D2D1_DRAW_TEXT_OPTIONS_NONE);
+        if (m_hoverRestrictedChange && linkBrush) {
+            float ulY = m_rcRestrictedChangeBtn.bottom - config.ScaleF(3.0f);
+            pRT->DrawLine(D2D1::Point2F(m_rcRestrictedChangeBtn.left + config.ScaleF(6.0f), ulY),
+                          D2D1::Point2F(m_rcRestrictedChangeBtn.right - config.ScaleF(6.0f), ulY), linkBrush.Get(), 1.0f);
+        }
+
+        pFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        D2D1_RECT_F rcMsg = D2D1::RectF(rcIco.right + config.ScaleF(10.0f), top, pillX - config.ScaleF(12.0f), top + height);
+        if (rcMsg.right > rcMsg.left + 20.0f) {
+            std::wstring msg = L"Restricted Mode is active for safe browsing. Editing, tasks, debugging, and code execution are disabled.";
+            pRT->DrawText(msg.c_str(), static_cast<UINT32>(msg.size()), pFmt, rcMsg,
+                          theme.brushTextPrimary ? theme.brushTextPrimary.Get() : theme.brushTextWhite.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
+
+        pFmt->SetWordWrapping(prevWW);
+        pFmt->SetTextAlignment(prevA);
+        pFmt->SetParagraphAlignment(prevPA);
+    }
+}
+
+/**
+ * @brief Renders the centered Workspace Trust modal overlay with backdrop dimming,
+ *        elevated shadow, top status accent bar, and close button.
+ */
+void EditorCanvas::RenderWorkspaceTrustModal(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfig& config,
+                                             float clientW, float clientH) {
+    if (!pRT || !m_workspaceTrustModalOpen) return;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> dimBrush, shadowBrush, modalBg, modalBorder, closeHoverBg, topAccent;
+    const bool dark = theme.IsDarkMode();
+    pRT->CreateSolidColorBrush(D2D1::ColorF(0.02f, 0.02f, 0.04f, 0.64f), &dimBrush);
+    pRT->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, dark ? 0.36f : 0.14f), &shadowBrush);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.105f, 0.112f, 0.135f, 1.0f) : D2D1::ColorF(0.988f, 0.990f, 0.996f, 1.0f), &modalBg);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.13f) : D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.14f), &modalBorder);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.10f) : D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.08f), &closeHoverBg);
+    pRT->CreateSolidColorBrush(m_workspaceTrusted ? D2D1::ColorF(0.24f, 0.76f, 0.48f, 0.92f) : D2D1::ColorF(0.95f, 0.66f, 0.18f, 0.92f), &topAccent);
+
+    if (dimBrush) pRT->FillRectangle(D2D1::RectF(0.0f, 0.0f, clientW, clientH), dimBrush.Get());
+
+    const float mw = (std::min)(clientW - config.ScaleF(48.0f), config.ScaleF(880.0f));
+    const float mh = (std::min)(clientH - config.ScaleF(48.0f), config.ScaleF(510.0f));
+    const float mx = (clientW - mw) * 0.5f;
+    const float my = (clientH - mh) * 0.5f;
+    m_rcTrustModalCard = D2D1::RectF(mx, my, mx + mw, my + mh);
+
+    // Soft elevated outer shadow
+    if (shadowBrush) {
+        D2D1_RECT_F rcSh = D2D1::RectF(mx + config.ScaleF(2.0f), my + config.ScaleF(8.0f),
+                                        mx + mw + config.ScaleF(2.0f), my + mh + config.ScaleF(12.0f));
+        pRT->FillRoundedRectangle(D2D1::RoundedRect(rcSh, config.ScaleF(12.0f), config.ScaleF(12.0f)), shadowBrush.Get());
+    }
+
+    D2D1_ROUNDED_RECT rrcModal = D2D1::RoundedRect(m_rcTrustModalCard, config.ScaleF(12.0f), config.ScaleF(12.0f));
+    if (modalBg) pRT->FillRoundedRectangle(rrcModal, modalBg.Get());
+
+    // Top 3px status accent strip clipped to rounded modal corners
+    if (topAccent) {
+        pRT->PushAxisAlignedClip(D2D1::RectF(mx, my, mx + mw, my + config.ScaleF(4.0f)), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        pRT->FillRoundedRectangle(rrcModal, topAccent.Get());
+        pRT->PopAxisAlignedClip();
+    }
+    if (modalBorder) pRT->DrawRoundedRectangle(rrcModal, modalBorder.Get(), 1.1f);
+
+    const float closeSz = config.ScaleF(28.0f);
+    m_rcTrustModalClose = D2D1::RectF(mx + mw - closeSz - config.ScaleF(14.0f), my + config.ScaleF(14.0f),
+                                      mx + mw - config.ScaleF(14.0f), my + config.ScaleF(14.0f) + closeSz);
+    if (m_hoverTrustClose && closeHoverBg) {
+        pRT->FillRoundedRectangle(D2D1::RoundedRect(m_rcTrustModalClose, config.ScaleF(6.0f), config.ScaleF(6.0f)), closeHoverBg.Get());
+    }
+    m_icons.DrawClose(pRT, D2D1::RectF(m_rcTrustModalClose.left + config.ScaleF(6.0f), m_rcTrustModalClose.top + config.ScaleF(6.0f),
+                                       m_rcTrustModalClose.right - config.ScaleF(6.0f), m_rcTrustModalClose.bottom - config.ScaleF(6.0f)),
+                      theme.brushTextSecondary ? theme.brushTextSecondary.Get() : theme.brushTextPrimary.Get(), 1.5f);
+
+    RenderWorkspaceTrustView(pRT, theme, config, mx + config.ScaleF(16.0f), mw - config.ScaleF(32.0f),
+                             my + config.ScaleF(18.0f), my + mh - config.ScaleF(16.0f));
+}
+
+/**
+ * @brief Renders the Workspace Trust header, workspace path chip, side-by-side
+ *        Trusted vs Restricted comparison cards, and action buttons.
+ */
+void EditorCanvas::RenderWorkspaceTrustView(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfig& config,
+                                          float left, float width, float top, float bottom) {
+    if (!pRT) return;
+    const float viewH = bottom - top;
+    if (width < 120.0f || viewH < 120.0f) return;
+
+    const bool dark = theme.IsDarkMode();
+    pRT->PushAxisAlignedClip(D2D1::RectF(left, top, left + width, bottom), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> cardBg, cardBorder, activeBorder, greenBorder, badgeBg,
+        pathBg, btnPrimary, btnPrimaryHover, btnSec, btnSecHover, okGreen, okGreenTint, noRed, noRedTint, warnAmber, warnAmberTint;
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.135f, 0.142f, 0.168f, 1.0f) : D2D1::ColorF(0.955f, 0.962f, 0.976f, 1.0f), &cardBg);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.09f) : D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.10f), &cardBorder);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.95f, 0.68f, 0.18f, 0.78f) : D2D1::ColorF(0.85f, 0.55f, 0.10f, 0.78f), &activeBorder);
+    pRT->CreateSolidColorBrush(D2D1::ColorF(0.28f, 0.76f, 0.48f, 0.78f), &greenBorder);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.06f) : D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.05f), &pathBg);
+    pRT->CreateSolidColorBrush(D2D1::ColorF(0.16f, 0.48f, 0.92f, 1.0f), &btnPrimary);
+    pRT->CreateSolidColorBrush(D2D1::ColorF(0.22f, 0.55f, 0.98f, 1.0f), &btnPrimaryHover);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.19f, 0.22f, 0.28f, 1.0f) : D2D1::ColorF(0.88f, 0.90f, 0.94f, 1.0f), &btnSec);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.25f, 0.29f, 0.37f, 1.0f) : D2D1::ColorF(0.82f, 0.85f, 0.91f, 1.0f), &btnSecHover);
+    pRT->CreateSolidColorBrush(D2D1::ColorF(0.28f, 0.78f, 0.50f, 1.0f), &okGreen);
+    pRT->CreateSolidColorBrush(D2D1::ColorF(0.28f, 0.78f, 0.50f, 0.14f), &okGreenTint);
+    pRT->CreateSolidColorBrush(D2D1::ColorF(0.94f, 0.40f, 0.40f, 1.0f), &noRed);
+    pRT->CreateSolidColorBrush(D2D1::ColorF(0.94f, 0.40f, 0.40f, 0.14f), &noRedTint);
+    pRT->CreateSolidColorBrush(D2D1::ColorF(0.96f, 0.68f, 0.20f, 1.0f), &warnAmber);
+    pRT->CreateSolidColorBrush(D2D1::ColorF(0.96f, 0.68f, 0.20f, 0.15f), &warnAmberTint);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.96f, 0.68f, 0.20f, 0.18f) : D2D1::ColorF(0.96f, 0.68f, 0.20f, 0.16f), &badgeBg);
+
+    const float maxContainerW = (std::min)(width - config.ScaleF(20.0f), config.ScaleF(836.0f));
+    const float containerLeft = left + (width - maxContainerW) * 0.5f;
+    float curY = top + config.ScaleF(6.0f);
+
+    IDWriteTextFormat* titleFmt = theme.fontCourseHeading ? theme.fontCourseHeading.Get() : (theme.fontTitle ? theme.fontTitle.Get() : theme.fontBody.Get());
+    IDWriteTextFormat* headFmt = theme.fontCourseHeading ? theme.fontCourseHeading.Get() : (theme.fontTitle ? theme.fontTitle.Get() : theme.fontBody.Get());
+    IDWriteTextFormat* bodyFmt = theme.fontBody ? theme.fontBody.Get() : theme.fontMenuItem.Get();
+    IDWriteTextFormat* hintFmt = theme.fontHint ? theme.fontHint.Get() : bodyFmt;
+    IDWriteTextFormat* btnFmt = theme.fontButtonCenter ? theme.fontButtonCenter.Get() : bodyFmt;
+    ID2D1Brush* fgPrimary = theme.brushTextPrimary ? theme.brushTextPrimary.Get() : theme.brushTextWhite.Get();
+    ID2D1Brush* fgMuted = theme.brushTextSecondary ? theme.brushTextSecondary.Get() : fgPrimary;
+
+    // 1. Header: Shield Badge + Title + Subtitle + Folder Path Pill
+    std::wstring hdrTitle = m_workspaceTrusted ? L"This Workspace is Trusted" : L"You are in Restricted Mode";
+    const float badgeWellSz = config.ScaleF(34.0f);
+    const float shieldSz = config.ScaleF(20.0f);
+    const float titleTextW = config.ScaleF(270.0f);
+    const float hdrGroupW = badgeWellSz + config.ScaleF(12.0f) + titleTextW;
+    const float hdrStartX = left + (width - hdrGroupW) * 0.5f;
+    D2D1_RECT_F rcWell = D2D1::RectF(hdrStartX, curY, hdrStartX + badgeWellSz, curY + badgeWellSz);
+    pRT->FillRoundedRectangle(D2D1::RoundedRect(rcWell, config.ScaleF(8.0f), config.ScaleF(8.0f)),
+                              (m_workspaceTrusted ? okGreenTint : warnAmberTint).Get());
+    D2D1_RECT_F rcShield = D2D1::RectF(rcWell.left + (badgeWellSz - shieldSz) * 0.5f,
+                                        rcWell.top + (badgeWellSz - shieldSz) * 0.5f,
+                                        rcWell.left + (badgeWellSz + shieldSz) * 0.5f,
+                                        rcWell.top + (badgeWellSz + shieldSz) * 0.5f);
+    m_icons.DrawAuditShield(pRT, rcShield, (m_workspaceTrusted ? okGreen : warnAmber).Get(), 1.7f);
+
+    if (titleFmt && fgPrimary) {
+        DWRITE_TEXT_ALIGNMENT prevA = titleFmt->GetTextAlignment();
+        DWRITE_PARAGRAPH_ALIGNMENT prevPA = titleFmt->GetParagraphAlignment();
+        DWRITE_WORD_WRAPPING prevWW = titleFmt->GetWordWrapping();
+        titleFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        titleFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        titleFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        D2D1_RECT_F rcTitle = D2D1::RectF(rcWell.right + config.ScaleF(12.0f), curY,
+                                          rcWell.right + config.ScaleF(12.0f) + config.ScaleF(380.0f), curY + badgeWellSz);
+        pRT->DrawText(hdrTitle.c_str(), static_cast<UINT32>(hdrTitle.size()), titleFmt, rcTitle, fgPrimary);
+        titleFmt->SetWordWrapping(prevWW);
+        titleFmt->SetTextAlignment(prevA);
+        titleFmt->SetParagraphAlignment(prevPA);
+    }
+    curY += badgeWellSz + config.ScaleF(6.0f);
+
+    if (bodyFmt && fgMuted) {
+        DWRITE_TEXT_ALIGNMENT prevA = bodyFmt->GetTextAlignment();
+        DWRITE_PARAGRAPH_ALIGNMENT prevPA = bodyFmt->GetParagraphAlignment();
+        DWRITE_WORD_WRAPPING prevWW = bodyFmt->GetWordWrapping();
+        bodyFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+        bodyFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        bodyFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        std::wstring sub = m_workspaceTrusted
+            ? L"You trust the authors of the files in this folder. Full IDE capabilities are enabled."
+            : L"Phide is in Restricted Mode for safe browsing. Trust this folder to enable editing, tasks, and debugging.";
+        D2D1_RECT_F rcSub = D2D1::RectF(containerLeft, curY, containerLeft + maxContainerW, curY + config.ScaleF(22.0f));
+        pRT->DrawText(sub.c_str(), static_cast<UINT32>(sub.size()), bodyFmt, rcSub, fgMuted);
+        bodyFmt->SetWordWrapping(prevWW);
+        bodyFmt->SetTextAlignment(prevA);
+        bodyFmt->SetParagraphAlignment(prevPA);
+    }
+    curY += config.ScaleF(26.0f);
+
+    // Workspace Path Pill
+    if (!m_workspaceRootForTrust.empty() && hintFmt) {
+        const float pillW = (std::min)(maxContainerW, config.ScaleF(520.0f));
+        const float pillH = config.ScaleF(22.0f);
+        D2D1_RECT_F rcPathPill = D2D1::RectF(left + (width - pillW) * 0.5f, curY,
+                                              left + (width + pillW) * 0.5f, curY + pillH);
+        if (pathBg) pRT->FillRoundedRectangle(D2D1::RoundedRect(rcPathPill, config.ScaleF(5.0f), config.ScaleF(5.0f)), pathBg.Get());
+        if (cardBorder) pRT->DrawRoundedRectangle(D2D1::RoundedRect(rcPathPill, config.ScaleF(5.0f), config.ScaleF(5.0f)), cardBorder.Get(), 0.75f);
+        DWRITE_TEXT_ALIGNMENT prevA = hintFmt->GetTextAlignment();
+        DWRITE_PARAGRAPH_ALIGNMENT prevPA = hintFmt->GetParagraphAlignment();
+        hintFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        hintFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        std::wstring pathLabel = L"Folder: " + m_workspaceRootForTrust;
+        pRT->PushAxisAlignedClip(rcPathPill, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        pRT->DrawText(pathLabel.c_str(), static_cast<UINT32>(pathLabel.size()), hintFmt,
+                      D2D1::RectF(rcPathPill.left + config.ScaleF(10.0f), rcPathPill.top, rcPathPill.right - config.ScaleF(10.0f), rcPathPill.bottom),
+                      fgMuted, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        pRT->PopAxisAlignedClip();
+        hintFmt->SetTextAlignment(prevA);
+        hintFmt->SetParagraphAlignment(prevPA);
+        curY += pillH + config.ScaleF(14.0f);
+    } else {
+        curY += config.ScaleF(10.0f);
+    }
+
+    // 2. Two Side-by-Side Comparison Cards
+    const float footerH = config.ScaleF(22.0f);
+    const float cardGap = config.ScaleF(18.0f);
+    const float cardW = (maxContainerW - cardGap) * 0.5f;
+    const float cardH = (std::max)(config.ScaleF(285.0f), bottom - curY - footerH - config.ScaleF(6.0f));
+    D2D1_RECT_F rcLeftCard = D2D1::RectF(containerLeft, curY, containerLeft + cardW, curY + cardH);
+    D2D1_RECT_F rcRightCard = D2D1::RectF(containerLeft + cardW + cardGap, curY, containerLeft + maxContainerW, curY + cardH);
+
+    auto drawCardFrame = [&](const D2D1_RECT_F& rc, bool highlighted, ID2D1Brush* hiBrush) {
+        D2D1_ROUNDED_RECT rrc = D2D1::RoundedRect(rc, config.ScaleF(9.0f), config.ScaleF(9.0f));
+        if (cardBg) pRT->FillRoundedRectangle(rrc, cardBg.Get());
+        if (highlighted && hiBrush) {
+            pRT->PushAxisAlignedClip(D2D1::RectF(rc.left, rc.top, rc.right, rc.top + config.ScaleF(3.5f)), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            pRT->FillRoundedRectangle(rrc, hiBrush);
+            pRT->PopAxisAlignedClip();
+            pRT->DrawRoundedRectangle(rrc, hiBrush, 1.3f);
+        } else if (cardBorder) {
+            pRT->DrawRoundedRectangle(rrc, cardBorder.Get(), 0.9f);
+        }
+    };
+    drawCardFrame(rcLeftCard, m_workspaceTrusted, greenBorder.Get());
+    drawCardFrame(rcRightCard, !m_workspaceTrusted, activeBorder.Get());
+
+    const float pad = config.ScaleF(20.0f);
+    auto drawBulletRow = [&](float rx, float ry, float rw, bool isOk, const wchar_t* txt) {
+        const float wellSz = config.ScaleF(18.0f);
+        const float iconSz = config.ScaleF(11.0f);
+        D2D1_RECT_F rcIWell = D2D1::RectF(rx, ry + config.ScaleF(2.0f), rx + wellSz, ry + config.ScaleF(2.0f) + wellSz);
+        pRT->FillRoundedRectangle(D2D1::RoundedRect(rcIWell, wellSz * 0.5f, wellSz * 0.5f),
+                                  (isOk ? okGreenTint : noRedTint).Get());
+        D2D1_RECT_F rcIc = D2D1::RectF(rcIWell.left + (wellSz - iconSz) * 0.5f, rcIWell.top + (wellSz - iconSz) * 0.5f,
+                                        rcIWell.left + (wellSz + iconSz) * 0.5f, rcIWell.top + (wellSz + iconSz) * 0.5f);
+        if (isOk) m_icons.DrawCheck(pRT, rcIc, okGreen.Get(), 1.7f);
+        else m_icons.DrawClose(pRT, rcIc, noRed.Get(), 1.5f);
+        if (bodyFmt && fgPrimary) {
+            DWRITE_TEXT_ALIGNMENT prevA = bodyFmt->GetTextAlignment();
+            DWRITE_PARAGRAPH_ALIGNMENT prevPA = bodyFmt->GetParagraphAlignment();
+            DWRITE_WORD_WRAPPING prevWW = bodyFmt->GetWordWrapping();
+            bodyFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+            bodyFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            bodyFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            pRT->DrawText(txt, static_cast<UINT32>(wcslen(txt)), bodyFmt,
+                          D2D1::RectF(rx + wellSz + config.ScaleF(10.0f), ry, rx + rw, ry + config.ScaleF(22.0f)),
+                          fgPrimary, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            bodyFmt->SetWordWrapping(prevWW);
+            bodyFmt->SetTextAlignment(prevA);
+            bodyFmt->SetParagraphAlignment(prevPA);
+        }
+    };
+
+    auto drawWrappedDesc = [&](float dx, float dy, float dw, float dh, const wchar_t* desc) {
+        if (!bodyFmt || !fgMuted) return;
+        DWRITE_TEXT_ALIGNMENT prevA = bodyFmt->GetTextAlignment();
+        DWRITE_PARAGRAPH_ALIGNMENT prevPA = bodyFmt->GetParagraphAlignment();
+        DWRITE_WORD_WRAPPING prevWW = bodyFmt->GetWordWrapping();
+        bodyFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+        bodyFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        bodyFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+        pRT->DrawText(desc, static_cast<UINT32>(wcslen(desc)), bodyFmt,
+                      D2D1::RectF(dx, dy, dx + dw, dy + dh), fgMuted, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        bodyFmt->SetWordWrapping(prevWW);
+        bodyFmt->SetTextAlignment(prevA);
+        bodyFmt->SetParagraphAlignment(prevPA);
+    };
+
+    auto drawActiveBadge = [&](float bx, float by, ID2D1Brush* bgBr, ID2D1Brush* txtBr) {
+        const float bw = config.ScaleF(64.0f);
+        const float bh = config.ScaleF(20.0f);
+        D2D1_RECT_F rcB = D2D1::RectF(bx - bw, by + config.ScaleF(2.0f), bx, by + config.ScaleF(2.0f) + bh);
+        if (bgBr) pRT->FillRoundedRectangle(D2D1::RoundedRect(rcB, config.ScaleF(4.0f), config.ScaleF(4.0f)), bgBr);
+        if (hintFmt && txtBr) {
+            DWRITE_TEXT_ALIGNMENT prevA = hintFmt->GetTextAlignment();
+            DWRITE_PARAGRAPH_ALIGNMENT prevPA = hintFmt->GetParagraphAlignment();
+            hintFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            hintFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            pRT->DrawText(L"ACTIVE", 6, hintFmt, rcB, txtBr);
+            hintFmt->SetTextAlignment(prevA);
+            hintFmt->SetParagraphAlignment(prevPA);
+        }
+    };
+
+    // Left Card: In a Trusted Folder
+    {
+        float lx = rcLeftCard.left + pad;
+        float ly = rcLeftCard.top + pad;
+        float lw = cardW - pad * 2.0f;
+        const float hIcSz = config.ScaleF(16.0f);
+        m_icons.DrawCheck(pRT, D2D1::RectF(lx, ly + config.ScaleF(4.0f), lx + hIcSz, ly + config.ScaleF(4.0f) + hIcSz), okGreen.Get(), 1.8f);
+        if (headFmt && fgPrimary) {
+            DWRITE_TEXT_ALIGNMENT prevA = headFmt->GetTextAlignment();
+            headFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            pRT->DrawText(L"In a Trusted Folder", 19, headFmt, D2D1::RectF(lx + hIcSz + config.ScaleF(8.0f), ly, lx + lw - config.ScaleF(70.0f), ly + config.ScaleF(24.0f)), fgPrimary);
+            headFmt->SetTextAlignment(prevA);
+        }
+        if (m_workspaceTrusted) {
+            drawActiveBadge(lx + lw, ly, okGreenTint.Get(), okGreen.Get());
+        }
+        ly += config.ScaleF(30.0f);
+        drawWrappedDesc(lx, ly, lw, config.ScaleF(38.0f),
+                        L"You trust the authors of the files in this folder. All features are enabled:");
+        ly += config.ScaleF(42.0f);
+        drawBulletRow(lx, ly, lw, true, L"Editing & saving files is enabled"); ly += config.ScaleF(26.0f);
+        drawBulletRow(lx, ly, lw, true, L"Tasks & terminal commands are allowed"); ly += config.ScaleF(26.0f);
+        drawBulletRow(lx, ly, lw, true, L"Debugging & code execution are enabled"); ly += config.ScaleF(26.0f);
+        drawBulletRow(lx, ly, lw, true, L"All workspace settings & extensions apply"); ly += config.ScaleF(32.0f);
+
+        m_rcTrustBtn = {};
+        m_rcTrustParentBtn = {};
+        if (!m_workspaceTrusted) {
+            const float bW1 = config.ScaleF(112.0f);
+            const float bW2 = config.ScaleF(128.0f);
+            const float bH = config.ScaleF(30.0f);
+            const float bGap = config.ScaleF(12.0f);
+            const float bx0 = lx + (lw - (bW1 + bGap + bW2)) * 0.5f;
+            const float btnY = (std::max)(ly, rcLeftCard.bottom - pad - bH - config.ScaleF(18.0f));
+            m_rcTrustBtn = D2D1::RectF(bx0, btnY, bx0 + bW1, btnY + bH);
+            m_rcTrustParentBtn = D2D1::RectF(bx0 + bW1 + bGap, btnY, bx0 + bW1 + bGap + bW2, btnY + bH);
+
+            pRT->FillRoundedRectangle(D2D1::RoundedRect(m_rcTrustBtn, config.ScaleF(6.0f), config.ScaleF(6.0f)),
+                                      (m_hoverTrustBtn ? btnPrimaryHover : btnPrimary).Get());
+            pRT->FillRoundedRectangle(D2D1::RoundedRect(m_rcTrustParentBtn, config.ScaleF(6.0f), config.ScaleF(6.0f)),
+                                      (m_hoverTrustParentBtn ? btnSecHover : btnSec).Get());
+
+            if (btnFmt) {
+                DWRITE_TEXT_ALIGNMENT prevA = btnFmt->GetTextAlignment();
+                DWRITE_PARAGRAPH_ALIGNMENT prevPA = btnFmt->GetParagraphAlignment();
+                btnFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                btnFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                ID2D1Brush* whiteBr = theme.brushTextWhite ? theme.brushTextWhite.Get() : fgPrimary;
+                pRT->DrawText(L"Trust Project", 13, btnFmt, m_rcTrustBtn, whiteBr);
+                pRT->DrawText(L"Trust Parent", 12, btnFmt, m_rcTrustParentBtn, fgPrimary);
+                btnFmt->SetTextAlignment(prevA);
+                btnFmt->SetParagraphAlignment(prevPA);
+            }
+            if (hintFmt && fgMuted) {
+                DWRITE_TEXT_ALIGNMENT prevA = hintFmt->GetTextAlignment();
+                hintFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                pRT->DrawText(L"Ctrl+Enter", 10, hintFmt, D2D1::RectF(m_rcTrustBtn.left, btnY + bH + config.ScaleF(4.0f), m_rcTrustBtn.right, btnY + bH + config.ScaleF(18.0f)), fgMuted);
+                pRT->DrawText(L"Ctrl+Shift+Enter", 16, hintFmt, D2D1::RectF(m_rcTrustParentBtn.left - 8.0f, btnY + bH + config.ScaleF(4.0f), m_rcTrustParentBtn.right + 8.0f, btnY + bH + config.ScaleF(18.0f)), fgMuted);
+                hintFmt->SetTextAlignment(prevA);
+            }
+        }
+    }
+
+    // Right Card: In Restricted Mode
+    {
+        float rx = rcRightCard.left + pad;
+        float ry = rcRightCard.top + pad;
+        float rw = cardW - pad * 2.0f;
+        const float hIcSz = config.ScaleF(16.0f);
+        m_icons.DrawAuditShield(pRT, D2D1::RectF(rx, ry + config.ScaleF(4.0f), rx + hIcSz, ry + config.ScaleF(4.0f) + hIcSz), warnAmber.Get(), 1.5f);
+        if (headFmt && fgPrimary) {
+            DWRITE_TEXT_ALIGNMENT prevA = headFmt->GetTextAlignment();
+            headFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            pRT->DrawText(L"In Restricted Mode", 18, headFmt, D2D1::RectF(rx + hIcSz + config.ScaleF(8.0f), ry, rx + rw - config.ScaleF(70.0f), ry + config.ScaleF(24.0f)), fgPrimary);
+            headFmt->SetTextAlignment(prevA);
+        }
+        if (!m_workspaceTrusted) {
+            drawActiveBadge(rx + rw, ry, badgeBg.Get(), warnAmber.Get());
+        }
+        ry += config.ScaleF(30.0f);
+        drawWrappedDesc(rx, ry, rw, config.ScaleF(38.0f),
+                        L"You do not trust the authors of the files in this folder. These features are disabled:");
+        ry += config.ScaleF(42.0f);
+        drawBulletRow(rx, ry, rw, false, L"Editing & saving is disabled (Read Mode)"); ry += config.ScaleF(26.0f);
+        drawBulletRow(rx, ry, rw, false, L"Tasks & terminal execution are disabled"); ry += config.ScaleF(26.0f);
+        drawBulletRow(rx, ry, rw, false, L"Debugging & Run are disabled"); ry += config.ScaleF(26.0f);
+        drawBulletRow(rx, ry, rw, false, L"Workspace settings & scripts are restricted"); ry += config.ScaleF(30.0f);
+
+        m_rcRestrictBtn = {};
+        if (m_workspaceTrusted) {
+            const float rbW = config.ScaleF(196.0f);
+            const float rbH = config.ScaleF(30.0f);
+            const float rbx = rx + (rw - rbW) * 0.5f;
+            const float rby = (std::max)(ry, rcRightCard.bottom - pad - rbH - config.ScaleF(14.0f));
+            m_rcRestrictBtn = D2D1::RectF(rbx, rby, rbx + rbW, rby + rbH);
+            pRT->FillRoundedRectangle(D2D1::RoundedRect(m_rcRestrictBtn, config.ScaleF(6.0f), config.ScaleF(6.0f)),
+                                      (m_hoverRestrictBtn ? btnSecHover : btnSec).Get());
+            pRT->DrawRoundedRectangle(D2D1::RoundedRect(m_rcRestrictBtn, config.ScaleF(6.0f), config.ScaleF(6.0f)),
+                                      activeBorder.Get(), 1.0f);
+            if (btnFmt) {
+                DWRITE_TEXT_ALIGNMENT prevA = btnFmt->GetTextAlignment();
+                DWRITE_PARAGRAPH_ALIGNMENT prevPA = btnFmt->GetParagraphAlignment();
+                btnFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                btnFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                pRT->DrawText(L"Switch to Restricted Mode", 25, btnFmt, m_rcRestrictBtn, fgPrimary);
+                btnFmt->SetTextAlignment(prevA);
+                btnFmt->SetParagraphAlignment(prevPA);
+            }
+        }
+    }
+
+    // Subtle footer hint
+    if (hintFmt && fgMuted) {
+        DWRITE_TEXT_ALIGNMENT prevA = hintFmt->GetTextAlignment();
+        DWRITE_PARAGRAPH_ALIGNMENT prevPA = hintFmt->GetParagraphAlignment();
+        hintFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        hintFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        const wchar_t* footerNote = L"Trusted folders are saved to your local Workspace Trust log across sessions.";
+        pRT->DrawText(footerNote, static_cast<UINT32>(wcslen(footerNote)), hintFmt,
+                      D2D1::RectF(containerLeft, bottom - footerH, containerLeft + maxContainerW, bottom), fgMuted);
+        hintFmt->SetTextAlignment(prevA);
+        hintFmt->SetParagraphAlignment(prevPA);
+    }
+
+    pRT->PopAxisAlignedClip();
+}
+
+/**
+ * @brief Handles mouse clicks on the Restricted Mode banner and Workspace Trust modal.
+ * @return True if the click was consumed by the banner or modal.
+ */
+bool EditorCanvas::HandleWorkspaceTrustMouseDown(POINT pt) {
+    auto inRect = [](POINT p, const D2D1_RECT_F& r) {
+        return r.right > r.left && p.x >= r.left && p.x <= r.right && p.y >= r.top && p.y <= r.bottom;
+    };
+    if (!m_workspaceTrustModalOpen && inRect(pt, m_rcRestrictedChangeBtn)) {
+        OpenWorkspaceTrustModal();
+        return true;
+    }
+    if (m_workspaceTrustModalOpen) {
+        if (inRect(pt, m_rcTrustBtn)) {
+            if (m_onTrustCurrentFolder) m_onTrustCurrentFolder();
+            CloseWorkspaceTrustModal();
+            return true;
+        }
+        if (inRect(pt, m_rcTrustParentBtn)) {
+            if (m_onTrustParentFolder) m_onTrustParentFolder();
+            CloseWorkspaceTrustModal();
+            return true;
+        }
+        if (inRect(pt, m_rcRestrictBtn)) {
+            if (m_onRestrictCurrentFolder) m_onRestrictCurrentFolder();
+            CloseWorkspaceTrustModal();
+            return true;
+        }
+        if (inRect(pt, m_rcTrustModalClose) || !inRect(pt, m_rcTrustModalCard)) {
+            CloseWorkspaceTrustModal();
+            return true;
+        }
+        return true; // Consume clicks inside modal card
+    }
+    return false;
+}
+
+/**
+ * @brief Updates hover states for the Restricted Mode banner and Workspace Trust modal buttons.
+ * @return True if any hover state changed and a repaint is needed.
+ */
+bool EditorCanvas::HandleWorkspaceTrustMouseMove(POINT pt) {
+    auto inRect = [](POINT p, const D2D1_RECT_F& r) {
+        return r.right > r.left && p.x >= r.left && p.x <= r.right && p.y >= r.top && p.y <= r.bottom;
+    };
+    bool h1 = !m_workspaceTrustModalOpen && inRect(pt, m_rcRestrictedChangeBtn);
+    bool h2 = m_workspaceTrustModalOpen && inRect(pt, m_rcTrustBtn);
+    bool h3 = m_workspaceTrustModalOpen && inRect(pt, m_rcTrustParentBtn);
+    bool h4 = m_workspaceTrustModalOpen && inRect(pt, m_rcTrustModalClose);
+    bool h5 = m_workspaceTrustModalOpen && inRect(pt, m_rcRestrictBtn);
+    if (h1 != m_hoverRestrictedChange || h2 != m_hoverTrustBtn || h3 != m_hoverTrustParentBtn ||
+        h4 != m_hoverTrustClose || h5 != m_hoverRestrictBtn) {
+        m_hoverRestrictedChange = h1;
+        m_hoverTrustBtn = h2;
+        m_hoverTrustParentBtn = h3;
+        m_hoverTrustClose = h4;
+        m_hoverRestrictBtn = h5;
+        return true;
+    }
+    return false;
+}
+
+/**
+ * @brief Returns true if the given client point is over an interactive trust link or button.
+ */
+bool EditorCanvas::IsPointOverWorkspaceTrustLink(POINT pt) const noexcept {
+    auto inRect = [](POINT p, const D2D1_RECT_F& r) {
+        return r.right > r.left && p.x >= r.left && p.x <= r.right && p.y >= r.top && p.y <= r.bottom;
+    };
+    if (m_workspaceTrustModalOpen) {
+        return inRect(pt, m_rcTrustBtn) || inRect(pt, m_rcTrustParentBtn) ||
+               inRect(pt, m_rcRestrictBtn) || inRect(pt, m_rcTrustModalClose);
+    }
+    return inRect(pt, m_rcRestrictedChangeBtn);
+}
+
 void EditorCanvas::RenderStudentView(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfig& config,
                                      editor::OpenDocument& doc, float canvasLeft, float canvasWidth,
                                      float topY, float clientHeight) {

@@ -2994,13 +2994,86 @@ std::vector<phide::lsp::CodeActionItem> CodeActionEngine::GenerateLocalCodeActio
         }
 
         // 9c. Missing semicolon
-        if ((msgLow.find(L"';' expected") != std::wstring::npos || msgLow.find(L"missing semicolon") != std::wstring::npos) &&
+        if ((msgLow.find(L"';' expected") != std::wstring::npos || msgLow.find(L"missing semicolon") != std::wstring::npos ||
+             msgLow.find(L"expected ';'") != std::wstring::npos) &&
             curLineStr.find(L';') == std::wstring::npos) {
             phide::lsp::CodeActionItem semiAct;
             semiAct.title = L"Insert missing ';'";
             semiAct.kind = L"quickfix";
+            semiAct.isPreferred = true;
             semiAct.edit.fileChanges.push_back({ filePath, { { selStartLine, curLineStr.size(), selStartLine, curLineStr.size(), L";" } } });
             actions.push_back(std::move(semiAct));
+        }
+
+        // 9c2. HTML / XML / JSX Unexpected closing tag (e.g. "Unexpected closing tag </html>")
+        if (msgLow.find(L"unexpected closing tag") != std::wstring::npos) {
+            size_t lt = d.message.find(L"</");
+            size_t gt = (lt != std::wstring::npos) ? d.message.find(L'>', lt + 2) : std::wstring::npos;
+            std::wstring tagClose = (lt != std::wstring::npos && gt != std::wstring::npos)
+                ? d.message.substr(lt, gt - lt + 1) : L"";
+            size_t posInLine = !tagClose.empty() ? curLineStr.find(tagClose) : curLineStr.find(L"</");
+            if (posInLine != std::wstring::npos) {
+                size_t endInLine = curLineStr.find(L'>', posInLine);
+                if (endInLine != std::wstring::npos) {
+                    std::wstring exactTag = curLineStr.substr(posInLine, endInLine - posInLine + 1);
+                    bool onlyTagOnLine = (TrimW(curLineStr) == exactTag);
+                    phide::lsp::CodeActionItem rmTagAct;
+                    rmTagAct.title = L"Remove unexpected closing tag '" + exactTag + L"'";
+                    rmTagAct.kind = L"quickfix";
+                    rmTagAct.isPreferred = true;
+                    if (onlyTagOnLine && selStartLine + 1 < lines.size()) {
+                        rmTagAct.edit.fileChanges.push_back({ filePath, { { selStartLine, 0, selStartLine + 1, 0, L"" } } });
+                    } else {
+                        rmTagAct.edit.fileChanges.push_back({ filePath, { { selStartLine, posInLine, selStartLine, endInLine + 1, L"" } } });
+                    }
+                    actions.push_back(std::move(rmTagAct));
+                }
+            }
+        }
+
+        // 9c3. Unclosed HTML / XML / JSX tag (e.g. "Unclosed HTML tag <body> (missing </body>)")
+        if (msgLow.find(L"unclosed html tag") != std::wstring::npos || msgLow.find(L"missing </") != std::wstring::npos) {
+            size_t lt = d.message.rfind(L"</");
+            size_t gt = (lt != std::wstring::npos) ? d.message.find(L'>', lt + 2) : std::wstring::npos;
+            if (lt != std::wstring::npos && gt != std::wstring::npos) {
+                std::wstring closeTag = d.message.substr(lt, gt - lt + 1);
+                phide::lsp::CodeActionItem addCloseAct;
+                addCloseAct.title = L"Insert missing closing tag '" + closeTag + L"'";
+                addCloseAct.kind = L"quickfix";
+                addCloseAct.isPreferred = true;
+                addCloseAct.edit.fileChanges.push_back({ filePath, { { selStartLine, curLineStr.size(), selStartLine, curLineStr.size(), closeTag } } });
+                actions.push_back(std::move(addCloseAct));
+            }
+        }
+
+        // 9c4. Missing closing delimiter ')', '}', ']'
+        for (wchar_t delim : { L')', L'}', L']' }) {
+            std::wstring needle1 = std::wstring(L"expected '") + delim + L"'";
+            std::wstring needle2 = std::wstring(L"missing '") + delim + L"'";
+            if (msgLow.find(needle1) != std::wstring::npos || msgLow.find(needle2) != std::wstring::npos) {
+                phide::lsp::CodeActionItem delAct;
+                delAct.title = std::wstring(L"Insert missing '") + delim + L"'";
+                delAct.kind = L"quickfix";
+                delAct.isPreferred = true;
+                delAct.edit.fileChanges.push_back({ filePath, { { selStartLine, curLineStr.size(), selStartLine, curLineStr.size(), std::wstring(1, delim) } } });
+                actions.push_back(std::move(delAct));
+            }
+        }
+
+        // 9c5. Unused import -> remove import line
+        if ((msgLow.find(L"unused") != std::wstring::npos || msgLow.find(L"never read") != std::wstring::npos) &&
+            (TrimW(curLineStr).rfind(L"import ", 0) == 0 || TrimW(curLineStr).rfind(L"from ", 0) == 0 ||
+             TrimW(curLineStr).rfind(L"use ", 0) == 0 || TrimW(curLineStr).rfind(L"#include ", 0) == 0)) {
+            phide::lsp::CodeActionItem rmImpAct;
+            rmImpAct.title = L"Remove unused import";
+            rmImpAct.kind = L"quickfix";
+            rmImpAct.isPreferred = true;
+            if (selStartLine + 1 < lines.size()) {
+                rmImpAct.edit.fileChanges.push_back({ filePath, { { selStartLine, 0, selStartLine + 1, 0, L"" } } });
+            } else {
+                rmImpAct.edit.fileChanges.push_back({ filePath, { { selStartLine, 0, selStartLine, curLineStr.size(), L"" } } });
+            }
+            actions.push_back(std::move(rmImpAct));
         }
 
         // 9d. Suppression directive

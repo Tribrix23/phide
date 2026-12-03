@@ -12,6 +12,7 @@
 
 #include "phide/dev/DapClient.hpp"
 #include "phide/app/Logger.hpp"
+#include "phide/app/WorkspaceTrustGuard.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -1365,6 +1366,10 @@ bool DapClient::StartSession(
     const std::vector<DapBreakpoint>& initialBreakpoints,
     const DapExceptionOptions& exceptions,
     const std::wstring& pythonExe) {
+    if (!phide::app::WorkspaceTrustGuard::IsTrusted()) {
+        PHIDE_LOG_WARN(Server, L"Blocked DAP debug session in Restricted Mode.");
+        return false;
+    }
     StopSession();
 
     DapAdapterType adapter = !cfg.type.empty() ? AdapterFromTypeString(cfg.type) : DetectAdapterForFile(cfg.program);

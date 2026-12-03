@@ -32,7 +32,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
 
     const bool isNewWindow = (lpCmdLine && (wcsstr(lpCmdLine, L"--new-window") != nullptr || wcsstr(lpCmdLine, L"--detach") != nullptr));
     PHIDE_LOG_INFO(System,
-        L"phide starting (v2026.f, PID=" + std::to_wstring(GetCurrentProcessId()) +
+        L"phide starting (2026 Bougainvillea, PID=" + std::to_wstring(GetCurrentProcessId()) +
         L", mode=" + (isNewWindow ? L"secondary-window" : L"primary") +
         L", logs=" + logger.GetLogsRootDir() + L")");
 
@@ -56,7 +56,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
     try {
         // 3. Show Splash Screen on startup (bypassed if launched as secondary window via --new-window or --detach)
         if (!isNewWindow) {
-            phide::ui::SplashScreen::Show(hInstance, 1200);
+            phide::ui::SplashScreen::Show(hInstance, 2200);
         }
 
         // 4. Create Main Application Window

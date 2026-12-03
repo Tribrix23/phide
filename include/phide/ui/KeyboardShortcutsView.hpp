@@ -82,6 +82,7 @@ public:
     void CancelRecording() noexcept;
     bool CommitRecordedKeybinding();
     bool ResetItemToDefault(int itemIdx);
+    bool ResetAllToDefaults();
     bool HandleKeyRecording(WPARAM vk, bool isCtrl, bool isShift, bool isAlt);
 
     [[nodiscard]] const std::vector<ShortcutItem>& GetShortcuts() const noexcept { return m_shortcuts; }
@@ -108,7 +109,15 @@ private:
     bool m_isSearchFocused = true;
     bool m_cursorVisible = true;
     float m_scrollOffsetY = 0.0f;
+    float m_maxScrollOffsetY = 0.0f;
+    float m_listTopY = 0.0f;
+    float m_rowHeight = 32.0f;
     int m_hoveredRow = -1;
+    int m_activeCategoryFilter = 0; ///< 0=All, 1=Editor, 2=File, 3=Navigation, 4=Debug, 5=Code, 6=View, 7=Terminal, 8=Modified
+    int m_hoveredCategoryTab = -1;
+    bool m_hoveredSearchClear = false;
+    bool m_hoveredResetAll = false;
+    bool m_isMouseOver = false;
 
     bool m_isRecording = false;
     int m_recordingItemIdx = -1;
@@ -127,6 +136,11 @@ private:
     D2D1_RECT_F m_recordCancelBounds{};
 
     D2D1_RECT_F m_searchBoxBounds{};
+    D2D1_RECT_F m_searchClearBounds{};
+    D2D1_RECT_F m_resetAllBounds{};
+    std::vector<D2D1_RECT_F> m_categoryTabBounds;
+    D2D1_RECT_F m_rcScrollTrack{};
+    D2D1_RECT_F m_rcScrollThumb{};
     D2D1_RECT_F m_viewBounds{};
 
     void InitializeShortcuts();

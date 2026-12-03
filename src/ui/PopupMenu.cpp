@@ -626,8 +626,8 @@ void PopupMenu::BuildViewMenuItems(const app::AppConfig& config, bool isSidebarO
     appearanceItem.submenuItems.push_back({ MenuActionId::MoveSideBarRight,          L"Move Primary Side Bar Right",  L"",             false, config.sideBarOnRight,        false, true, {}, {} });
 
     std::vector<PopupMenuItem> activityBarSubmenu = {
-        { MenuActionId::None, L"Side", L"", false, true, false, true, {} },
-        { MenuActionId::None, L"Hidden", L"", false, false, false, true, {} }
+        { MenuActionId::ActivityBarPositionSide,   L"Side",   L"", false, config.showActivityBar,  false, true, {} },
+        { MenuActionId::ActivityBarPositionHidden, L"Hidden", L"", false, !config.showActivityBar, false, true, {} }
     };
     appearanceItem.submenuItems.push_back({ MenuActionId::ActivityBarPosition,       L"Activity Bar Position",        L"",             false, false,                        true,  true, std::move(activityBarSubmenu) });
 
@@ -640,8 +640,8 @@ void PopupMenu::BuildViewMenuItems(const app::AppConfig& config, bool isSidebarO
     appearanceItem.submenuItems.push_back({ MenuActionId::PanelPosition,             L"Panel Position",               L"",             false, false,                        true,  true, std::move(panelPositionSubmenu) });
 
     std::vector<PopupMenuItem> alignPanelSubmenu = {
-        { MenuActionId::None, L"Center",  L"", false, true,  false, true, {} },
-        { MenuActionId::None, L"Justify", L"", false, false, false, true, {} }
+        { MenuActionId::AlignPanelCenter,  L"Center",  L"", false, config.panelAlignCenter,  false, true, {} },
+        { MenuActionId::AlignPanelJustify, L"Justify", L"", false, !config.panelAlignCenter, false, true, {} }
     };
     appearanceItem.submenuItems.push_back({ MenuActionId::AlignPanel,                L"Align Panel",                  L"",             false, false,                        true,  true, std::move(alignPanelSubmenu) });
     // --- Submenu Separator ---

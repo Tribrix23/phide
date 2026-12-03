@@ -18,11 +18,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Phide Studio"
             VALUE "FileDescription", "phide - Web Development IDE"
-            VALUE "FileVersion", "2026beta"
+            VALUE "FileVersion", "Phide 2026 Bougainvillea"
             VALUE "InternalName", "phide.exe"
             VALUE "OriginalFilename", "phide.exe"
-            VALUE "ProductName", "phide - Web Development IDE"
-            VALUE "ProductVersion", "2026beta"
+            VALUE "ProductName", "Phide 2026 Bougainvillea"
+            VALUE "ProductVersion", "Phide 2026 Bougainvillea"
         END
     END
     BLOCK "VarFileInfo"

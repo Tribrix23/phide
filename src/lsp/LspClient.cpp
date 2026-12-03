@@ -4,6 +4,7 @@
  */
 
 #include "phide/lsp/LspClient.hpp"
+#include "phide/app/WorkspaceTrustGuard.hpp"
 #include "phide/app/Logger.hpp"
 
 #ifndef NOMINMAX
@@ -837,6 +838,9 @@ bool LspClient::EnsureServerForLanguage(const std::wstring& languageId, const st
 }
 
 bool LspClient::LaunchProcessAndInitialize(const std::wstring& commandLine, const std::wstring& workingDir, const std::wstring& rootUri) {
+    if (!phide::app::WorkspaceTrustGuard::IsTrusted()) {
+        return false;
+    }
     SECURITY_ATTRIBUTES sa{};
     sa.nLength = sizeof(sa);
     sa.bInheritHandle = TRUE;

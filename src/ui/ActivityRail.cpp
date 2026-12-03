@@ -126,6 +126,11 @@ void ActivityRail::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCo
             item.bounds = D2D1::RectF(startX, curY, startX + btnSize, curY + btnSize);
             curY += btnSize + spacing;
         } else if (item.id == RailTabId::MoreActions) {
+            if (m_showNotifBell && m_notifDockPos == 0) {
+                // LeftTop: place Notifications Bell directly under Git, above the separator
+                m_rcNotifBell = D2D1::RectF(startX, curY, startX + btnSize, curY + btnSize);
+                curY += btnSize + spacing;
+            }
             // Horizontal separation line under Settings (matching user's request: subtle opacity, increased height)
             curY += config.ScaleF(5.0f);
             float sepY = std::floor(curY);
@@ -144,6 +149,11 @@ void ActivityRail::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCo
             curY += lineH + config.ScaleF(7.0f);
             item.bounds = D2D1::RectF(startX, curY, startX + btnSize, curY + btnSize);
             curY += btnSize + spacing;
+            if (m_showNotifBell && m_notifDockPos == 1) {
+                // LeftBottom: place Notifications Bell directly under MoreActions (...)
+                m_rcNotifBell = D2D1::RectF(startX, curY, startX + btnSize, curY + btnSize);
+                curY += btnSize + spacing;
+            }
         } else if (item.id == RailTabId::RemoteExplorer) {
             float botY = clientHeight - (btnSize * 3.0f) - config.ScaleF(30.0f);
             item.bounds = D2D1::RectF(startX, botY, startX + btnSize, botY + btnSize);
@@ -335,10 +345,61 @@ void ActivityRail::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCo
         }
     }
 
+    // 2b. Render Notifications Bell icon when docked to LeftTop (0), LeftBottom (1), or BottomLeft (2)
+    if (m_showNotifBell && (m_notifDockPos == 0 || m_notifDockPos == 1 || m_notifDockPos == 2)) {
+        if (m_notifDockPos == 2) {
+            float botY = clientHeight - (btnSize * 6.0f) - config.ScaleF(54.0f);
+            m_rcNotifBell = D2D1::RectF(startX, botY, startX + btnSize, botY + btnSize);
+        }
+        D2D1_ROUNDED_RECT rrcNotif = D2D1::RoundedRect(m_rcNotifBell, 6.0f, 6.0f);
+        ID2D1Brush* bellBrush = theme.IsDarkMode()
+            ? (theme.brushHeaderIcon ? theme.brushHeaderIcon.Get() : theme.brushTextSecondary.Get())
+            : (theme.brushHeaderIcon ? theme.brushHeaderIcon.Get() : theme.brushTextPrimary.Get());
+        if (m_notifActive) {
+            pRT->FillRoundedRectangle(rrcNotif, theme.brushHomeBadgeBg.Get());
+            bellBrush = theme.IsDarkMode() ? theme.brushTextWhite.Get() : theme.brushTextPrimary.Get();
+        } else if (m_hoveredNotifBell) {
+            pRT->FillRoundedRectangle(rrcNotif, theme.brushItemHover.Get());
+            bellBrush = theme.IsDarkMode() ? theme.brushTextWhite.Get() : theme.brushTextPrimary.Get();
+        }
+        D2D1_RECT_F rcBell = D2D1::RectF(m_rcNotifBell.left + config.ScaleF(8.0f), m_rcNotifBell.top + config.ScaleF(8.0f),
+                                         m_rcNotifBell.right - config.ScaleF(8.0f), m_rcNotifBell.bottom - config.ScaleF(8.0f));
+        m_lucide.DrawBell(pRT, rcBell, bellBrush, 1.55f);
+        if (m_notifUnread) {
+            Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> dotBr;
+            pRT->CreateSolidColorBrush(D2D1::ColorF(0.28f, 0.58f, 0.98f, 1.0f), &dotBr);
+            if (dotBr) {
+                pRT->FillEllipse(D2D1::Ellipse(D2D1::Point2F(m_rcNotifBell.right - config.ScaleF(7.0f), m_rcNotifBell.top + config.ScaleF(7.0f)),
+                                               config.ScaleF(2.8f), config.ScaleF(2.8f)), dotBr.Get());
+            }
+        }
+        if (m_hoveredNotifBell) {
+            RailItem notifTip{ RailTabId::None, L"Notifications", m_rcNotifBell };
+            hoveredItemPtr = nullptr;
+            RenderCustomTooltip(pRT, theme, config, notifTip);
+        }
+    } else {
+        m_rcNotifBell = {};
+    }
+
     // 3. Render Customized Floating Tooltip Card for Hovered Icon
     if (hoveredItemPtr) {
         RenderCustomTooltip(pRT, theme, config, *hoveredItemPtr);
     }
+}
+
+bool ActivityRail::HitTestNotifications(POINT pt) const noexcept {
+    return m_rcNotifBell.right > m_rcNotifBell.left &&
+           pt.x >= m_rcNotifBell.left && pt.x <= m_rcNotifBell.right &&
+           pt.y >= m_rcNotifBell.top && pt.y <= m_rcNotifBell.bottom;
+}
+
+bool ActivityRail::SetHoveredNotifications(bool hovered) noexcept {
+    if (m_hoveredNotifBell != hovered) {
+        m_hoveredNotifBell = hovered;
+        return true;
+    }
+    return false;
 }
 
 void ActivityRail::RenderCustomTooltip(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfig& config,

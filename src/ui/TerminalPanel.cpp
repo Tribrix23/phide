@@ -1,5 +1,6 @@
 #include "phide/ui/TerminalPanel.hpp"
 #include "phide/ui/GitLogManager.hpp"
+#include "phide/app/WorkspaceTrustGuard.hpp"
 #include <windows.h>
 #include <shellapi.h>
 #include <shlobj.h>
@@ -2671,7 +2672,7 @@ void TerminalPanel::StartShellProcess(TerminalTab& tab) {
                     std::vector<wchar_t> cmdBuf(cmd.begin(), cmd.end());
                     cmdBuf.push_back(L'\0');
 
-                    BOOL ok = attrOk && CreateProcessW(
+                    BOOL ok = phide::app::WorkspaceTrustGuard::IsTrusted() && attrOk && CreateProcessW(
                         NULL, cmdBuf.data(), NULL, NULL, FALSE,
                         EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
                         cleanEnvBlock.data(), workDir, &siEx.StartupInfo, &pi);
@@ -5659,6 +5660,9 @@ void TerminalPanel::ExecuteCommandLine(const std::wstring& command) {
 }
 
 void TerminalPanel::ExecuteCommandForFile(const std::wstring& command, const std::wstring& filePath) {
+    if (!phide::app::WorkspaceTrustGuard::IsTrusted()) {
+        return;
+    }
     TerminalTab* tab = PrepareInteractiveTabForCommand(filePath);
     if (!tab) return;
 
@@ -6374,10 +6378,23 @@ bool TerminalPanel::IsGitHubLoginActive() const noexcept {
 }
 
 void TerminalPanel::TerminateServerSession(const std::wstring& projectRoot) {
+    std::lock_guard<std::recursive_mutex> tabsLock(m_tabsMutex);
     for (auto& tab : m_tabs) {
         if (tab && tab->isServerTab) {
             if (projectRoot.empty() || _wcsicmp(tab->associatedFilePath.c_str(), projectRoot.c_str()) == 0) {
-                tab->Terminate();
+                HANDLE hProc = tab->hProcess;
+                DWORD pid = tab->processId;
+                tab->hProcess = nullptr;
+                tab->processId = 0;
+                if (hProc || pid != 0) {
+                    std::thread([hProc, pid]() {
+                        if (pid != 0) SafeKillProcessTree(pid);
+                        if (hProc) {
+                            TerminateProcess(hProc, 0);
+                            CloseHandle(hProc);
+                        }
+                    }).detach();
+                }
                 std::lock_guard<std::mutex> lock(tab->bufferMutex);
                 TerminalLine lStop;
                 lStop.rawText = L"\r\n● Server stopped.";

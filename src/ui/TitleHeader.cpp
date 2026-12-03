@@ -412,6 +412,52 @@ void TitleHeader::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
         );
     }
 
+    // 3c-0. Notifications Bell Button on the right-side chrome rail (RightTop under Runtimes, or RightBottom/BottomRight at bottom)
+    if (m_showNotificationsBell && (m_notificationsDockPos == 5 || m_notificationsDockPos == 4 || m_notificationsDockPos == 3)) {
+        const float notifBtnY = (m_notificationsDockPos == 5)
+            ? (extBtnY + extBtnH + config.ScaleF(6.0f))
+            : (std::max)(extBtnY + extBtnH + config.ScaleF(6.0f),
+                         (m_rightRailBottomY > 0.0f ? m_rightRailBottomY : config.ScaleF(600.0f)) - extBtnH - config.ScaleF(12.0f));
+        m_rcNotifications = D2D1::RectF(extBtnX, notifBtnY, extBtnX + extBtnW, notifBtnY + extBtnH);
+        D2D1_ROUNDED_RECT rrcNotif = D2D1::RoundedRect(m_rcNotifications, 5.0f, 5.0f);
+        if (m_hoveredNotifications || m_activeNotifications) {
+            ID2D1Brush* pNotifBg = m_activeNotifications ? (theme.brushItemActive ? theme.brushItemActive.Get() : theme.brushItemHover.Get()) : theme.brushItemHover.Get();
+            pRT->FillRoundedRectangle(rrcNotif, pNotifBg);
+            pRT->DrawRoundedRectangle(rrcNotif, theme.brushBorderSubtle.Get(), 0.8f);
+        }
+        D2D1_RECT_F rcBellIcon = D2D1::RectF(m_rcNotifications.left + config.ScaleF(6.0f), m_rcNotifications.top + config.ScaleF(6.0f),
+                                             m_rcNotifications.right - config.ScaleF(6.0f), m_rcNotifications.bottom - config.ScaleF(6.0f));
+        m_icons.DrawBell(pRT, rcBellIcon, pExtBrush, 1.4f);
+        if (m_hasUnreadNotifications) {
+            Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> dotBr;
+            pRT->CreateSolidColorBrush(D2D1::ColorF(0.28f, 0.58f, 0.98f, 1.0f), &dotBr);
+            if (dotBr) {
+                pRT->FillEllipse(D2D1::Ellipse(D2D1::Point2F(m_rcNotifications.right - config.ScaleF(6.0f), m_rcNotifications.top + config.ScaleF(6.5f)),
+                                               config.ScaleF(2.6f), config.ScaleF(2.6f)), dotBr.Get());
+            }
+        }
+        if (m_hoveredNotifications) {
+            const float tipH    = config.ScaleF(24.0f);
+            const float tipPadX = config.ScaleF(10.0f);
+            const wchar_t* tipText = L"Notifications";
+            size_t textLen = wcslen(tipText);
+            float textW    = config.ScaleF(static_cast<float>(textLen * 6.5f + 10.0f));
+            float tipW     = textW + tipPadX * 2.0f;
+            float tipX     = m_rcNotifications.left - tipW - config.ScaleF(6.0f);
+            float tipY     = m_rcNotifications.top + (extBtnH - tipH) * 0.5f;
+            if (tipX < 10.0f) tipX = 10.0f;
+            D2D1_RECT_F rcTip = D2D1::RectF(tipX, tipY, tipX + tipW, tipY + tipH);
+            D2D1_ROUNDED_RECT rrcTip = D2D1::RoundedRect(rcTip, 4.0f, 4.0f);
+            pRT->FillRoundedRectangle(rrcTip, theme.brushTooltipBg.Get());
+            pRT->DrawRoundedRectangle(rrcTip, theme.brushTooltipBorder.Get(), 1.0f);
+            pRT->DrawText(tipText, static_cast<UINT32>(textLen),
+                          theme.fontTooltip ? theme.fontTooltip.Get() : theme.fontHint.Get(),
+                          rcTip, theme.brushTooltipText ? theme.brushTooltipText.Get() : theme.brushTextPrimary.Get());
+        }
+    } else {
+        m_rcNotifications = {};
+    }
+
     // 3c-1. Web Server (nginx) & Database (phpMyAdmin) Action Buttons with State Morphing (Image 2)
     // Server button dimensions and morph text
     const float hdrActH = zoomBottom - zoomTop;
@@ -1424,6 +1470,19 @@ bool TitleHeader::SetHoveredExtensions(bool hovered) noexcept {
     return false;
 }
 
+bool TitleHeader::HitTestNotifications(POINT pt) const noexcept {
+    return (pt.x >= m_rcNotifications.left && pt.x <= m_rcNotifications.right &&
+            pt.y >= m_rcNotifications.top && pt.y <= m_rcNotifications.bottom);
+}
+
+bool TitleHeader::SetHoveredNotifications(bool hovered) noexcept {
+    if (m_hoveredNotifications != hovered) {
+        m_hoveredNotifications = hovered;
+        return true;
+    }
+    return false;
+}
+
 bool TitleHeader::HitTestZoomIn(POINT pt) const noexcept {
     if (!m_zoomEnabled) return false;
     return (pt.x >= m_rcZoomIn.left && pt.x <= m_rcZoomIn.right &&
@@ -1598,6 +1657,7 @@ LRESULT TitleHeader::HitTestNCHitTest(POINT pt, const app::AppConfig& config) {
     if (PtInRectF(pt, m_rcSettings)) return HTCLIENT;
     if (PtInRectF(pt, m_rcRunTarget)) return HTCLIENT;
     if (HitTestExtensions(pt)) return HTCLIENT;
+    if (HitTestNotifications(pt)) return HTCLIENT;
     if (HitTestDatabase(pt)) return HTCLIENT;
     if (HitTestServer(pt)) return HTCLIENT;
     if (HitTestTestFilterChip(pt)) return HTCLIENT;

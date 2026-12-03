@@ -487,6 +487,48 @@ public:
     InteractiveGuideView& GetInteractiveGuideView() noexcept { return m_interactiveGuideView; }
     WelcomeView& GetWelcomeView() noexcept { return m_welcomeView; }
 
+    /**
+     * @brief Updates whether the active workspace folder is trusted and records its path.
+     * @param trusted True if full editing, tasks, and debugging are permitted.
+     * @param wsPath Optional workspace root folder path shown in the trust modal.
+     */
+    void SetWorkspaceTrusted(bool trusted, const std::wstring& wsPath = L"") {
+        m_workspaceTrusted = trusted;
+        if (!wsPath.empty()) m_workspaceRootForTrust = wsPath;
+    }
+    /** @brief Returns true if the current workspace folder is trusted. */
+    [[nodiscard]] bool IsWorkspaceTrusted() const noexcept { return m_workspaceTrusted; }
+    /**
+     * @brief Returns the total vertical offset (in DIPs) occupied by top editor banners
+     *        (such as the Restricted Mode banner) so rendering and hit-testing always align.
+     */
+    [[nodiscard]] float GetTopBannerOffset(const app::AppConfig& config) const noexcept {
+        return m_workspaceTrusted ? 0.0f : config.ScaleF(30.0f);
+    }
+    /** @brief Opens the centered Workspace Trust modal overlay. */
+    void OpenWorkspaceTrustModal() noexcept { m_workspaceTrustModalOpen = true; }
+    /** @brief Closes the Workspace Trust modal overlay. */
+    void CloseWorkspaceTrustModal() noexcept { m_workspaceTrustModalOpen = false; }
+    /** @brief Returns true while the Workspace Trust modal overlay is open. */
+    [[nodiscard]] bool IsWorkspaceTrustModalOpen() const noexcept { return m_workspaceTrustModalOpen; }
+    /** @brief Renders the centered Workspace Trust modal overlay above the editor. */
+    void RenderWorkspaceTrustModal(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfig& config,
+                                   float clientW, float clientH);
+    /** @brief Registers callback invoked when the user trusts the current workspace folder. */
+    void SetOnTrustCurrentFolder(std::function<void()> cb) { m_onTrustCurrentFolder = std::move(cb); }
+    /** @brief Registers callback invoked when the user trusts the parent workspace folder. */
+    void SetOnTrustParentFolder(std::function<void()> cb) { m_onTrustParentFolder = std::move(cb); }
+    /** @brief Registers callback invoked when the user restricts / revokes trust for the current folder. */
+    void SetOnRestrictCurrentFolder(std::function<void()> cb) { m_onRestrictCurrentFolder = std::move(cb); }
+    /** @brief Registers callback invoked to open the Workspace Trust UI. */
+    void SetOnOpenWorkspaceTrustView(std::function<void()> cb) { m_onOpenWorkspaceTrustView = std::move(cb); }
+    /** @brief Handles mouse clicks on the Restricted Mode banner and Workspace Trust modal. */
+    [[nodiscard]] bool HandleWorkspaceTrustMouseDown(POINT pt);
+    /** @brief Updates hover states for the Restricted Mode banner and Workspace Trust modal buttons. */
+    bool HandleWorkspaceTrustMouseMove(POINT pt);
+    /** @brief Returns true when the cursor should use IDC_HAND over trust banner/modal controls. */
+    [[nodiscard]] bool IsPointOverWorkspaceTrustLink(POINT pt) const noexcept;
+
     [[nodiscard]] int HitTestWatermarkCard(POINT pt, const app::AppConfig& config, float canvasLeft, float canvasWidth, float headerH, float clientHeight) const;
     bool SetHoveredWatermarkRow(int row) noexcept {
         if (m_hoveredWatermarkRow != row) {
@@ -617,6 +659,30 @@ public:
 
 private:
     std::wstring m_workspaceRoot;
+    bool m_workspaceTrusted = true;             ///< True when current folder is trusted for editing & execution.
+    bool m_workspaceTrustModalOpen = false;     ///< True while the centered Workspace Trust modal is visible.
+    std::wstring m_workspaceRootForTrust;       ///< Folder path displayed in the Workspace Trust modal.
+    D2D1_RECT_F m_rcRestrictedChangeBtn{};      ///< Clickable "Change Restriction" button in the top banner.
+    D2D1_RECT_F m_rcTrustModalCard{};           ///< Outer bounds of the centered Workspace Trust modal.
+    D2D1_RECT_F m_rcTrustModalClose{};          ///< Close ('X') button bounds in the modal header.
+    D2D1_RECT_F m_rcTrustBtn{};                 ///< "Trust Project" primary button bounds.
+    D2D1_RECT_F m_rcTrustParentBtn{};           ///< "Trust Parent" secondary button bounds.
+    D2D1_RECT_F m_rcRestrictBtn{};              ///< "Switch to Restricted Mode" button bounds.
+    bool m_hoverRestrictedChange = false;       ///< Hover state for banner "Change Restriction" link.
+    bool m_hoverTrustClose = false;             ///< Hover state for modal close button.
+    bool m_hoverTrustBtn = false;               ///< Hover state for "Trust Project" button.
+    bool m_hoverTrustParentBtn = false;         ///< Hover state for "Trust Parent" button.
+    bool m_hoverRestrictBtn = false;            ///< Hover state for "Switch to Restricted Mode" button.
+    std::function<void()> m_onTrustCurrentFolder;     ///< Callback to trust current folder.
+    std::function<void()> m_onTrustParentFolder;      ///< Callback to trust parent folder.
+    std::function<void()> m_onRestrictCurrentFolder;  ///< Callback to switch current folder to Restricted Mode.
+    std::function<void()> m_onOpenWorkspaceTrustView; ///< Callback to open Workspace Trust modal.
+    /** @brief Renders the top Restricted Mode warning banner above the editor. */
+    void RenderRestrictedModeBanner(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfig& config,
+                                    float left, float top, float width, float height);
+    /** @brief Renders the Workspace Trust comparison cards and action buttons. */
+    void RenderWorkspaceTrustView(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfig& config,
+                                  float left, float width, float top, float bottom);
     uint16_t m_activeDevServerPort = 0;
     bool m_caretVisible = true;
     ULONGLONG m_caretResetTick = 0;

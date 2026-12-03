@@ -4,6 +4,7 @@
  */
 
 #include "phide/dev/DevWorkflowEngines.hpp"
+#include "phide/app/WorkspaceTrustGuard.hpp"
 
 #include <windows.h>
 #include <algorithm>
@@ -1263,7 +1264,7 @@ TestRunSummary TestExplorerEngine::ExecuteTestsSync(
         return s;
     }
     std::wstring cmd = BuildRunCommand(workspaceRoot, fw, filterName, filePath);
-    if (cmd.empty()) {
+    if (cmd.empty() || !phide::app::WorkspaceTrustGuard::IsTrusted()) {
         TestRunSummary s;
         s.exitCode = -1;
         return s;

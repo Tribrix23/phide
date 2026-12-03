@@ -209,6 +209,7 @@ static std::wstring ReadDropdownSetting(const std::wstring& id, const app::AppCo
     if (id == L"terminal.integrated.cursorStyle")  return cfg.terminalCursorStyle;
     if (id == L"liveServer.root")                  return cfg.liveServerRoot;
     if (id == L"editor.rulers")                    return cfg.editorRulers;
+    if (id == L"security.workspaceTrust")          return cfg.workspaceTrusted ? L"Trusted" : L"Restricted";
     return L"";
 }
 
@@ -262,6 +263,8 @@ static void WriteDropdownSetting(const std::wstring& id, const std::wstring& val
         cfg.terminalCursorStyle = val;
     } else if (id == L"liveServer.root") {
         cfg.liveServerRoot = val;
+    } else if (id == L"security.workspaceTrust") {
+        cfg.workspaceTrusted = (val == L"Trusted");
     }
 }
 
@@ -316,6 +319,49 @@ static void StepNumericSettingValue(const SettingItem& it, int dir, app::AppConf
     else if (it.id == L"terminal.integrated.fontSize")  stepInt(cfg.terminalFontSize);
     else if (it.id == L"terminal.integrated.scrollback")stepInt(cfg.terminalScrollbackLines);
     else if (it.id == L"database.queryTimeoutSec")      stepInt(cfg.dbQueryTimeoutSec);
+}
+
+static float ReadNumericSettingValue(const SettingItem& it, const app::AppConfig& cfg) {
+    if (it.id == L"editor.fontSize")                    return cfg.fontSize;
+    if (it.id == L"editor.lineHeight")                  return cfg.lineHeightMultiplier;
+    if (it.id == L"editor.tabSize")                     return static_cast<float>(cfg.tabSize);
+    if (it.id == L"files.autoSaveDelay")                return static_cast<float>(cfg.autoSaveDelay);
+    if (it.id == L"files.largeFileMmapThresholdMB")     return static_cast<float>(cfg.largeFileMmapThresholdMB);
+    if (it.id == L"workbench.drawerWidth")              return static_cast<float>(cfg.drawerWidth);
+    if (it.id == L"terminal.integrated.defaultHeight")  return cfg.terminalHeight;
+    if (it.id == L"terminal.integrated.rightWidth")     return cfg.terminalRightWidth;
+    if (it.id == L"database.sqlPageSize")               return static_cast<float>(cfg.sqlPageSize);
+    if (it.id == L"liveServer.port")                    return static_cast<float>(cfg.liveServerPort);
+    if (it.id == L"workbench.tree.indent")              return static_cast<float>(cfg.explorerTreeIndent);
+    if (it.id == L"search.maxResults")                  return static_cast<float>(cfg.searchMaxResults);
+    if (it.id == L"terminal.integrated.fontSize")       return static_cast<float>(cfg.terminalFontSize);
+    if (it.id == L"terminal.integrated.scrollback")     return static_cast<float>(cfg.terminalScrollbackLines);
+    if (it.id == L"database.queryTimeoutSec")           return static_cast<float>(cfg.dbQueryTimeoutSec);
+    return it.minVal;
+}
+
+static void WriteNumericSettingValue(const SettingItem& it, float rawVal, app::AppConfig& cfg) {
+    float snapped = rawVal;
+    if (it.stepVal > 0.0f) {
+        snapped = std::round((rawVal - it.minVal) / it.stepVal) * it.stepVal + it.minVal;
+    }
+    snapped = (std::clamp)(snapped, it.minVal, it.maxVal);
+
+    if (it.id == L"editor.fontSize")                    cfg.fontSize = std::round(snapped);
+    else if (it.id == L"editor.lineHeight")             cfg.lineHeightMultiplier = std::round(snapped * 20.0f) / 20.0f;
+    else if (it.id == L"editor.tabSize")                cfg.tabSize = static_cast<int>(std::round(snapped));
+    else if (it.id == L"files.autoSaveDelay")           cfg.autoSaveDelay = static_cast<int>(std::round(snapped));
+    else if (it.id == L"files.largeFileMmapThresholdMB")cfg.largeFileMmapThresholdMB = static_cast<int>(std::round(snapped));
+    else if (it.id == L"workbench.drawerWidth")         cfg.drawerWidth = static_cast<int>(std::round(snapped));
+    else if (it.id == L"terminal.integrated.defaultHeight") cfg.terminalHeight = std::round(snapped);
+    else if (it.id == L"terminal.integrated.rightWidth")    cfg.terminalRightWidth = std::round(snapped);
+    else if (it.id == L"database.sqlPageSize")          cfg.sqlPageSize = static_cast<int>(std::round(snapped));
+    else if (it.id == L"liveServer.port")               cfg.liveServerPort = static_cast<int>(std::round(snapped));
+    else if (it.id == L"workbench.tree.indent")         cfg.explorerTreeIndent = static_cast<int>(std::round(snapped));
+    else if (it.id == L"search.maxResults")             cfg.searchMaxResults = static_cast<int>(std::round(snapped));
+    else if (it.id == L"terminal.integrated.fontSize")  cfg.terminalFontSize = static_cast<int>(std::round(snapped));
+    else if (it.id == L"terminal.integrated.scrollback")cfg.terminalScrollbackLines = static_cast<int>(std::round(snapped));
+    else if (it.id == L"database.queryTimeoutSec")      cfg.dbQueryTimeoutSec = static_cast<int>(std::round(snapped));
 }
 
 SettingsView::SettingsView() {
@@ -374,86 +420,151 @@ void SettingsView::InitializeSettings() {
         m_items.push_back(std::move(it));
     };
 
+    auto addCheckbox = [&](const std::wstring& id, const std::wstring& scope, const std::wstring& title,
+                           const std::wstring& desc, SettingCategory cat, bool common, bool appearance = false) {
+        SettingItem it;
+        it.id = id;
+        it.scope = scope;
+        it.title = title;
+        it.description = desc;
+        it.category = cat;
+        it.isCommonlyUsed = common;
+        it.isAppearance = appearance;
+        it.control = SettingControl::Checkbox;
+        m_items.push_back(std::move(it));
+    };
+
+    auto addSlider = [&](const std::wstring& id, const std::wstring& scope, const std::wstring& title,
+                         const std::wstring& desc, SettingCategory cat, bool common, bool appearance,
+                         float minVal, float maxVal, float stepVal, const std::wstring& unit) {
+        SettingItem it;
+        it.id = id;
+        it.scope = scope;
+        it.title = title;
+        it.description = desc;
+        it.category = cat;
+        it.isCommonlyUsed = common;
+        it.isAppearance = appearance;
+        it.control = SettingControl::Slider;
+        it.minVal = minVal;
+        it.maxVal = maxVal;
+        it.stepVal = stepVal;
+        it.unit = unit;
+        m_items.push_back(std::move(it));
+    };
+
+    auto addRadioGroup = [&](const std::wstring& id, const std::wstring& scope, const std::wstring& title,
+                             const std::wstring& desc, SettingCategory cat, bool common, bool appearance,
+                             std::vector<std::wstring> options) {
+        SettingItem it;
+        it.id = id;
+        it.scope = scope;
+        it.title = title;
+        it.description = desc;
+        it.category = cat;
+        it.isCommonlyUsed = common;
+        it.isAppearance = appearance;
+        it.control = SettingControl::RadioGroup;
+        it.options = std::move(options);
+        m_items.push_back(std::move(it));
+    };
+
+    auto addTextBox = [&](const std::wstring& id, const std::wstring& scope, const std::wstring& title,
+                          const std::wstring& desc, SettingCategory cat, bool common, bool appearance,
+                          const std::wstring& placeholder) {
+        SettingItem it;
+        it.id = id;
+        it.scope = scope;
+        it.title = title;
+        it.description = desc;
+        it.category = cat;
+        it.isCommonlyUsed = common;
+        it.isAppearance = appearance;
+        it.control = SettingControl::TextBox;
+        it.placeholder = placeholder;
+        m_items.push_back(std::move(it));
+    };
+
     // === 1. Files & Workspace Search === (Keep files.autoSave first for layout/test consistency)
     addDropdown(L"files.autoSave", L"FILES", L"Auto Save",
                 L"Controls auto save of editors that have unsaved changes.",
                 SettingCategory::Files, true, false,
                 { L"afterDelay", L"onFocusChange", L"onWindowChange", L"off" });
-    addStepper(L"files.autoSaveDelay", L"FILES", L"Auto Save Delay",
-               L"Controls the delay in milliseconds after which an editor is saved automatically.",
-               SettingCategory::Files, true, false, 200.0f, 5000.0f, 200.0f, L"ms");
-    addDropdown(L"files.eol", L"FILES", L"Default End of Line",
-                L"Default line ending sequence for new or saved files (auto, LF, or CRLF).",
-                SettingCategory::Files, false, false,
-                { L"auto", L"LF", L"CRLF" });
+    addSlider(L"files.autoSaveDelay", L"FILES", L"Auto Save Delay",
+              L"Controls the delay in milliseconds after which an editor is saved automatically.",
+              SettingCategory::Files, true, false, 200.0f, 5000.0f, 200.0f, L"ms");
+    addRadioGroup(L"files.eol", L"FILES", L"Default End of Line",
+                  L"Default line ending sequence for new or saved files (auto, LF, or CRLF).",
+                  SettingCategory::Files, false, false,
+                  { L"auto", L"LF", L"CRLF" });
     addDropdown(L"files.encoding", L"FILES", L"Default File Encoding",
                 L"Default character encoding used when reading and saving workspace files.",
                 SettingCategory::Files, false, false,
                 { L"UTF-8", L"UTF-8 with BOM", L"UTF-16 LE", L"ISO-8859-1" });
-    addToggle(L"files.trimTrailingWhitespace", L"FILES", L"Trim Trailing Whitespace",
-              L"Remove trailing whitespace characters automatically when saving a file.",
-              SettingCategory::Files, true, false);
-    addToggle(L"files.insertFinalNewline", L"FILES", L"Insert Final Newline",
-              L"Ensure saved files terminate with a trailing newline character.",
-              SettingCategory::Files, false, false);
-    addToggle(L"files.enableEditorConfig", L"FILES", L"Respect .editorconfig",
-              L"Apply per-directory .editorconfig indentation, charset, and EOL rules automatically.",
-              SettingCategory::Files, true, false);
-    addToggle(L"files.autoIgnorePhide", L"FILES", L"Auto-Ignore .phide Directory",
-              L"Ensure .phide/ is present in .gitignore and workspace ignore files when created.",
-              SettingCategory::Files, false, false);
+    addCheckbox(L"files.trimTrailingWhitespace", L"FILES", L"Trim Trailing Whitespace",
+                L"Remove trailing whitespace characters automatically when saving a file.",
+                SettingCategory::Files, true, false);
+    addCheckbox(L"files.insertFinalNewline", L"FILES", L"Insert Final Newline",
+                L"Ensure saved files terminate with a trailing newline character.",
+                SettingCategory::Files, false, false);
+    addCheckbox(L"files.enableEditorConfig", L"FILES", L"Respect .editorconfig",
+                L"Apply per-directory .editorconfig indentation, charset, and EOL rules automatically.",
+                SettingCategory::Files, true, false);
+    addCheckbox(L"files.autoIgnorePhide", L"FILES", L"Auto-Ignore .phide Directory",
+                L"Ensure .phide/ is present in .gitignore and workspace ignore files when created.",
+                SettingCategory::Files, false, false);
     addStepper(L"files.largeFileMmapThresholdMB", L"FILES", L"Memory-Mapped Large File Threshold",
                L"Open files larger than this threshold using the read-only memory-mapped engine.",
                SettingCategory::Files, false, false, 2.0f, 64.0f, 2.0f, L" MB");
-    addToggle(L"search.useIgnoreFiles", L"SEARCH", L"Use Ignore Files in Search",
-              L"Exclude paths matching .gitignore and .ignore rules during Quick Open and Workspace Search.",
-              SettingCategory::Files, false, false);
+    addCheckbox(L"search.useIgnoreFiles", L"SEARCH", L"Use Ignore Files in Search",
+                L"Exclude paths matching .gitignore and .ignore rules during Quick Open and Workspace Search.",
+                SettingCategory::Files, false, false);
     addDropdown(L"files.hotExit", L"FILES", L"Hot Exit Recovery",
                 L"Persist unsaved dirty editor buffers across IDE restarts so work is never lost.",
                 SettingCategory::Files, true, false,
                 { L"onExit", L"onExitAndWindowClose", L"off" });
-    addToggle(L"files.excludeDotfiles", L"EXPLORER", L"Hide Dotfiles in Explorer",
-              L"Hide dot-prefixed configuration files (e.g. .env, .gitignore) in the Explorer tree.",
-              SettingCategory::Files, false, false);
-    addToggle(L"search.caseSensitive", L"SEARCH", L"Search Case Sensitive by Default",
-              L"Enable case-sensitive matching by default when opening Workspace Search.",
-              SettingCategory::Files, false, false);
-    addToggle(L"search.wholeWord", L"SEARCH", L"Search Whole Word by Default",
-              L"Enable whole-word matching by default in Workspace Search and Find.",
-              SettingCategory::Files, false, false);
+    addCheckbox(L"files.excludeDotfiles", L"EXPLORER", L"Hide Dotfiles in Explorer",
+                L"Hide dot-prefixed configuration files (e.g. .env, .gitignore) in the Explorer tree.",
+                SettingCategory::Files, false, false);
+    addCheckbox(L"search.caseSensitive", L"SEARCH", L"Search Case Sensitive by Default",
+                L"Enable case-sensitive matching by default when opening Workspace Search.",
+                SettingCategory::Files, false, false);
+    addCheckbox(L"search.wholeWord", L"SEARCH", L"Search Whole Word by Default",
+                L"Enable whole-word matching by default in Workspace Search and Find.",
+                SettingCategory::Files, false, false);
     addStepper(L"search.maxResults", L"SEARCH", L"Maximum Search Results",
                L"Maximum number of matches collected per workspace search query.",
                SettingCategory::Files, false, false, 500.0f, 10000.0f, 500.0f, L" hits");
 
     // === 2. Text Editor ===
-    addStepper(L"editor.fontSize", L"EDITOR", L"Font Size",
-               L"Controls the font size in pixels for code editors.",
-               SettingCategory::TextEditor, true, true, 8.0f, 36.0f, 1.0f, L"px");
+    addSlider(L"editor.fontSize", L"EDITOR", L"Font Size",
+              L"Controls the font size in pixels for code editors.",
+              SettingCategory::TextEditor, true, true, 8.0f, 36.0f, 1.0f, L"px");
     addDropdown(L"editor.fontFamily", L"EDITOR", L"Font Family",
                 L"Controls the typeface used in the editor buffer.",
                 SettingCategory::TextEditor, true, true,
                 { L"Koda Mono", L"Koda Mono Semibold Italic", L"Consolas", L"Cascadia Code", L"Courier New", L"Lucida Console" });
-    addStepper(L"editor.lineHeight", L"EDITOR", L"Line Height Multiplier",
-               L"Controls line vertical spacing relative to editor font size.",
-               SettingCategory::TextEditor, true, true, 1.10f, 2.40f, 0.05f, L"x");
+    addSlider(L"editor.lineHeight", L"EDITOR", L"Line Height Multiplier",
+              L"Controls line vertical spacing relative to editor font size.",
+              SettingCategory::TextEditor, true, true, 1.10f, 2.40f, 0.05f, L"x");
     addStepper(L"editor.tabSize", L"EDITOR", L"Tab Size",
                L"The number of spaces a tab is equal to.",
                SettingCategory::TextEditor, true, false, 1.0f, 8.0f, 1.0f, L" spaces");
-    addToggle(L"editor.insertSpaces", L"EDITOR", L"Insert Spaces",
-              L"Insert spaces when pressing Tab instead of a hard tab character.",
-              SettingCategory::TextEditor, true, false);
+    addCheckbox(L"editor.insertSpaces", L"EDITOR", L"Insert Spaces",
+                L"Insert spaces when pressing Tab instead of a hard tab character.",
+                SettingCategory::TextEditor, true, false);
     addToggle(L"editor.wordWrap", L"EDITOR", L"Word Wrap",
               L"Controls whether lines wrap to fit within the editor viewport width.",
               SettingCategory::TextEditor, true, false);
-    addToggle(L"editor.lineNumbers", L"EDITOR", L"Line Numbers",
-              L"Controls the display of line numbers in the editor gutter.",
-              SettingCategory::TextEditor, true, true);
-    addToggle(L"editor.minimap", L"EDITOR", L"Minimap",
-              L"Controls whether the code overview minimap is shown on the right.",
-              SettingCategory::TextEditor, true, true);
-    addToggle(L"editor.stickyScroll.enabled", L"EDITOR", L"Sticky Scroll",
-              L"Pin enclosing class, namespace, and function headers at the top while scrolling.",
-              SettingCategory::TextEditor, true, true);
+    addCheckbox(L"editor.lineNumbers", L"EDITOR", L"Line Numbers",
+                L"Controls the display of line numbers in the editor gutter.",
+                SettingCategory::TextEditor, true, true);
+    addCheckbox(L"editor.minimap", L"EDITOR", L"Minimap",
+                L"Controls whether the code overview minimap is shown on the right.",
+                SettingCategory::TextEditor, true, true);
+    addCheckbox(L"editor.stickyScroll.enabled", L"EDITOR", L"Sticky Scroll",
+                L"Pin enclosing class, namespace, and function headers at the top while scrolling.",
+                SettingCategory::TextEditor, true, true);
     addToggle(L"editor.formatOnSave", L"EDITOR", L"Format On Save",
               L"Automatically format document (PHP, C/C++, Python) on save without freezing the editor (Shift+Alt+F).",
               SettingCategory::TextEditor, true, false);
@@ -464,72 +575,81 @@ void SettingsView::InitializeSettings() {
                 L"Controls how the editor should render whitespace characters.",
                 SettingCategory::TextEditor, true, true,
                 { L"selection", L"boundary", L"trailing", L"all", L"none" });
-    addToggle(L"editor.renderControlCharacters", L"EDITOR", L"Render Control Characters",
-              L"Display non-printable ASCII control characters explicitly inside editor lines.",
-              SettingCategory::TextEditor, false, true);
-    addDropdown(L"editor.cursorStyle", L"EDITOR", L"Cursor Style",
-                L"Controls the cursor style in insert input mode.",
-                SettingCategory::TextEditor, true, true,
-                { L"line", L"block", L"underline" });
-    addDropdown(L"editor.autoClosingBrackets", L"EDITOR", L"Auto Closing Brackets",
-                L"Automatically insert matching (), [], and {} brackets as you type.",
-                SettingCategory::TextEditor, false, false,
-                { L"always", L"languageDefined", L"never" });
-    addDropdown(L"editor.autoClosingQuotes", L"EDITOR", L"Auto Closing Quotes",
-                L"Automatically close string quotes and backticks inside editable code blocks.",
-                SettingCategory::TextEditor, false, false,
-                { L"always", L"languageDefined", L"never" });
+    addCheckbox(L"editor.renderControlCharacters", L"EDITOR", L"Render Control Characters",
+                L"Display non-printable ASCII control characters explicitly inside editor lines.",
+                SettingCategory::TextEditor, false, true);
+    addRadioGroup(L"editor.cursorStyle", L"EDITOR", L"Cursor Style",
+                  L"Controls the cursor style in insert input mode.",
+                  SettingCategory::TextEditor, true, true,
+                  { L"line", L"block", L"underline" });
+    addRadioGroup(L"editor.autoClosingBrackets", L"EDITOR", L"Auto Closing Brackets",
+                  L"Automatically insert matching (), [], and {} brackets as you type.",
+                  SettingCategory::TextEditor, false, false,
+                  { L"always", L"languageDefined", L"never" });
+    addRadioGroup(L"editor.autoClosingQuotes", L"EDITOR", L"Auto Closing Quotes",
+                  L"Automatically close string quotes and backticks inside editable code blocks.",
+                  SettingCategory::TextEditor, false, false,
+                  { L"always", L"languageDefined", L"never" });
     addToggle(L"editor.linkedEditing", L"EDITOR", L"Linked Tag Editing",
               L"Synchronize edits between opening and closing HTML/JSX tag names while keeping attributes isolated.",
               SettingCategory::TextEditor, true, false);
     addToggle(L"editor.bracketPairColorization.enabled", L"EDITOR", L"Bracket Pair Colorization",
               L"Highlight nested bracket pairs with cycling accent colors.",
               SettingCategory::TextEditor, true, true);
-    addToggle(L"editor.folding", L"EDITOR", L"Code Folding",
-              L"Render interactive fold chevrons in the gutter to collapse functions and blocks.",
-              SettingCategory::TextEditor, true, false);
-    addDropdown(L"editor.multiCursorModifier", L"EDITOR", L"Multi-Cursor Click Modifier",
-                L"Modifier key used with mouse click to place additional arbitrary carets.",
-                SettingCategory::TextEditor, false, false,
-                { L"alt", L"ctrlCmd" });
+    addCheckbox(L"editor.folding", L"EDITOR", L"Code Folding",
+                L"Render interactive fold chevrons in the gutter to collapse functions and blocks.",
+                SettingCategory::TextEditor, true, false);
+    addRadioGroup(L"editor.multiCursorModifier", L"EDITOR", L"Multi-Cursor Click Modifier",
+                  L"Modifier key used with mouse click to place additional arbitrary carets.",
+                  SettingCategory::TextEditor, false, false,
+                  { L"alt", L"ctrlCmd" });
     addToggle(L"editor.codeLens", L"EDITOR", L"CodeLens",
               L"Controls whether the editor shows CodeLens Run, Debug, and Reference actions above symbols.",
               SettingCategory::TextEditor, true, true);
     addToggle(L"editor.errorLens", L"EDITOR", L"Inline Error Lens Badges",
               L"Render concise single-line diagnostic error and warning badges at the right end of affected code lines.",
               SettingCategory::TextEditor, false, true);
-    addToggle(L"explorer.updateImportsOnRename", L"EXPLORER", L"Update Imports On Rename / Move",
-              L"Prompt to update relative imports across all referencing files when renaming or moving a file.",
-              SettingCategory::TextEditor, true, false);
-    addToggle(L"editor.smoothScrolling", L"EDITOR", L"Smooth Scrolling",
-              L"Enable smooth interpolated vertical scrolling when navigating with the mouse wheel.",
-              SettingCategory::TextEditor, false, false);
-    addToggle(L"editor.scrollBeyondLastLine", L"EDITOR", L"Scroll Beyond Last Line",
-              L"Allow scrolling past the final line of a document for comfortable bottom-of-file editing.",
-              SettingCategory::TextEditor, false, false);
+    addCheckbox(L"explorer.updateImportsOnRename", L"EXPLORER", L"Update Imports On Rename / Move",
+                L"Prompt to update relative imports across all referencing files when renaming or moving a file.",
+                SettingCategory::TextEditor, true, false);
+    addCheckbox(L"editor.smoothScrolling", L"EDITOR", L"Smooth Scrolling",
+                L"Enable smooth interpolated vertical scrolling when navigating with the mouse wheel.",
+                SettingCategory::TextEditor, false, false);
+    addCheckbox(L"editor.scrollBeyondLastLine", L"EDITOR", L"Scroll Beyond Last Line",
+                L"Allow scrolling past the final line of a document for comfortable bottom-of-file editing.",
+                SettingCategory::TextEditor, false, false);
     addDropdown(L"editor.cursorBlinking", L"EDITOR", L"Cursor Blinking",
                 L"Control the animation style of the editor text caret.",
                 SettingCategory::TextEditor, false, true,
                 { L"blink", L"smooth", L"phase", L"solid" });
-    addToggle(L"editor.guides.indentation", L"EDITOR", L"Indentation Guides",
-              L"Render subtle vertical guide lines at each indentation level.",
-              SettingCategory::TextEditor, false, true);
-    addToggle(L"editor.highlightActiveIndentGuide", L"EDITOR", L"Highlight Active Indent Guide",
-              L"Emphasize the indentation guide enclosing the active cursor scope.",
-              SettingCategory::TextEditor, false, true);
-    addToggle(L"editor.matchBrackets", L"EDITOR", L"Highlight Matching Brackets",
-              L"Highlight the matching opening or closing bracket when the cursor touches a delimiter.",
-              SettingCategory::TextEditor, false, true);
-    addDropdown(L"editor.rulers", L"EDITOR", L"Column Rulers",
-                L"Render vertical column wrap guides after the specified number of monospace characters.",
-                SettingCategory::TextEditor, true, true,
-                { L"off", L"80", L"100", L"120", L"80, 120" });
-    addToggle(L"editor.formatOnPaste", L"EDITOR", L"Format On Paste",
-              L"Automatically format pasted multi-line code blocks using the active language formatter.",
-              SettingCategory::TextEditor, false, false);
-    addToggle(L"editor.trimAutoWhitespace", L"EDITOR", L"Trim Auto Whitespace",
-              L"Remove trailing auto-inserted indentation when leaving an otherwise empty line.",
-              SettingCategory::TextEditor, false, false);
+    addCheckbox(L"editor.guides.indentation", L"EDITOR", L"Indentation Guides",
+                L"Render subtle vertical guide lines at each indentation level.",
+                SettingCategory::TextEditor, false, true);
+    addCheckbox(L"editor.highlightActiveIndentGuide", L"EDITOR", L"Highlight Active Indent Guide",
+                L"Emphasize the indentation guide enclosing the active cursor scope.",
+                SettingCategory::TextEditor, false, true);
+    addCheckbox(L"editor.matchBrackets", L"EDITOR", L"Highlight Matching Brackets",
+                L"Highlight the matching opening or closing bracket when the cursor touches a delimiter.",
+                SettingCategory::TextEditor, false, true);
+    {
+        SettingItem it;
+        it.id = L"editor.rulers";
+        it.scope = L"EDITOR";
+        it.title = L"Column Rulers";
+        it.description = L"Choose Off or enter comma-separated column wrap guides (default 100, e.g. 80, 120).";
+        it.category = SettingCategory::TextEditor;
+        it.isCommonlyUsed = true;
+        it.isAppearance = true;
+        it.control = SettingControl::RulerChoice;
+        it.placeholder = L"100";
+        m_items.push_back(std::move(it));
+    }
+    addCheckbox(L"editor.formatOnPaste", L"EDITOR", L"Format On Paste",
+                L"Automatically format pasted multi-line code blocks using the active language formatter.",
+                SettingCategory::TextEditor, false, false);
+    addCheckbox(L"editor.trimAutoWhitespace", L"EDITOR", L"Trim Auto Whitespace",
+                L"Remove trailing auto-inserted indentation when leaving an otherwise empty line.",
+                SettingCategory::TextEditor, false, false);
 
     // === 3. Appearance & Layout ===
     addDropdown(L"workbench.colorTheme", L"APPEARANCE", L"Color Theme",
@@ -542,52 +662,56 @@ void SettingsView::InitializeSettings() {
                     L"SynthWave '84", L"Retro Grid '80s", L"Cosmic Starfield", L"Matrix Rain",
                     L"Aurora Borealis", L"Sunset Glow", L"Emerald Forest", L"Rosé Pine"
                 });
-    addToggle(L"workbench.breadcrumbs", L"APPEARANCE", L"Breadcrumbs",
-              L"Turn file path navigation breadcrumbs on or off above the editor.",
-              SettingCategory::Appearance, true, true);
-    addToggle(L"workbench.statusBar", L"APPEARANCE", L"Status Bar",
-              L"Controls the visibility of the bottom status bar.",
-              SettingCategory::Appearance, true, true);
-    addToggle(L"workbench.menuBar", L"APPEARANCE", L"Menu Bar",
-              L"Controls visibility of the classic top menu bar items.",
-              SettingCategory::Appearance, false, true);
-    addDropdown(L"workbench.sideBar.location", L"APPEARANCE", L"Primary Sidebar Location",
-                L"Dock the Explorer, Search, and Git sidebar on the left or right of the workbench.",
-                SettingCategory::Appearance, false, true,
-                { L"left", L"right" });
-    addStepper(L"workbench.drawerWidth", L"APPEARANCE", L"Sidebar Drawer Width",
-               L"Default logical width of the Explorer/Git sidebar panel.",
-               SettingCategory::Appearance, false, true, 240.0f, 520.0f, 10.0f, L"px");
+    addCheckbox(L"workbench.breadcrumbs", L"APPEARANCE", L"Breadcrumbs",
+                L"Turn file path navigation breadcrumbs on or off above the editor.",
+                SettingCategory::Appearance, true, true);
+    addCheckbox(L"workbench.statusBar", L"APPEARANCE", L"Status Bar",
+                L"Controls the visibility of the bottom status bar.",
+                SettingCategory::Appearance, true, true);
+    addCheckbox(L"workbench.menuBar", L"APPEARANCE", L"Menu Bar",
+                L"Controls visibility of the classic top menu bar items.",
+                SettingCategory::Appearance, false, true);
+    addRadioGroup(L"workbench.sideBar.location", L"APPEARANCE", L"Primary Sidebar Location",
+                  L"Dock the Explorer, Search, and Git sidebar on the left or right of the workbench.",
+                  SettingCategory::Appearance, false, true,
+                  { L"left", L"right" });
+    addSlider(L"workbench.drawerWidth", L"APPEARANCE", L"Sidebar Drawer Width",
+              L"Default logical width of the Explorer/Git sidebar panel.",
+              SettingCategory::Appearance, false, true, 240.0f, 520.0f, 10.0f, L"px");
     addToggle(L"workbench.centeredLayout", L"APPEARANCE", L"Centered Editor Layout",
               L"Center the editor column horizontally for comfortable widescreen reading.",
               SettingCategory::Appearance, false, true);
     addToggle(L"workbench.zenMode", L"APPEARANCE", L"Zen Mode",
               L"Distraction-free fullscreen presentation mode hiding sidebars, activity rails, and status bars.",
               SettingCategory::Appearance, false, true);
-    addToggle(L"workbench.markdownPreview", L"APPEARANCE", L"Markdown Preview",
-              L"Automatically open a side-by-side Markdown preview when viewing a Markdown file.",
-              SettingCategory::Appearance, true, true);
-    addToggle(L"workbench.graphColored", L"APPEARANCE", L"Graph Node Colors",
-              L"Colors nodes in the File Network graph view by file extension type.",
-              SettingCategory::Appearance, true, true);
+    addCheckbox(L"workbench.markdownPreview", L"APPEARANCE", L"Markdown Preview",
+                L"Automatically open a side-by-side Markdown preview when viewing a Markdown file.",
+                SettingCategory::Appearance, true, true);
+    addCheckbox(L"workbench.graphColored", L"APPEARANCE", L"Graph Node Colors",
+                L"Colors nodes in the File Network graph view by file extension type.",
+                SettingCategory::Appearance, true, true);
     addToggle(L"editor.gitLens", L"APPEARANCE", L"GitLens Inline Blame",
               L"Controls whether inline git authorship and commit blame annotations are shown on the active line.",
               SettingCategory::Appearance, true, true);
     addToggle(L"security.privacyMask", L"SECURITY", L"Privacy Mask (.env & Secrets)",
               L"Mask .env values, API tokens, and credential literals on screen (persisted across restarts).",
               SettingCategory::Appearance, true, true);
-    addToggle(L"workbench.activityBar.visible", L"APPEARANCE", L"Activity Bar Visibility",
-              L"Show or hide the left vertical Activity Rail icons.",
-              SettingCategory::Appearance, false, true);
-    addToggle(L"workbench.editor.showTabs", L"APPEARANCE", L"Show Editor Tabs",
-              L"Display open document tabs across the top of each editor group.",
-              SettingCategory::Appearance, false, true);
+    addRadioGroup(L"security.workspaceTrust", L"SECURITY", L"Project Workspace Trust",
+                  L"Control whether the current project folder is Trusted (full execution) or Restricted (safe Read Mode).",
+                  SettingCategory::Appearance, true, true,
+                  { L"Trusted", L"Restricted" });
+    addCheckbox(L"workbench.activityBar.visible", L"APPEARANCE", L"Activity Bar Visibility",
+                L"Show or hide the left vertical Activity Rail icons.",
+                SettingCategory::Appearance, false, true);
+    addCheckbox(L"workbench.editor.showTabs", L"APPEARANCE", L"Show Editor Tabs",
+                L"Display open document tabs across the top of each editor group.",
+                SettingCategory::Appearance, false, true);
     addToggle(L"workbench.commandCenter", L"APPEARANCE", L"Title Bar Command Center",
               L"Show the quick search & command pill in the integrated title bar.",
               SettingCategory::Appearance, false, true);
-    addStepper(L"workbench.tree.indent", L"APPEARANCE", L"Explorer Tree Indent",
-               L"Controls tree indentation in pixels for nested folders in the Explorer.",
-               SettingCategory::Appearance, false, true, 8.0f, 28.0f, 2.0f, L"px");
+    addSlider(L"workbench.tree.indent", L"APPEARANCE", L"Explorer Tree Indent",
+              L"Controls tree indentation in pixels for nested folders in the Explorer.",
+              SettingCategory::Appearance, false, true, 8.0f, 28.0f, 2.0f, L"px");
 
     // === 4. Language & LSP Intelligence ===
     addToggle(L"editor.inlayHints", L"LSP", L"Inlay Hints",
@@ -611,79 +735,74 @@ void SettingsView::InitializeSettings() {
     addToggle(L"intellisense.databaseSchema", L"INTELLISENSE", L"Live Database Schema Completion",
               L"Autocomplete SQL table and column names discovered from connected MySQL/PostgreSQL instances.",
               SettingCategory::LanguageLsp, false, false);
-    addDropdown(L"lsp.typescript.executable", L"LSP", L"TypeScript / JS Server",
-                L"Executable strategy for TypeScript and TSX/JSX language intelligence.",
-                SettingCategory::LanguageLsp, false, false,
-                { L"auto-detect", L"typescript-language-server", L"npx typescript-language-server" });
-    addDropdown(L"lsp.python.executable", L"LSP", L"Python Language Server",
-                L"Executable strategy for Python language intelligence.",
-                SettingCategory::LanguageLsp, false, false,
-                { L"auto-detect", L"pyright-langserver", L"pylsp" });
-    addDropdown(L"lsp.php.executable", L"LSP", L"PHP Language Server",
-                L"Executable strategy for PHP language intelligence.",
-                SettingCategory::LanguageLsp, false, false,
-                { L"auto-detect", L"intelephense", L"phpactor" });
-    addDropdown(L"lsp.cpp.executable", L"LSP", L"C / C++ Language Server",
-                L"Executable strategy for C/C++ language intelligence.",
-                SettingCategory::LanguageLsp, false, false,
-                { L"auto-detect", L"clangd" });
-    addToggle(L"editor.quickSuggestions", L"INTELLISENSE", L"Quick Suggestions While Typing",
-              L"Automatically open IntelliSense completion popups as you type identifiers.",
-              SettingCategory::LanguageLsp, true, false);
-    addToggle(L"editor.suggest.snippets", L"INTELLISENSE", L"Show Snippet Suggestions",
-              L"Include language snippets alongside symbol completions in IntelliSense.",
-              SettingCategory::LanguageLsp, false, false);
-    addToggle(L"editor.parameterHints.cycle", L"LSP", L"Cycle Overload Signatures",
-              L"Allow cycling through overloaded function signatures inside Parameter Help.",
-              SettingCategory::LanguageLsp, false, false);
-    addToggle(L"editor.diagnostics.onType", L"LINTER", L"Live Diagnostics On Type",
-              L"Continuously run syntax and semantic validation while editing buffers.",
-              SettingCategory::LanguageLsp, false, false);
+    addTextBox(L"lsp.typescript.executable", L"LSP", L"TypeScript / JS Server",
+               L"Executable path or command for TypeScript and TSX/JSX language intelligence.",
+               SettingCategory::LanguageLsp, false, false, L"auto-detect");
+    addTextBox(L"lsp.python.executable", L"LSP", L"Python Language Server",
+               L"Executable path or command for Python language intelligence (e.g. pyright-langserver).",
+               SettingCategory::LanguageLsp, false, false, L"auto-detect");
+    addTextBox(L"lsp.php.executable", L"LSP", L"PHP Language Server",
+               L"Executable path or command for PHP language intelligence (e.g. intelephense).",
+               SettingCategory::LanguageLsp, false, false, L"auto-detect");
+    addTextBox(L"lsp.cpp.executable", L"LSP", L"C / C++ Language Server",
+               L"Executable path or command for C/C++ language intelligence (e.g. clangd).",
+               SettingCategory::LanguageLsp, false, false, L"auto-detect");
+    addCheckbox(L"editor.quickSuggestions", L"INTELLISENSE", L"Quick Suggestions While Typing",
+                L"Automatically open IntelliSense completion popups as you type identifiers.",
+                SettingCategory::LanguageLsp, true, false);
+    addCheckbox(L"editor.suggest.snippets", L"INTELLISENSE", L"Show Snippet Suggestions",
+                L"Include language snippets alongside symbol completions in IntelliSense.",
+                SettingCategory::LanguageLsp, false, false);
+    addCheckbox(L"editor.parameterHints.cycle", L"LSP", L"Cycle Overload Signatures",
+                L"Allow cycling through overloaded function signatures inside Parameter Help.",
+                SettingCategory::LanguageLsp, false, false);
+    addCheckbox(L"editor.diagnostics.onType", L"LINTER", L"Live Diagnostics On Type",
+                L"Continuously run syntax and semantic validation while editing buffers.",
+                SettingCategory::LanguageLsp, false, false);
 
     // === 5. Terminal & Task Runner ===
-    addDropdown(L"terminal.integrated.dockPosition", L"TERMINAL", L"Terminal Dock Location",
-                L"Choose whether the integrated ConPTY terminal docks at Bottom, Editor Area, or Right Side.",
-                SettingCategory::TerminalTasks, true, true,
-                { L"Bottom Panel", L"Editor Area", L"Right Side" });
-    addStepper(L"terminal.integrated.defaultHeight", L"TERMINAL", L"Terminal Panel Height",
-               L"Default height in logical pixels when the terminal is docked at the bottom.",
-               SettingCategory::TerminalTasks, false, false, 180.0f, 600.0f, 20.0f, L"px");
-    addStepper(L"terminal.integrated.rightWidth", L"TERMINAL", L"Terminal Right-Dock Width",
-               L"Default width in logical pixels when the terminal is docked to the right.",
-               SettingCategory::TerminalTasks, false, false, 320.0f, 760.0f, 20.0f, L"px");
-    addDropdown(L"code-runner.executorMap.python", L"RUNNER", L"Python Executor",
-                L"Command used to execute Python files (e.g. 'python -u' for unbuffered real-time output).",
-                SettingCategory::TerminalTasks, true, false,
-                { L"python -u", L"python", L"py -u", L"python3 -u" });
+    addRadioGroup(L"terminal.integrated.dockPosition", L"TERMINAL", L"Terminal Dock Location",
+                  L"Choose whether the integrated ConPTY terminal docks at Bottom, Editor Area, or Right Side.",
+                  SettingCategory::TerminalTasks, true, true,
+                  { L"Bottom Panel", L"Editor Area", L"Right Side" });
+    addSlider(L"terminal.integrated.defaultHeight", L"TERMINAL", L"Terminal Panel Height",
+              L"Default height in logical pixels when the terminal is docked at the bottom.",
+              SettingCategory::TerminalTasks, false, false, 180.0f, 600.0f, 20.0f, L"px");
+    addSlider(L"terminal.integrated.rightWidth", L"TERMINAL", L"Terminal Right-Dock Width",
+              L"Default width in logical pixels when the terminal is docked to the right.",
+              SettingCategory::TerminalTasks, false, false, 320.0f, 760.0f, 20.0f, L"px");
+    addTextBox(L"code-runner.executorMap.python", L"RUNNER", L"Python Executor",
+               L"Command used to execute Python files (e.g. 'python -u' for unbuffered real-time output).",
+               SettingCategory::TerminalTasks, true, false, L"python -u");
     addToggle(L"code-runner.runInTerminal", L"RUNNER", L"Run Code In Terminal",
               L"Execute scripts and framework tasks inside the interactive ConPTY terminal.",
               SettingCategory::TerminalTasks, true, false);
-    addToggle(L"code-runner.saveFileBeforeRun", L"RUNNER", L"Save File Before Run",
-              L"Automatically save the active document prior to running or debugging.",
-              SettingCategory::TerminalTasks, true, false);
-    addToggle(L"code-runner.clearPreviousOutput", L"RUNNER", L"Clear Previous Terminal Output",
-              L"Clear prior terminal output before launching a new run task.",
-              SettingCategory::TerminalTasks, false, false);
+    addCheckbox(L"code-runner.saveFileBeforeRun", L"RUNNER", L"Save File Before Run",
+                L"Automatically save the active document prior to running or debugging.",
+                SettingCategory::TerminalTasks, true, false);
+    addCheckbox(L"code-runner.clearPreviousOutput", L"RUNNER", L"Clear Previous Terminal Output",
+                L"Clear prior terminal output before launching a new run task.",
+                SettingCategory::TerminalTasks, false, false);
     addDropdown(L"terminal.integrated.shell.windows", L"TERMINAL", L"Default Terminal Shell",
                 L"Default shell profile launched when opening a new integrated ConPTY tab.",
                 SettingCategory::TerminalTasks, true, false,
                 { L"PowerShell", L"Command Prompt", L"Git Bash", L"WSL" });
-    addStepper(L"terminal.integrated.fontSize", L"TERMINAL", L"Terminal Font Size",
-               L"Controls the font size in pixels inside the integrated terminal.",
-               SettingCategory::TerminalTasks, false, false, 10.0f, 24.0f, 1.0f, L"px");
+    addSlider(L"terminal.integrated.fontSize", L"TERMINAL", L"Terminal Font Size",
+              L"Controls the font size in pixels inside the integrated terminal.",
+              SettingCategory::TerminalTasks, false, false, 10.0f, 24.0f, 1.0f, L"px");
     addStepper(L"terminal.integrated.scrollback", L"TERMINAL", L"Terminal Scrollback Buffer",
                L"Maximum number of historical lines retained in each terminal session.",
                SettingCategory::TerminalTasks, false, false, 1000.0f, 20000.0f, 1000.0f, L" lines");
-    addDropdown(L"terminal.integrated.cursorStyle", L"TERMINAL", L"Terminal Cursor Style",
-                L"Caret shape rendered inside active ConPTY terminal sessions.",
-                SettingCategory::TerminalTasks, false, false,
-                { L"block", L"line", L"underline" });
-    addToggle(L"terminal.integrated.copyOnSelection", L"TERMINAL", L"Copy On Selection",
-              L"Automatically copy highlighted terminal text to the system clipboard.",
-              SettingCategory::TerminalTasks, false, false);
-    addToggle(L"code-runner.preserveFocus", L"RUNNER", L"Preserve Editor Focus On Run",
-              L"Keep keyboard focus in the active code editor when launching a run command.",
-              SettingCategory::TerminalTasks, false, false);
+    addRadioGroup(L"terminal.integrated.cursorStyle", L"TERMINAL", L"Terminal Cursor Style",
+                  L"Caret shape rendered inside active ConPTY terminal sessions.",
+                  SettingCategory::TerminalTasks, false, false,
+                  { L"block", L"line", L"underline" });
+    addCheckbox(L"terminal.integrated.copyOnSelection", L"TERMINAL", L"Copy On Selection",
+                L"Automatically copy highlighted terminal text to the system clipboard.",
+                SettingCategory::TerminalTasks, false, false);
+    addCheckbox(L"code-runner.preserveFocus", L"RUNNER", L"Preserve Editor Focus On Run",
+                L"Keep keyboard focus in the active code editor when launching a run command.",
+                SettingCategory::TerminalTasks, false, false);
 
     // === 6. Extensions & Linters === (Python Linter settings stay under Extensions for [TEST 116])
     addToggle(L"python.linting.enabled", L"PYTHON LINTER", L"Enable Python Linting",
@@ -740,41 +859,41 @@ void SettingsView::InitializeSettings() {
     addToggle(L"git.autofetch", L"GIT", L"Auto-Fetch Remote Branches",
               L"Periodically fetch updates from your configured Git remote without modifying local branches.",
               SettingCategory::GitSourceControl, false, false);
-    addToggle(L"git.confirmSync", L"GIT", L"Confirm Before Push / Pull Sync",
-              L"Prompt before pushing or pulling commits to/from remote repositories.",
-              SettingCategory::GitSourceControl, false, false);
-    addToggle(L"git.enableSmartCommit", L"GIT", L"Smart Commit All Changes",
-              L"Automatically stage all modified files when committing with an empty staged list.",
-              SettingCategory::GitSourceControl, false, false);
+    addCheckbox(L"git.confirmSync", L"GIT", L"Confirm Before Push / Pull Sync",
+                L"Prompt before pushing or pulling commits to/from remote repositories.",
+                SettingCategory::GitSourceControl, false, false);
+    addCheckbox(L"git.enableSmartCommit", L"GIT", L"Smart Commit All Changes",
+                L"Automatically stage all modified files when committing with an empty staged list.",
+                SettingCategory::GitSourceControl, false, false);
     addToggle(L"git.showInlineBlame", L"GIT", L"Inline Blame Author & Age",
               L"Show latest commit author, relative timestamp, and message inline on the active line.",
               SettingCategory::GitSourceControl, false, false);
     addToggle(L"git.showGutterBlame", L"GIT", L"Dedicated Gutter Git Blame Column",
               L"Display a persistent compact Author and age column alongside gutter line numbers.",
               SettingCategory::GitSourceControl, false, false);
-    addToggle(L"git.decorations.enabled", L"GIT", L"Explorer Git Status Badges",
-              L"Colorize modified, untracked, and staged files with status badges in the Explorer tree.",
-              SettingCategory::GitSourceControl, false, false);
+    addCheckbox(L"git.decorations.enabled", L"GIT", L"Explorer Git Status Badges",
+                L"Colorize modified, untracked, and staged files with status badges in the Explorer tree.",
+                SettingCategory::GitSourceControl, false, false);
 
     // === 8. Debug, Database & Live Server ===
     addToggle(L"debug.inlineValues", L"DEBUG", L"Inline Debugger Variable Values",
               L"Display local variable values inline next to source lines while paused at a breakpoint.",
               SettingCategory::DebugDatabase, false, false);
-    addToggle(L"debug.openDebugOnBreak", L"DEBUG", L"Focus Paused Line On Breakpoint",
-              L"Open and scroll the active editor automatically to the paused frame on breakpoint hit or step.",
-              SettingCategory::DebugDatabase, false, false);
-    addToggle(L"debug.allowBreakpointsEverywhere", L"DEBUG", L"Allow Breakpoints In Any File",
-              L"Allow toggling gutter breakpoints in all source file types regardless of active adapter.",
-              SettingCategory::DebugDatabase, false, false);
+    addCheckbox(L"debug.openDebugOnBreak", L"DEBUG", L"Focus Paused Line On Breakpoint",
+                L"Open and scroll the active editor automatically to the paused frame on breakpoint hit or step.",
+                SettingCategory::DebugDatabase, false, false);
+    addCheckbox(L"debug.allowBreakpointsEverywhere", L"DEBUG", L"Allow Breakpoints In Any File",
+                L"Allow toggling gutter breakpoints in all source file types regardless of active adapter.",
+                SettingCategory::DebugDatabase, false, false);
     addToggle(L"debug.showSubSessionsInToolBar", L"DEBUG", L"Floating Debug Control Toolbar",
               L"Display floating Continue, Step Over, Step Into, and Stop controls during debug sessions.",
               SettingCategory::DebugDatabase, false, false);
     addStepper(L"database.sqlPageSize", L"DATABASE", L"SQL Console Result Page Size",
                L"Number of rows shown per page in the integrated MySQL / PostgreSQL / SQLite Query Console.",
                SettingCategory::DebugDatabase, true, false, 25.0f, 500.0f, 25.0f, L" rows");
-    addToggle(L"database.autoDiscoverServers", L"DATABASE", L"Auto-Discover Local DB Servers",
-              L"Automatically probe local MySQL, PostgreSQL, and SQLite services when opening SQL Console.",
-              SettingCategory::DebugDatabase, false, false);
+    addCheckbox(L"database.autoDiscoverServers", L"DATABASE", L"Auto-Discover Local DB Servers",
+                L"Automatically probe local MySQL, PostgreSQL, and SQLite services when opening SQL Console.",
+                SettingCategory::DebugDatabase, false, false);
     addStepper(L"database.queryTimeoutSec", L"DATABASE", L"SQL Query Timeout",
                L"Maximum execution time in seconds before a long-running SQL query is cancelled.",
                SettingCategory::DebugDatabase, false, false, 5.0f, 120.0f, 5.0f, L"s");
@@ -784,16 +903,15 @@ void SettingsView::InitializeSettings() {
     addToggle(L"liveServer.hotReload", L"LIVE SERVER", L"Live Server Hot Reload (WS / SSE)",
               L"Push DOM/CSS hot-reload signals to connected browsers when HTML or stylesheet buffers change.",
               SettingCategory::DebugDatabase, false, false);
-    addToggle(L"liveServer.autoOpenBrowser", L"LIVE SERVER", L"Auto-Open Browser On Start",
-              L"Automatically launch the default web browser when starting the integrated Live Server.",
-              SettingCategory::DebugDatabase, false, false);
+    addCheckbox(L"liveServer.autoOpenBrowser", L"LIVE SERVER", L"Auto-Open Browser On Start",
+                L"Automatically launch the default web browser when starting the integrated Live Server.",
+                SettingCategory::DebugDatabase, false, false);
     addToggle(L"liveServer.https", L"LIVE SERVER", L"Serve Local Live Server Over HTTPS (TLS)",
               L"Use a cached local self-signed TLS certificate (%LOCALAPPDATA%\\phide\\certs) with Schannel TLS.",
               SettingCategory::DebugDatabase, false, false);
-    addDropdown(L"liveServer.root", L"LIVE SERVER", L"Live Server Document Root",
-                L"Default relative folder served as the HTTP root directory.",
-                SettingCategory::DebugDatabase, false, false,
-                { L"/", L"/public", L"/dist", L"/build" });
+    addTextBox(L"liveServer.root", L"LIVE SERVER", L"Live Server Document Root",
+               L"Default relative folder served as the HTTP root directory (e.g. / or /public).",
+               SettingCategory::DebugDatabase, false, false, L"/");
 }
 
 std::vector<size_t> SettingsView::GetFilteredItemIndices() const {
@@ -1187,9 +1305,9 @@ void SettingsView::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCo
                       rcEmpty, theme.brushTextSecondary.Get());
     }
 
-    // Card height and spacing (preserves exact top-card dropdown coordinates)
-    const float cardH = config.ScaleF(82.0f);
-    const float cardSpacing = config.ScaleF(12.0f);
+    // Card height and spacing (modern clean row cards with subtle borders & zero visual clutter)
+    const float cardH = config.ScaleF(76.0f);
+    const float cardSpacing = config.ScaleF(8.0f);
 
     for (size_t idx : filteredIndices) {
         auto& it = m_items[idx];
@@ -1197,51 +1315,57 @@ void SettingsView::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCo
         it.cardBounds = D2D1::RectF(contentLeft, cardY, contentLeft + contentW, cardY + cardH);
 
         bool isCardHovered = (m_hoveredCardIdx == static_cast<int>(idx));
+        bool isTextEditing = (m_editingItemIdx == static_cast<int>(idx));
 
-        D2D1_ROUNDED_RECT rrcCard = D2D1::RoundedRect(it.cardBounds, 8.0f, 8.0f);
+        D2D1_ROUNDED_RECT rrcCard = D2D1::RoundedRect(it.cardBounds, 7.0f, 7.0f);
 
-        // Card Background: tactile modern card
+        // Card Background: subtle modern surface
         Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> cardBg;
         if (theme.IsDarkMode()) {
-            cardBg = theme.brushDrawerBg ? theme.brushDrawerBg : theme.brushItemHover;
+            if (isCardHovered || isTextEditing) {
+                cardBg = theme.brushItemHover ? theme.brushItemHover : theme.brushDrawerBg;
+            } else {
+                pRT->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.022f), &cardBg);
+            }
         } else {
-            pRT->CreateSolidColorBrush(isCardHovered ? D2D1::ColorF(0.97f, 0.98f, 1.0f, 1.0f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), &cardBg);
+            pRT->CreateSolidColorBrush(isCardHovered ? D2D1::ColorF(0.97f, 0.98f, 1.0f, 1.0f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.92f), &cardBg);
         }
         if (cardBg) pRT->FillRoundedRectangle(rrcCard, cardBg.Get());
-        ID2D1Brush* pCardBorder = isCardHovered
+        ID2D1Brush* pCardBorder = (isCardHovered || isTextEditing)
             ? (theme.brushBrandAccent ? theme.brushBrandAccent.Get() : theme.brushBorderHover.Get())
             : theme.brushBorderSubtle.Get();
-        pRT->DrawRoundedRectangle(rrcCard, pCardBorder, isCardHovered ? 1.2f : 1.0f);
+        pRT->DrawRoundedRectangle(rrcCard, pCardBorder, (isCardHovered || isTextEditing) ? 1.1f : 0.75f);
 
-        // Right Control Placement
-        const float ctrlRight = contentLeft + contentW - config.ScaleF(24.0f);
+        // Right Control Placement & reserved width
+        const float ctrlRight = contentLeft + contentW - config.ScaleF(20.0f);
         const float ctrlCenterY = cardY + cardH / 2.0f;
 
-        // Scope Tag Badge with measured text width (never clipped)
-        IDWriteTextFormat* pBadgeFmt = theme.fontBadge.Get() ? theme.fontBadge.Get() : theme.fontHint.Get();
-        float measuredBadgeW = MeasureTextWidthDWrite(theme.dwriteFactory.Get(), pBadgeFmt, it.scope, config.ScaleF(7.8f));
-        float scopeBadgeW = (std::max)(config.ScaleF(static_cast<float>(it.scope.length()) * 7.8f + 16.0f),
-                                       measuredBadgeW + config.ScaleF(18.0f));
-        float scopeBadgeH = config.ScaleF(18.0f);
-        D2D1_RECT_F rcScopeBadge = D2D1::RectF(contentLeft + config.ScaleF(20.0f), cardY + config.ScaleF(14.0f),
-                                              contentLeft + config.ScaleF(20.0f) + scopeBadgeW, cardY + config.ScaleF(14.0f) + scopeBadgeH);
-        D2D1_ROUNDED_RECT rrcScope = D2D1::RoundedRect(rcScopeBadge, 4.0f, 4.0f);
-        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> scopeBg;
-        if (theme.IsDarkMode()) {
-            scopeBg = theme.brushHomeBadgeBg ? theme.brushHomeBadgeBg : theme.brushItemHover;
-        } else {
-            pRT->CreateSolidColorBrush(D2D1::ColorF(0.92f, 0.94f, 0.97f, 1.0f), &scopeBg);
-        }
-        if (scopeBg) pRT->FillRoundedRectangle(rrcScope, scopeBg.Get());
-        pRT->DrawText(it.scope.c_str(), static_cast<UINT32>(it.scope.length()),
-                      pBadgeFmt, rcScopeBadge, pAccentBrush);
-
-        // Compute control width upfront so title/description never collide with the control
         std::wstring dropValStr;
         float dropW = config.ScaleF(160.0f);
-        float ctrlReserveW = config.ScaleF(62.0f);
-        if (it.control == SettingControl::NumberStepper) {
+        float radioW = config.ScaleF(210.0f);
+        float textBoxW = (std::min)(config.ScaleF(240.0f), (std::max)(config.ScaleF(150.0f), contentW * 0.30f));
+        float sliderW = config.ScaleF(230.0f);
+        float ctrlReserveW = config.ScaleF(64.0f);
+
+        if (it.control == SettingControl::Checkbox) {
+            ctrlReserveW = config.ScaleF(102.0f);
+        } else if (it.control == SettingControl::Slider) {
+            sliderW = (std::min)(config.ScaleF(240.0f), (std::max)(config.ScaleF(170.0f), contentW * 0.30f));
+            ctrlReserveW = sliderW + config.ScaleF(16.0f);
+        } else if (it.control == SettingControl::NumberStepper) {
             ctrlReserveW = config.ScaleF(150.0f);
+        } else if (it.control == SettingControl::TextBox) {
+            ctrlReserveW = textBoxW + config.ScaleF(16.0f);
+        } else if (it.control == SettingControl::RulerChoice) {
+            ctrlReserveW = config.ScaleF(236.0f);
+        } else if (it.control == SettingControl::RadioGroup) {
+            IDWriteTextFormat* pOptFmt = m_pFontTabCenter.Get() ? m_pFontTabCenter.Get() : (m_pFontDesc.Get() ? m_pFontDesc.Get() : theme.fontBody.Get());
+            float totalOptW = config.ScaleF(8.0f);
+            for (const auto& opt : it.options) {
+                totalOptW += MeasureTextWidthDWrite(theme.dwriteFactory.Get(), pOptFmt, opt, config.ScaleF(7.4f)) + config.ScaleF(24.0f);
+            }
+            radioW = (std::min)(contentW * 0.56f, (std::max)(config.ScaleF(150.0f), totalOptW));
+            ctrlReserveW = radioW + config.ScaleF(16.0f);
         } else if (it.control == SettingControl::Dropdown) {
             dropValStr = ReadDropdownSetting(it.id, config, theme);
             IDWriteTextFormat* pDropFmt = m_pFontDesc.Get() ? m_pFontDesc.Get() : theme.fontBody.Get();
@@ -1254,17 +1378,27 @@ void SettingsView::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCo
             ctrlReserveW = dropW + config.ScaleF(16.0f);
         }
 
-        // Setting Title
-        float titleX = rcScopeBadge.right + config.ScaleF(12.0f);
-        float textRightLimit = (std::max)(titleX + config.ScaleF(80.0f), ctrlRight - ctrlReserveW);
-        D2D1_RECT_F rcCardTitle = D2D1::RectF(titleX, cardY + config.ScaleF(12.0f), textRightLimit, cardY + config.ScaleF(34.0f));
+        // Setting Title + subtle monospace setting ID (clean VS Code / JetBrains style)
+        float titleX = contentLeft + config.ScaleF(18.0f);
+        float textRightLimit = (std::max)(titleX + config.ScaleF(100.0f), ctrlRight - ctrlReserveW);
+        IDWriteTextFormat* pTitleFmt = m_pFontTitle.Get() ? m_pFontTitle.Get() : theme.fontBody.Get();
+        float titleTextW = MeasureTextWidthDWrite(theme.dwriteFactory.Get(), pTitleFmt, it.title, config.ScaleF(8.0f));
+        D2D1_RECT_F rcCardTitle = D2D1::RectF(titleX, cardY + config.ScaleF(11.0f), textRightLimit, cardY + config.ScaleF(33.0f));
         pRT->DrawText(it.title.c_str(), static_cast<UINT32>(it.title.length()),
-                      m_pFontTitle.Get() ? m_pFontTitle.Get() : theme.fontBody.Get(),
-                      rcCardTitle, theme.brushTextPrimary.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                      pTitleFmt, rcCardTitle, theme.brushTextPrimary.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+
+        float idLeft = titleX + titleTextW + config.ScaleF(10.0f);
+        if (idLeft + config.ScaleF(60.0f) < textRightLimit) {
+            D2D1_RECT_F rcId = D2D1::RectF(idLeft, cardY + config.ScaleF(13.0f), textRightLimit, cardY + config.ScaleF(32.0f));
+            IDWriteTextFormat* pIdFmt = theme.fontBadge.Get() ? theme.fontBadge.Get() : theme.fontHint.Get();
+            ID2D1Brush* pIdBrush = theme.brushTextMuted ? theme.brushTextMuted.Get() : theme.brushTextSecondary.Get();
+            pRT->DrawText(it.id.c_str(), static_cast<UINT32>(it.id.length()),
+                          pIdFmt, rcId, pIdBrush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
 
         // Setting Description (wrap cleanly on narrow/split panes)
-        D2D1_RECT_F rcDesc = D2D1::RectF(contentLeft + config.ScaleF(20.0f), cardY + config.ScaleF(40.0f),
-                                         ctrlRight - ctrlReserveW, cardY + cardH - config.ScaleF(6.0f));
+        D2D1_RECT_F rcDesc = D2D1::RectF(titleX, cardY + config.ScaleF(36.0f),
+                                         ctrlRight - ctrlReserveW, cardY + cardH - config.ScaleF(8.0f));
         IDWriteTextFormat* pDescFmt = m_pFontDesc.Get() ? m_pFontDesc.Get() : theme.fontBody.Get();
         if (m_pFontDesc) m_pFontDesc->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
         pRT->DrawText(it.description.c_str(), static_cast<UINT32>(it.description.length()),
@@ -1273,11 +1407,61 @@ void SettingsView::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCo
         if (m_pFontDesc) m_pFontDesc->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
 
         if (it.control == SettingControl::Toggle) {
-            const float toggleW = config.ScaleF(46.0f);
-            const float toggleH = config.ScaleF(26.0f);
+            const float toggleW = config.ScaleF(44.0f);
+            const float toggleH = config.ScaleF(24.0f);
             it.controlBounds = D2D1::RectF(ctrlRight - toggleW, ctrlCenterY - toggleH / 2.0f, ctrlRight, ctrlCenterY + toggleH / 2.0f);
             bool isChecked = ReadBoolSetting(it.id, config);
             DrawToggleSwitch(pRT, theme, config, it.controlBounds, isChecked, isCardHovered);
+        } else if (it.control == SettingControl::Checkbox) {
+            const float checkW = config.ScaleF(88.0f);
+            const float checkH = config.ScaleF(26.0f);
+            it.controlBounds = D2D1::RectF(ctrlRight - checkW, ctrlCenterY - checkH / 2.0f, ctrlRight, ctrlCenterY + checkH / 2.0f);
+            bool isChecked = ReadBoolSetting(it.id, config);
+            DrawCheckbox(pRT, theme, config, it.controlBounds, isChecked, isCardHovered && m_hoveredControlSubId == "checkbox");
+        } else if (it.control == SettingControl::Slider) {
+            const float sliderH = config.ScaleF(28.0f);
+            it.controlBounds = D2D1::RectF(ctrlRight - sliderW, ctrlCenterY - sliderH / 2.0f, ctrlRight, ctrlCenterY + sliderH / 2.0f);
+            float curVal = ReadNumericSettingValue(it, config);
+            std::wstring valStr = FormatStepperSettingValue(it, config);
+            DrawSlider(pRT, theme, config, it, curVal, valStr,
+                       isCardHovered && m_hoveredControlSubId == "slider",
+                       m_draggingSliderIdx == static_cast<int>(idx));
+        } else if (it.control == SettingControl::RadioGroup) {
+            const float radioH = config.ScaleF(30.0f);
+            it.controlBounds = D2D1::RectF(ctrlRight - radioW, ctrlCenterY - radioH / 2.0f, ctrlRight, ctrlCenterY + radioH / 2.0f);
+            std::wstring curVal = ReadDropdownSetting(it.id, config, theme);
+            DrawRadioGroup(pRT, theme, config, it, curVal, isCardHovered ? m_hoveredRadioIdx : -1);
+        } else if (it.control == SettingControl::TextBox) {
+            const float tbH = config.ScaleF(30.0f);
+            it.controlBounds = D2D1::RectF(ctrlRight - textBoxW, ctrlCenterY - tbH / 2.0f, ctrlRight, ctrlCenterY + tbH / 2.0f);
+            std::wstring curText = isTextEditing ? m_editingTextBuffer : ReadDropdownSetting(it.id, config, theme);
+            DrawTextBox(pRT, theme, config, it.controlBounds, curText, it.placeholder, isTextEditing,
+                        isCardHovered && m_hoveredControlSubId == "textbox");
+        } else if (it.control == SettingControl::RulerChoice) {
+            const float totalW = config.ScaleF(220.0f);
+            const float h = config.ScaleF(30.0f);
+            it.controlBounds = D2D1::RectF(ctrlRight - totalW, ctrlCenterY - h / 2.0f, ctrlRight, ctrlCenterY + h / 2.0f);
+            const float offW = config.ScaleF(64.0f);
+            const float gap = config.ScaleF(8.0f);
+            it.rulerOffBounds = D2D1::RectF(it.controlBounds.left, it.controlBounds.top, it.controlBounds.left + offW, it.controlBounds.bottom);
+            it.rulerInputBounds = D2D1::RectF(it.rulerOffBounds.right + gap, it.controlBounds.top, it.controlBounds.right, it.controlBounds.bottom);
+
+            std::wstring val = ReadDropdownSetting(it.id, config, theme);
+            bool isOff = (val == L"off" || val.empty());
+            D2D1_ROUNDED_RECT rrcOff = D2D1::RoundedRect(it.rulerOffBounds, config.ScaleF(5.0f), config.ScaleF(5.0f));
+            if (isOff) {
+                ID2D1Brush* pAcc = theme.brushBrandAccent ? theme.brushBrandAccent.Get() : theme.brushItemHover.Get();
+                pRT->FillRoundedRectangle(rrcOff, pAcc);
+            } else {
+                pRT->DrawRoundedRectangle(rrcOff, theme.brushBorderSubtle.Get(), 0.9f);
+            }
+            ID2D1Brush* pOffTxt = isOff ? (theme.brushTextWhite ? theme.brushTextWhite.Get() : theme.brushTextPrimary.Get()) : theme.brushTextSecondary.Get();
+            IDWriteTextFormat* pOffFmt = m_pFontTabCenter.Get() ? m_pFontTabCenter.Get() : (m_pFontDesc.Get() ? m_pFontDesc.Get() : theme.fontBody.Get());
+            pRT->DrawText(L"Off", 3, pOffFmt, it.rulerOffBounds, pOffTxt, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+
+            std::wstring boxText = isTextEditing ? m_editingTextBuffer : (isOff ? L"" : val);
+            DrawTextBox(pRT, theme, config, it.rulerInputBounds, boxText, L"100 (e.g. 80,120)", isTextEditing,
+                        isCardHovered && m_hoveredControlSubId == "ruler_input");
         } else if (it.control == SettingControl::NumberStepper) {
             const float stepperW = config.ScaleF(136.0f);
             const float stepperH = config.ScaleF(30.0f);
@@ -1377,6 +1561,179 @@ void SettingsView::DrawToggleSwitch(ID2D1RenderTarget* pRT, Theme& theme, const 
         pRT->CreateSolidColorBrush(D2D1::ColorF(0.72f, 0.75f, 0.80f, 1.0f), &knobBorder);
         if (knobBorder) pRT->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(knobCenterX, knobCenterY), knobRadius, knobRadius), knobBorder.Get(), 0.9f);
     }
+}
+
+void SettingsView::DrawCheckbox(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfig& config,
+                                const D2D1_RECT_F& bounds, bool isChecked, bool isHovered) {
+    const float boxSz = config.ScaleF(18.0f);
+    const float cy = (bounds.top + bounds.bottom) * 0.5f;
+    D2D1_RECT_F rcBox = D2D1::RectF(bounds.left, cy - boxSz * 0.5f, bounds.left + boxSz, cy + boxSz * 0.5f);
+    D2D1_ROUNDED_RECT rrcBox = D2D1::RoundedRect(rcBox, config.ScaleF(4.0f), config.ScaleF(4.0f));
+
+    if (isChecked) {
+        ID2D1Brush* pAccent = theme.brushBrandAccent ? theme.brushBrandAccent.Get() : theme.brushTextPrimary.Get();
+        pRT->FillRoundedRectangle(rrcBox, pAccent);
+        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> checkBrush;
+        pRT->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), &checkBrush);
+        if (checkBrush) {
+            float x1 = rcBox.left + boxSz * 0.24f, y1 = rcBox.top + boxSz * 0.52f;
+            float x2 = rcBox.left + boxSz * 0.44f, y2 = rcBox.top + boxSz * 0.72f;
+            float x3 = rcBox.left + boxSz * 0.76f, y3 = rcBox.top + boxSz * 0.30f;
+            pRT->DrawLine(D2D1::Point2F(x1, y1), D2D1::Point2F(x2, y2), checkBrush.Get(), config.ScaleF(1.8f));
+            pRT->DrawLine(D2D1::Point2F(x2, y2), D2D1::Point2F(x3, y3), checkBrush.Get(), config.ScaleF(1.8f));
+        }
+    } else {
+        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> boxBg;
+        pRT->CreateSolidColorBrush(
+            theme.IsDarkMode() ? D2D1::ColorF(0.14f, 0.14f, 0.17f, 1.0f) : D2D1::ColorF(0.98f, 0.98f, 0.99f, 1.0f),
+            &boxBg);
+        if (boxBg) pRT->FillRoundedRectangle(rrcBox, boxBg.Get());
+        ID2D1Brush* pBorder = isHovered
+            ? (theme.brushBrandAccent ? theme.brushBrandAccent.Get() : theme.brushBorderHover.Get())
+            : theme.brushBorderSubtle.Get();
+        pRT->DrawRoundedRectangle(rrcBox, pBorder, isHovered ? 1.3f : 1.1f);
+    }
+
+    const wchar_t* label = isChecked ? L"Enabled" : L"Disabled";
+    D2D1_RECT_F rcLbl = D2D1::RectF(rcBox.right + config.ScaleF(8.0f), bounds.top, bounds.right, bounds.bottom);
+    ID2D1Brush* pLblBrush = isChecked ? theme.brushTextPrimary.Get() : theme.brushTextSecondary.Get();
+    pRT->DrawText(label, static_cast<UINT32>(wcslen(label)),
+                  m_pFontDesc.Get() ? m_pFontDesc.Get() : theme.fontBody.Get(),
+                  rcLbl, pLblBrush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+}
+
+void SettingsView::DrawSlider(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfig& config,
+                              SettingItem& item, float currentVal, const std::wstring& valStr, bool isHovered, bool isDragging) {
+    const float valPillW = config.ScaleF(58.0f);
+    const float gap = config.ScaleF(10.0f);
+    const float trackLeft = item.controlBounds.left;
+    const float trackRight = (std::max)(trackLeft + config.ScaleF(60.0f), item.controlBounds.right - valPillW - gap);
+    const float cy = (item.controlBounds.top + item.controlBounds.bottom) * 0.5f;
+    const float trackH = config.ScaleF(4.0f);
+
+    item.sliderTrackBounds = D2D1::RectF(trackLeft, item.controlBounds.top, trackRight, item.controlBounds.bottom);
+
+    float range = item.maxVal - item.minVal;
+    float norm = (range > 0.0001f) ? (std::clamp)((currentVal - item.minVal) / range, 0.0f, 1.0f) : 0.0f;
+    float thumbX = trackLeft + norm * (trackRight - trackLeft);
+
+    D2D1_RECT_F rcTrack = D2D1::RectF(trackLeft, cy - trackH * 0.5f, trackRight, cy + trackH * 0.5f);
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> trackBg;
+    pRT->CreateSolidColorBrush(
+        theme.IsDarkMode() ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f) : D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.14f),
+        &trackBg);
+    if (trackBg) pRT->FillRoundedRectangle(D2D1::RoundedRect(rcTrack, trackH * 0.5f, trackH * 0.5f), trackBg.Get());
+
+    ID2D1Brush* pAccent = theme.brushBrandAccent ? theme.brushBrandAccent.Get() : theme.brushTextPrimary.Get();
+    D2D1_RECT_F rcFill = D2D1::RectF(trackLeft, cy - trackH * 0.5f, thumbX, cy + trackH * 0.5f);
+    pRT->FillRoundedRectangle(D2D1::RoundedRect(rcFill, trackH * 0.5f, trackH * 0.5f), pAccent);
+
+    float thumbR = (isHovered || isDragging) ? config.ScaleF(7.5f) : config.ScaleF(6.5f);
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> thumbFill;
+    pRT->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), &thumbFill);
+    if (thumbFill) pRT->FillEllipse(D2D1::Ellipse(D2D1::Point2F(thumbX, cy), thumbR, thumbR), thumbFill.Get());
+    pRT->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(thumbX, cy), thumbR, thumbR), pAccent, config.ScaleF(2.0f));
+
+    D2D1_RECT_F rcVal = D2D1::RectF(trackRight + gap, item.controlBounds.top + config.ScaleF(2.0f),
+                                    item.controlBounds.right, item.controlBounds.bottom - config.ScaleF(2.0f));
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> pillBg;
+    pRT->CreateSolidColorBrush(
+        theme.IsDarkMode() ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.06f) : D2D1::ColorF(0.93f, 0.94f, 0.97f, 1.0f),
+        &pillBg);
+    if (pillBg) pRT->FillRoundedRectangle(D2D1::RoundedRect(rcVal, 4.0f, 4.0f), pillBg.Get());
+    pRT->DrawRoundedRectangle(D2D1::RoundedRect(rcVal, 4.0f, 4.0f), theme.brushBorderSubtle.Get(), 0.75f);
+    pRT->DrawText(valStr.c_str(), static_cast<UINT32>(valStr.length()),
+                  m_pFontTabCenter.Get() ? m_pFontTabCenter.Get() : (m_pFontDesc.Get() ? m_pFontDesc.Get() : theme.fontBody.Get()),
+                  rcVal, theme.brushTextPrimary.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+}
+
+void SettingsView::DrawRadioGroup(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfig& config,
+                                  SettingItem& item, const std::wstring& currentVal, int hoveredOptIdx) {
+    item.optionBounds.clear();
+    if (item.options.empty()) return;
+
+    D2D1_ROUNDED_RECT rrcOuter = D2D1::RoundedRect(item.controlBounds, config.ScaleF(6.0f), config.ScaleF(6.0f));
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> outerBg;
+    pRT->CreateSolidColorBrush(
+        theme.IsDarkMode() ? D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.24f) : D2D1::ColorF(0.93f, 0.94f, 0.97f, 1.0f),
+        &outerBg);
+    if (outerBg) pRT->FillRoundedRectangle(rrcOuter, outerBg.Get());
+    pRT->DrawRoundedRectangle(rrcOuter, theme.brushBorderSubtle.Get(), 0.8f);
+
+    const float pad = config.ScaleF(3.0f);
+    const float totalW = (item.controlBounds.right - item.controlBounds.left) - pad * 2.0f;
+    IDWriteTextFormat* pFmt = m_pFontTabCenter.Get() ? m_pFontTabCenter.Get() : (m_pFontDesc.Get() ? m_pFontDesc.Get() : theme.fontBody.Get());
+
+    // Measure each option proportionally so longer labels (e.g. "languageDefined") never clip
+    std::vector<float> segWidths(item.options.size(), 0.0f);
+    float sumDesired = 0.0f;
+    for (size_t i = 0; i < item.options.size(); ++i) {
+        float w = MeasureTextWidthDWrite(theme.dwriteFactory.Get(), pFmt, item.options[i], config.ScaleF(7.4f)) + config.ScaleF(18.0f);
+        segWidths[i] = (std::max)(config.ScaleF(38.0f), w);
+        sumDesired += segWidths[i];
+    }
+    const float scaleRatio = (sumDesired > 0.0f) ? (totalW / sumDesired) : 1.0f;
+
+    float curX = item.controlBounds.left + pad;
+    for (size_t i = 0; i < item.options.size(); ++i) {
+        float segW = segWidths[i] * scaleRatio;
+        float x0 = curX;
+        float x1 = (i + 1 == item.options.size()) ? (item.controlBounds.right - pad) : (x0 + segW);
+        curX = x1;
+        D2D1_RECT_F rcSeg = D2D1::RectF(x0, item.controlBounds.top + pad, x1, item.controlBounds.bottom - pad);
+        item.optionBounds.push_back(rcSeg);
+
+        bool isSel = (item.options[i] == currentVal);
+        bool isHov = (hoveredOptIdx == static_cast<int>(i));
+        if (isSel) {
+            ID2D1Brush* pAccent = theme.brushBrandAccent ? theme.brushBrandAccent.Get() : theme.brushItemHover.Get();
+            pRT->FillRoundedRectangle(D2D1::RoundedRect(rcSeg, config.ScaleF(4.0f), config.ScaleF(4.0f)), pAccent);
+        } else if (isHov) {
+            pRT->FillRoundedRectangle(D2D1::RoundedRect(rcSeg, config.ScaleF(4.0f), config.ScaleF(4.0f)), theme.brushItemHover.Get());
+        }
+
+        ID2D1Brush* pTxt = isSel
+            ? (theme.brushTextWhite ? theme.brushTextWhite.Get() : theme.brushTextPrimary.Get())
+            : theme.brushTextSecondary.Get();
+        pRT->PushAxisAlignedClip(rcSeg, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        pRT->DrawText(item.options[i].c_str(), static_cast<UINT32>(item.options[i].length()),
+                      pFmt, rcSeg, pTxt, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        pRT->PopAxisAlignedClip();
+    }
+}
+
+void SettingsView::DrawTextBox(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfig& config,
+                               const D2D1_RECT_F& bounds, const std::wstring& text, const std::wstring& placeholder,
+                               bool isFocused, bool isHovered) {
+    D2D1_ROUNDED_RECT rrc = D2D1::RoundedRect(bounds, config.ScaleF(5.0f), config.ScaleF(5.0f));
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> bg;
+    pRT->CreateSolidColorBrush(
+        theme.IsDarkMode() ? D2D1::ColorF(0.08f, 0.08f, 0.11f, 0.90f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f),
+        &bg);
+    if (bg) pRT->FillRoundedRectangle(rrc, bg.Get());
+
+    ID2D1Brush* pBorder = isFocused
+        ? (theme.brushBrandAccent ? theme.brushBrandAccent.Get() : theme.brushBorderHover.Get())
+        : (isHovered ? theme.brushBorderHover.Get() : theme.brushBorderSubtle.Get());
+    pRT->DrawRoundedRectangle(rrc, pBorder, isFocused ? 1.4f : 0.9f);
+
+    D2D1_RECT_F rcText = D2D1::RectF(bounds.left + config.ScaleF(10.0f), bounds.top + config.ScaleF(5.0f),
+                                     bounds.right - config.ScaleF(10.0f), bounds.bottom - config.ScaleF(5.0f));
+    IDWriteTextFormat* pFmt = m_pFontDesc.Get() ? m_pFontDesc.Get() : theme.fontBody.Get();
+    pRT->PushAxisAlignedClip(rcText, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    if (text.empty() && !isFocused) {
+        ID2D1Brush* pPh = theme.brushTextMuted ? theme.brushTextMuted.Get() : theme.brushTextSecondary.Get();
+        pRT->DrawText(placeholder.c_str(), static_cast<UINT32>(placeholder.length()), pFmt, rcText, pPh, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    } else {
+        pRT->DrawText(text.c_str(), static_cast<UINT32>(text.length()), pFmt, rcText, theme.brushTextPrimary.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        if (isFocused) {
+            float tw = MeasureTextWidthDWrite(theme.dwriteFactory.Get(), pFmt, text, config.ScaleF(7.4f));
+            float cx = (std::min)(rcText.right - 2.0f, rcText.left + tw + 1.0f);
+            ID2D1Brush* pCaret = theme.brushBrandAccent ? theme.brushBrandAccent.Get() : theme.brushTextPrimary.Get();
+            pRT->DrawLine(D2D1::Point2F(cx, rcText.top + 1.0f), D2D1::Point2F(cx, rcText.bottom - 1.0f), pCaret, 1.5f);
+        }
+    }
+    pRT->PopAxisAlignedClip();
 }
 
 void SettingsView::DrawStepper(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfig& config,
@@ -1552,12 +1909,14 @@ bool SettingsView::HandleMouseMove(POINT clientPt) {
     bool oldClear = m_hoveredSearchClear;
     std::string oldCtrlSub = m_hoveredControlSubId;
     int oldDropOpt = m_hoveredDropdownOption;
+    int oldRadioIdx = m_hoveredRadioIdx;
 
     m_hoveredCardIdx = -1;
     m_hoveredCategoryIdx = -1;
     m_hoveredSearchClear = false;
     m_hoveredControlSubId.clear();
     m_hoveredDropdownOption = -1;
+    m_hoveredRadioIdx = -1;
 
     // Track whether mouse is over settings view
     m_isMouseOver = (clientPt.x >= m_viewBounds.left && clientPt.x <= m_viewBounds.right &&
@@ -1640,7 +1999,7 @@ bool SettingsView::HandleMouseMove(POINT clientPt) {
             clientPt.y >= it.cardBounds.top && clientPt.y <= it.cardBounds.bottom) {
             m_hoveredCardIdx = static_cast<int>(idx);
 
-            // Check stepper sub controls
+            // Check sub controls
             if (it.control == SettingControl::NumberStepper) {
                 if (clientPt.x >= it.minusBounds.left && clientPt.x <= it.minusBounds.right &&
                     clientPt.y >= it.minusBounds.top && clientPt.y <= it.minusBounds.bottom) {
@@ -1649,6 +2008,30 @@ bool SettingsView::HandleMouseMove(POINT clientPt) {
                            clientPt.y >= it.plusBounds.top && clientPt.y <= it.plusBounds.bottom) {
                     m_hoveredControlSubId = "plus";
                 }
+            } else if (it.control == SettingControl::Checkbox) {
+                if (clientPt.x >= it.controlBounds.left && clientPt.x <= it.controlBounds.right &&
+                    clientPt.y >= it.controlBounds.top && clientPt.y <= it.controlBounds.bottom) {
+                    m_hoveredControlSubId = "checkbox";
+                }
+            } else if (it.control == SettingControl::Slider) {
+                if (clientPt.x >= it.sliderTrackBounds.left - 8.0f && clientPt.x <= it.sliderTrackBounds.right + 8.0f &&
+                    clientPt.y >= it.sliderTrackBounds.top && clientPt.y <= it.sliderTrackBounds.bottom) {
+                    m_hoveredControlSubId = "slider";
+                }
+            } else if (it.control == SettingControl::TextBox) {
+                if (clientPt.x >= it.controlBounds.left && clientPt.x <= it.controlBounds.right &&
+                    clientPt.y >= it.controlBounds.top && clientPt.y <= it.controlBounds.bottom) {
+                    m_hoveredControlSubId = "textbox";
+                }
+            } else if (it.control == SettingControl::RadioGroup) {
+                for (size_t oi = 0; oi < it.optionBounds.size(); ++oi) {
+                    const auto& ob = it.optionBounds[oi];
+                    if (clientPt.x >= ob.left && clientPt.x <= ob.right &&
+                        clientPt.y >= ob.top && clientPt.y <= ob.bottom) {
+                        m_hoveredRadioIdx = static_cast<int>(oi);
+                        break;
+                    }
+                }
             }
             break;
         }
@@ -1656,7 +2039,8 @@ bool SettingsView::HandleMouseMove(POINT clientPt) {
 
     return (oldCard != m_hoveredCardIdx || oldCat != m_hoveredCategoryIdx ||
             oldClear != m_hoveredSearchClear || oldCtrlSub != m_hoveredControlSubId ||
-            oldDropOpt != m_hoveredDropdownOption || oldScopeHover != m_hoveredScopeIdx);
+            oldDropOpt != m_hoveredDropdownOption || oldScopeHover != m_hoveredScopeIdx ||
+            oldRadioIdx != m_hoveredRadioIdx);
 }
 
 bool SettingsView::HandleLButtonDown(POINT clientPt, app::AppConfig& config, Theme& theme, std::wstring& outModifiedSettingId) {
@@ -1716,9 +2100,11 @@ bool SettingsView::HandleLButtonDown(POINT clientPt, app::AppConfig& config, The
             return true;
         }
         m_isSearchFocused = true;
+        m_editingItemIdx = -1;
         return true;
     }
     m_isSearchFocused = false;
+    m_editingItemIdx = -1;
 
     // 1b. Scope Tabs Click (All Settings | User | Workspace)
     for (size_t i = 0; i < m_scopeBounds.size(); ++i) {
@@ -1752,8 +2138,8 @@ bool SettingsView::HandleLButtonDown(POINT clientPt, app::AppConfig& config, The
         if (clientPt.x >= it.cardBounds.left && clientPt.x <= it.cardBounds.right &&
             clientPt.y >= it.cardBounds.top && clientPt.y <= it.cardBounds.bottom) {
 
-            // A. Toggle control
-            if (it.control == SettingControl::Toggle) {
+            // A. Toggle or Checkbox control
+            if (it.control == SettingControl::Toggle || it.control == SettingControl::Checkbox) {
                 if (clientPt.x >= it.controlBounds.left && clientPt.x <= it.controlBounds.right &&
                     clientPt.y >= it.controlBounds.top && clientPt.y <= it.controlBounds.bottom) {
                     if (bool* pBool = ResolveBoolSettingPtr(it.id, config)) {
@@ -1761,6 +2147,71 @@ bool SettingsView::HandleLButtonDown(POINT clientPt, app::AppConfig& config, The
                         outModifiedSettingId = it.id;
                         return true;
                     }
+                }
+            }
+
+            // A2. Slider control (click anywhere on track & start drag)
+            if (it.control == SettingControl::Slider) {
+                if (clientPt.x >= it.sliderTrackBounds.left - 8.0f && clientPt.x <= it.sliderTrackBounds.right + 8.0f &&
+                    clientPt.y >= it.sliderTrackBounds.top && clientPt.y <= it.sliderTrackBounds.bottom) {
+                    float trackW = (std::max)(1.0f, it.sliderTrackBounds.right - it.sliderTrackBounds.left);
+                    float norm = (std::clamp)((static_cast<float>(clientPt.x) - it.sliderTrackBounds.left) / trackW, 0.0f, 1.0f);
+                    float newVal = it.minVal + norm * (it.maxVal - it.minVal);
+                    WriteNumericSettingValue(it, newVal, config);
+                    m_draggingSliderIdx = static_cast<int>(idx);
+                    outModifiedSettingId = it.id;
+                    return true;
+                }
+            }
+
+            // A3. RadioGroup segmented choice control
+            if (it.control == SettingControl::RadioGroup) {
+                for (size_t oi = 0; oi < it.optionBounds.size() && oi < it.options.size(); ++oi) {
+                    const auto& ob = it.optionBounds[oi];
+                    if (clientPt.x >= ob.left && clientPt.x <= ob.right &&
+                        clientPt.y >= ob.top && clientPt.y <= ob.bottom) {
+                        WriteDropdownSetting(it.id, it.options[oi], config, theme);
+                        outModifiedSettingId = it.id;
+                        return true;
+                    }
+                }
+            }
+
+            // A4. Inline TextBox control
+            if (it.control == SettingControl::TextBox) {
+                if (clientPt.x >= it.controlBounds.left && clientPt.x <= it.controlBounds.right &&
+                    clientPt.y >= it.controlBounds.top && clientPt.y <= it.controlBounds.bottom) {
+                    m_editingItemIdx = static_cast<int>(idx);
+                    m_editingTextBuffer = ReadDropdownSetting(it.id, config, theme);
+                    if (m_editingTextBuffer == L"auto-detect") {
+                        m_editingTextBuffer.clear();
+                    }
+                    m_isSearchFocused = false;
+                    return true;
+                }
+            }
+
+            // A5. RulerChoice control ("Off" pill vs editable column input box)
+            if (it.control == SettingControl::RulerChoice) {
+                if (clientPt.x >= it.rulerOffBounds.left && clientPt.x <= it.rulerOffBounds.right &&
+                    clientPt.y >= it.rulerOffBounds.top && clientPt.y <= it.rulerOffBounds.bottom) {
+                    WriteDropdownSetting(it.id, L"off", config, theme);
+                    m_editingItemIdx = -1;
+                    outModifiedSettingId = it.id;
+                    return true;
+                }
+                if (clientPt.x >= it.rulerInputBounds.left && clientPt.x <= it.rulerInputBounds.right &&
+                    clientPt.y >= it.rulerInputBounds.top && clientPt.y <= it.rulerInputBounds.bottom) {
+                    std::wstring curVal = ReadDropdownSetting(it.id, config, theme);
+                    if (curVal == L"off" || curVal.empty()) {
+                        curVal = L"100";
+                        WriteDropdownSetting(it.id, curVal, config, theme);
+                        outModifiedSettingId = it.id;
+                    }
+                    m_editingItemIdx = static_cast<int>(idx);
+                    m_editingTextBuffer = curVal;
+                    m_isSearchFocused = false;
+                    return true;
                 }
             }
 
@@ -1848,11 +2299,66 @@ bool SettingsView::HandleKeyDown(WPARAM key) {
 
 bool SettingsView::HandleLButtonUp(POINT clientPt) {
     (void)clientPt;
+    bool handled = false;
     if (m_isDraggingScrollbar) {
         m_isDraggingScrollbar = false;
+        handled = true;
+    }
+    if (m_draggingSliderIdx >= 0) {
+        m_draggingSliderIdx = -1;
+        handled = true;
+    }
+    return handled;
+}
+
+bool SettingsView::HandleSliderDrag(POINT clientPt, app::AppConfig& config, std::wstring& outModifiedSettingId) {
+    if (m_draggingSliderIdx < 0 || m_draggingSliderIdx >= static_cast<int>(m_items.size())) return false;
+    const auto& it = m_items[m_draggingSliderIdx];
+    float trackW = (std::max)(1.0f, it.sliderTrackBounds.right - it.sliderTrackBounds.left);
+    float norm = (std::clamp)((static_cast<float>(clientPt.x) - it.sliderTrackBounds.left) / trackW, 0.0f, 1.0f);
+    float newVal = it.minVal + norm * (it.maxVal - it.minVal);
+    float oldVal = ReadNumericSettingValue(it, config);
+    WriteNumericSettingValue(it, newVal, config);
+    float updatedVal = ReadNumericSettingValue(it, config);
+    if (std::abs(updatedVal - oldVal) > 0.0001f) {
+        outModifiedSettingId = it.id;
         return true;
     }
-    return false;
+    return true;
+}
+
+bool SettingsView::HandleTextChar(wchar_t ch, app::AppConfig& config, Theme& theme, std::wstring& outModifiedSettingId) {
+    if (m_editingItemIdx >= 0 && m_editingItemIdx < static_cast<int>(m_items.size())) {
+        if (ch >= 32 && ch != 127) {
+            m_editingTextBuffer.push_back(ch);
+            WriteDropdownSetting(m_items[m_editingItemIdx].id, m_editingTextBuffer, config, theme);
+            outModifiedSettingId = m_items[m_editingItemIdx].id;
+            return true;
+        }
+        return false;
+    }
+    return HandleChar(ch);
+}
+
+bool SettingsView::HandleTextKeyDown(WPARAM key, app::AppConfig& config, Theme& theme, std::wstring& outModifiedSettingId) {
+    if (m_editingItemIdx >= 0 && m_editingItemIdx < static_cast<int>(m_items.size())) {
+        if (key == VK_BACK) {
+            if (!m_editingTextBuffer.empty()) {
+                m_editingTextBuffer.pop_back();
+                WriteDropdownSetting(m_items[m_editingItemIdx].id, m_editingTextBuffer, config, theme);
+                outModifiedSettingId = m_items[m_editingItemIdx].id;
+            }
+            return true;
+        }
+        if (key == VK_RETURN || key == VK_ESCAPE) {
+            WriteDropdownSetting(m_items[m_editingItemIdx].id, m_editingTextBuffer, config, theme);
+            outModifiedSettingId = m_items[m_editingItemIdx].id;
+            m_editingItemIdx = -1;
+            return true;
+        }
+        return false;
+    }
+    return HandleKeyDown(key);
 }
 
 LPCWSTR SettingsView::GetCursorForPoint(POINT clientPt) const {
@@ -1907,21 +2413,36 @@ LPCWSTR SettingsView::GetCursorForPoint(POINT clientPt) const {
         const auto& it = m_items[idx];
         if (clientPt.x >= it.cardBounds.left && clientPt.x <= it.cardBounds.right &&
             clientPt.y >= it.cardBounds.top && clientPt.y <= it.cardBounds.bottom) {
-            if (it.control == SettingControl::Toggle) {
+            if (it.control == SettingControl::Toggle || it.control == SettingControl::Checkbox ||
+                it.control == SettingControl::Dropdown || it.control == SettingControl::RadioGroup) {
                 if (clientPt.x >= it.controlBounds.left && clientPt.x <= it.controlBounds.right &&
                     clientPt.y >= it.controlBounds.top && clientPt.y <= it.controlBounds.bottom) {
                     return IDC_HAND;
+                }
+            } else if (it.control == SettingControl::Slider) {
+                if (clientPt.x >= it.sliderTrackBounds.left - 8.0f && clientPt.x <= it.sliderTrackBounds.right + 8.0f &&
+                    clientPt.y >= it.sliderTrackBounds.top && clientPt.y <= it.sliderTrackBounds.bottom) {
+                    return IDC_HAND;
+                }
+            } else if (it.control == SettingControl::TextBox) {
+                if (clientPt.x >= it.controlBounds.left && clientPt.x <= it.controlBounds.right &&
+                    clientPt.y >= it.controlBounds.top && clientPt.y <= it.controlBounds.bottom) {
+                    return IDC_IBEAM;
+                }
+            } else if (it.control == SettingControl::RulerChoice) {
+                if (clientPt.x >= it.rulerOffBounds.left && clientPt.x <= it.rulerOffBounds.right &&
+                    clientPt.y >= it.rulerOffBounds.top && clientPt.y <= it.rulerOffBounds.bottom) {
+                    return IDC_HAND;
+                }
+                if (clientPt.x >= it.rulerInputBounds.left && clientPt.x <= it.rulerInputBounds.right &&
+                    clientPt.y >= it.rulerInputBounds.top && clientPt.y <= it.rulerInputBounds.bottom) {
+                    return IDC_IBEAM;
                 }
             } else if (it.control == SettingControl::NumberStepper) {
                 if ((clientPt.x >= it.minusBounds.left && clientPt.x <= it.minusBounds.right &&
                      clientPt.y >= it.minusBounds.top && clientPt.y <= it.minusBounds.bottom) ||
                     (clientPt.x >= it.plusBounds.left && clientPt.x <= it.plusBounds.right &&
                      clientPt.y >= it.plusBounds.top && clientPt.y <= it.plusBounds.bottom)) {
-                    return IDC_HAND;
-                }
-            } else if (it.control == SettingControl::Dropdown) {
-                if (clientPt.x >= it.controlBounds.left && clientPt.x <= it.controlBounds.right &&
-                    clientPt.y >= it.controlBounds.top && clientPt.y <= it.controlBounds.bottom) {
                     return IDC_HAND;
                 }
             }
