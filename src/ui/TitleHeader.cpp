@@ -100,14 +100,6 @@ void TitleHeader::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
         }
     }
 
-    // Top subtle 1px glass specular reflection sheen
-    pRT->DrawLine(
-        D2D1::Point2F(0.0f, 0.5f),
-        D2D1::Point2F(clientWidth, 0.5f),
-        theme.brushBorderHover.Get(),
-        0.8f
-    );
-
     // 2. Render Header Icon Bar (Sidebar, File, Edit, View, Debug, Code, Tools, Window, Help)
     const float btnSize = config.ScaleF(28.0f);
     const float btnY    = (h - btnSize) / 2.0f;

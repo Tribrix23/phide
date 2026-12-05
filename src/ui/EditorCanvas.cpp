@@ -1192,6 +1192,8 @@ void EditorCanvas::DiscardDeviceResources() {
     m_pPhideLogoBitmap.Reset();
     m_pWatermarkBitmap.Reset();
     m_pWatermarkBitmapLight.Reset();
+    m_pBougainvilleaCanopyBmp.Reset();
+    m_pBougainvilleaBrush.Reset();
     m_pCanvasGeometry.Reset();
     m_pDropZoneFillBrush.Reset();
     m_pDragShadowBrush.Reset();
@@ -2190,6 +2192,9 @@ void EditorCanvas::RenderSinglePane(ID2D1RenderTarget* pRT, Theme& theme, const 
             pTipFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
         }
         pRT->PopLayer();
+    }
+    if (theme.GetThemeMode() == ThemeMode::Bougainvillea && !m_bougainvilleaParticles.empty()) {
+        RenderBougainvilleaParticles(pRT, config);
     }
 }
 
@@ -14871,6 +14876,84 @@ void EditorCanvas::RenderCanvasThemeEffects(ID2D1RenderTarget* pRT, Theme& theme
             brushDusk->SetColor(D2D1::ColorF(1.0f, 0.459f, 0.337f, 0.18f)); // Amber #FF7556
             pRT->DrawLine(D2D1::Point2F(canvasLeft, duskY), D2D1::Point2F(canvasLeft + canvasWidth, duskY), brushDusk.Get(), 1.0f);
         }
+    }
+}
+
+void EditorCanvas::SpawnBougainvilleaTypingPetals(int count) {
+    if (m_lastCaretX <= 0.0f && m_lastCaretY <= 0.0f) return;
+    auto nextRand = [this]() -> float {
+        m_particleRng ^= m_particleRng << 13;
+        m_particleRng ^= m_particleRng >> 17;
+        m_particleRng ^= m_particleRng << 5;
+        return static_cast<float>(m_particleRng & 0xFFFFu) / 65535.0f;
+    };
+    if (m_bougainvilleaParticles.size() > 48) {
+        m_bougainvilleaParticles.erase(m_bougainvilleaParticles.begin(),
+                                       m_bougainvilleaParticles.begin() + static_cast<ptrdiff_t>(m_bougainvilleaParticles.size() - 40));
+    }
+    for (int i = 0; i < count; ++i) {
+        BougainvilleaParticle p;
+        p.x = m_lastCaretX + (nextRand() - 0.5f) * 10.0f;
+        p.y = m_lastCaretY + 6.0f + (nextRand() - 0.5f) * 6.0f;
+        p.vx = (nextRand() - 0.5f) * 48.0f;
+        p.vy = -34.0f - nextRand() * 28.0f;
+        p.size = 3.0f + nextRand() * 1.5f;
+        p.angle = 0.0f;
+        p.vAngle = 0.0f;
+        p.swayPhase = nextRand() * 6.28318f;
+        p.life = 0.0f;
+        p.maxLife = 1.25f + nextRand() * 0.65f;
+        float r = nextRand();
+        p.colorVariant = (r < 0.42f) ? 0 : ((r < 0.72f) ? 1 : ((r < 0.90f) ? 2 : 3));
+        p.isPetal = true;
+        m_bougainvilleaParticles.push_back(p);
+    }
+}
+
+void EditorCanvas::UpdateBougainvilleaParticles(float dtSec) {
+    if (m_bougainvilleaParticles.empty()) return;
+    for (auto& p : m_bougainvilleaParticles) {
+        p.life += dtSec;
+        p.swayPhase += dtSec * 4.2f;
+        p.vy += 105.0f * dtSec;
+        p.vx *= (1.0f - (std::min)(0.9f, dtSec * 1.8f));
+        p.x += (p.vx + std::sin(p.swayPhase) * 24.0f) * dtSec;
+        p.y += p.vy * dtSec;
+    }
+    m_bougainvilleaParticles.erase(
+        std::remove_if(m_bougainvilleaParticles.begin(), m_bougainvilleaParticles.end(),
+                       [](const BougainvilleaParticle& p) { return p.life >= p.maxLife; }),
+        m_bougainvilleaParticles.end());
+}
+
+void EditorCanvas::RenderBougainvilleaParticles(ID2D1RenderTarget* pRT, const app::AppConfig& config) {
+    if (!pRT || m_bougainvilleaParticles.empty()) return;
+    if (!m_pBougainvilleaBrush) {
+        pRT->CreateSolidColorBrush(D2D1::ColorF(0.914f, 0.118f, 0.471f, 1.0f), &m_pBougainvilleaBrush);
+    }
+    if (!m_pBougainvilleaBrush) return;
+
+    const float px = (std::max)(2.0f, std::round(config.ScaleF(3.0f)));
+    for (const auto& p : m_bougainvilleaParticles) {
+        float t = (std::clamp)(p.life / p.maxLife, 0.0f, 1.0f);
+        float alpha = (t < 0.15f) ? (t / 0.15f) : (1.0f - (t - 0.15f) / 0.85f);
+        alpha = (std::clamp)(alpha, 0.0f, 1.0f) * 0.88f;
+        if (alpha <= 0.01f) continue;
+
+        D2D1_COLOR_F col;
+        switch (p.colorVariant) {
+            case 1:  col = D2D1::ColorF(1.000f, 0.302f, 0.580f, alpha); break; // Bright rose
+            case 2:  col = D2D1::ColorF(0.761f, 0.094f, 0.357f, alpha); break; // Deep fuchsia
+            case 3:  col = D2D1::ColorF(0.612f, 0.800f, 0.396f, alpha); break; // Sunlit olive leaf
+            default: col = D2D1::ColorF(0.914f, 0.118f, 0.471f, alpha); break; // Bougainvillea magenta
+        }
+        m_pBougainvilleaBrush->SetColor(col);
+
+        // Crisp 2-step pixel-art petal (zero SetTransform overhead)
+        const float sx = std::round(p.x / px) * px;
+        const float sy = std::round(p.y / px) * px;
+        pRT->FillRectangle(D2D1::RectF(sx, sy, sx + px * 2.0f, sy + px), m_pBougainvilleaBrush.Get());
+        pRT->FillRectangle(D2D1::RectF(sx + px, sy + px, sx + px * 2.0f, sy + px * 2.0f), m_pBougainvilleaBrush.Get());
     }
 }
 

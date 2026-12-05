@@ -31,6 +31,7 @@ static std::wstring ThemeModeToDisplayName(ThemeMode mode) {
         case ThemeMode::SunsetGlow:        return L"Sunset Glow";
         case ThemeMode::EmeraldForest:     return L"Emerald Forest";
         case ThemeMode::RosePine:          return L"Rosé Pine";
+        case ThemeMode::Bougainvillea:     return L"Bougainvillea";
         default:                           return L"Dark Mode";
     }
 }
@@ -55,6 +56,7 @@ static ThemeMode DisplayNameToThemeMode(const std::wstring& name) {
     if (name == L"Sunset Glow")            return ThemeMode::SunsetGlow;
     if (name == L"Emerald Forest")         return ThemeMode::EmeraldForest;
     if (name == L"Rosé Pine")              return ThemeMode::RosePine;
+    if (name == L"Bougainvillea")          return ThemeMode::Bougainvillea;
     return ThemeMode::Dark;
 }
 
@@ -660,7 +662,8 @@ void SettingsView::InitializeSettings() {
                     L"Cyan Cyber", L"Turquoise Teal", L"Monokai Pro", L"Dracula",
                     L"Nord Arctic", L"Solarized Dark", L"GitHub Dark", L"One Dark Pro",
                     L"SynthWave '84", L"Retro Grid '80s", L"Cosmic Starfield", L"Matrix Rain",
-                    L"Aurora Borealis", L"Sunset Glow", L"Emerald Forest", L"Rosé Pine"
+                    L"Aurora Borealis", L"Sunset Glow", L"Emerald Forest", L"Rosé Pine",
+                    L"Bougainvillea"
                 });
     addCheckbox(L"workbench.breadcrumbs", L"APPEARANCE", L"Breadcrumbs",
                 L"Turn file path navigation breadcrumbs on or off above the editor.",

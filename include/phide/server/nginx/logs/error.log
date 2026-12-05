@@ -2627,3 +2627,15 @@
 2026/12/05 12:51:57 [error] 3828#18664: CreateFile() "C:\Users\Administrator\Downloads\studio\phide\include\phide\server\nginx/logs/nginx.pid" failed (2: The system cannot find the file specified)
 2026/12/05 12:51:57 [notice] 4996#16428: signal process started
 2026/12/05 12:51:57 [error] 4996#16428: CreateFile() "C:\Users\Administrator\Downloads\studio\phide\include\phide\server\nginx/logs/nginx.pid" failed (2: The system cannot find the file specified)
+2026/12/05 19:54:04 [notice] 1404#9532: signal process started
+2026/12/05 19:54:04 [error] 1404#9532: CreateFile() "C:\Users\Administrator\Downloads\studio\phide\include\phide\server\nginx/logs/nginx.pid" failed (2: The system cannot find the file specified)
+2026/12/05 19:54:05 [notice] 8752#17736: signal process started
+2026/12/05 19:54:05 [error] 8752#17736: CreateFile() "C:\Users\Administrator\Downloads\studio\phide\include\phide\server\nginx/logs/nginx.pid" failed (2: The system cannot find the file specified)
+2026/12/05 20:20:14 [notice] 15000#17592: signal process started
+2026/12/05 20:20:14 [error] 15000#17592: CreateFile() "C:\Users\Administrator\Downloads\studio\phide\include\phide\server\nginx/logs/nginx.pid" failed (2: The system cannot find the file specified)
+2026/12/05 20:20:15 [notice] 19644#2364: signal process started
+2026/12/05 20:20:15 [error] 19644#2364: CreateFile() "C:\Users\Administrator\Downloads\studio\phide\include\phide\server\nginx/logs/nginx.pid" failed (2: The system cannot find the file specified)
+2026/12/05 20:43:52 [notice] 17552#24616: signal process started
+2026/12/05 20:43:52 [error] 17552#24616: CreateFile() "C:\Users\Administrator\Downloads\studio\phide\include\phide\server\nginx/logs/nginx.pid" failed (2: The system cannot find the file specified)
+2026/12/05 20:43:52 [notice] 20744#28484: signal process started
+2026/12/05 20:43:52 [error] 20744#28484: CreateFile() "C:\Users\Administrator\Downloads\studio\phide\include\phide\server\nginx/logs/nginx.pid" failed (2: The system cannot find the file specified)

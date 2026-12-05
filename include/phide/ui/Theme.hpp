@@ -45,7 +45,8 @@ enum class ThemeMode {
     AuroraBorealis,    ///< Ethereal northern lights polar teal & ice blue glow
     SunsetGlow,        ///< Dusk twilight with sunset orange, magenta & golden peach
     EmeraldForest,     ///< Rich deep moss with vibrant emerald & jade foliage glow
-    RosePine           ///< Muted velvety dark with soft rose, warm gold & iris purple
+    RosePine,          ///< Muted velvety dark with soft rose, warm gold & iris purple
+    Bougainvillea      ///< Mediterranean twilight stone with vibrant magenta, Aegean cobalt & sunlit olive
 };
 
 /**
