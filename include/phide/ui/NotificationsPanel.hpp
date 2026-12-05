@@ -70,6 +70,7 @@ struct NotificationItem {
     std::wstring message;                               ///< Detailed body text
     std::chrono::system_clock::time_point timestamp;    ///< Creation timestamp for relative formatting
     bool isSuggestion = false;                          ///< True if pinned in the top Suggestions section
+    bool isRunning = false;                             ///< True if pinned in the active Running section
     bool isRead = false;                                ///< Read/unread state
     bool isHovered = false;                             ///< Hover highlight state
     std::vector<NotificationAction> actions;            ///< Contextual action buttons/links
@@ -107,10 +108,11 @@ public:
 
     /** @brief Appends a new notification to the Timeline (newest first). */
     void AddNotification(NotificationLevel level, const std::wstring& title, const std::wstring& message,
-                         std::vector<NotificationAction> actions = {}, bool isSuggestion = false);
+                         std::vector<NotificationAction> actions = {}, bool isSuggestion = false, bool isRunning = false);
 
     /** @brief Removes a notification or suggestion by ID. */
     void RemoveById(uint64_t id);
+    void RemoveByTitle(const std::wstring& title);
 
     /** @brief Clears all non-suggestion Timeline notifications. */
     void ClearTimeline();
@@ -120,6 +122,12 @@ public:
 
     /** @brief Returns true if there are any unread notifications. */
     [[nodiscard]] bool HasUnread() const noexcept;
+    [[nodiscard]] bool HasRunning() const noexcept {
+        for (const auto& it : m_items) {
+            if (it.isRunning) return true;
+        }
+        return false;
+    }
     [[nodiscard]] bool HasNotificationWithTitle(const std::wstring& title) const noexcept;
 
     /** @brief Formats a timestamp as "HH:MM" (today), "Yesterday", "Last week", or date. */

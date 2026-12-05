@@ -616,6 +616,7 @@ Window::~Window() {
     if (m_hwnd) {
         KillTimer(m_hwnd, m_caretTimerId);
         KillTimer(m_hwnd, m_animTimerId);
+        m_animTimerActive = false;
         KillTimer(m_hwnd, m_scrollTimerId);
     }
 }
@@ -1487,6 +1488,7 @@ void Window::SaveSessionStateNow() {
     out << L"  \"showLineNumbers\": " << (m_config.showLineNumbers ? L"true" : L"false") << L",\n";
     out << L"  \"showBreadcrumbs\": " << (m_config.showBreadcrumbs ? L"true" : L"false") << L",\n";
     out << L"  \"showStatusBar\": " << (m_config.showStatusBar ? L"true" : L"false") << L",\n";
+    out << L"  \"confirmBeforeExit\": " << (m_config.confirmBeforeExit ? L"true" : L"false") << L",\n";
     out << L"  \"insertSpaces\": " << (m_config.insertSpaces ? L"true" : L"false") << L",\n";
     out << L"  \"formatOnSave\": " << (m_config.formatOnSave ? L"true" : L"false") << L",\n";
     out << L"  \"prettierOnSave\": " << (m_config.prettierOnSave ? L"true" : L"false") << L",\n";
@@ -2130,6 +2132,8 @@ void Window::LoadSessionState() {
             m_config.showBreadcrumbs = (line.find(L"true") != std::wstring::npos);
         } else if (line.find(L"\"showStatusBar\"") != std::wstring::npos) {
             m_config.showStatusBar = (line.find(L"true") != std::wstring::npos);
+        } else if (line.find(L"\"confirmBeforeExit\"") != std::wstring::npos) {
+            m_config.confirmBeforeExit = (line.find(L"true") != std::wstring::npos);
         } else if (line.find(L"\"insertSpaces\"") != std::wstring::npos) {
             m_config.insertSpaces = (line.find(L"true") != std::wstring::npos);
         } else if (line.find(L"\"formatOnSave\"") != std::wstring::npos) {
@@ -4161,6 +4165,7 @@ void Window::OpenDiffDocument(const std::wstring& relPath, bool isPreview, bool 
     m_drawer.SetDiffLoading(true);
     if (m_hwnd) {
         SetTimer(m_hwnd, m_animTimerId, 16, nullptr);
+        SetTimer(m_hwnd, m_notifAutoDismissTimerId, 400, nullptr);
         InvalidateRect(m_hwnd, nullptr, FALSE);
     }
 
@@ -6427,6 +6432,29 @@ void Window::RestrictWorkspaceFolder(const std::wstring& folderPath) {
     m_editor.SetWorkspaceTrusted(false, m_drawer.HasOpenFolder() ? m_drawer.GetOpenFolderPath() : folderPath);
     m_terminal.StopDebugSession();
     StopAllLiveServers();
+    DoStopServer();
+    m_activeLiveServers.clear();
+    m_liveServerPillBounds = {};
+    m_liveServerCloseBounds = {};
+    m_showDevServerPopover = false;
+    m_isProjectRunning = false;
+    m_runningProjectRoot.clear();
+    StopPhpServer();
+    StopNginxServer();
+    StopPmaServer();
+    m_header.SetServerState(ui::ServerState::Stopped);
+    m_header.SetDatabaseState(ui::DatabaseState::Stopped);
+    m_header.SetServerLogOpened(false);
+    m_header.SetDatabaseLogOpened(false);
+    m_header.SetRunErrorStopped(false);
+    if (m_terminal.IsOpen()) {
+        m_terminal.Close();
+    }
+    m_terminalAnimProgress = 0.0f;
+    m_targetTerminalProgress = 0.0f;
+    m_isTerminalAnimating = false;
+    m_isTerminalFocused = false;
+    UpdateExecutionButtonStates();
     m_notificationsPanel.AddNotification(
         ui::NotificationLevel::Warning,
         L"Restricted Mode Enabled",
@@ -12224,6 +12252,7 @@ void Window::DoCodeMetrics() {
     m_editor.GetPeekPanel().anchorLine = anchorLine;
     if (m_hwnd) {
         SetTimer(m_hwnd, m_animTimerId, 16, nullptr);
+        SetTimer(m_hwnd, m_notifAutoDismissTimerId, 400, nullptr);
         InvalidateRect(m_hwnd, nullptr, FALSE);
     }
 
@@ -13678,6 +13707,13 @@ void Window::DoStopServer() {
     StopPmaServer();
     m_header.SetServerState(ui::ServerState::Stopped);
     m_header.SetDatabaseState(ui::DatabaseState::Stopped);
+    m_notificationsPanel.RemoveByTitle(L"phpMyAdmin is up");
+    for (auto& c : m_notifications) {
+        if (c.title == L"phpMyAdmin is up" && !c.isClosing) {
+            c.isClosing = true;
+            c.closeProgress = 0.0f;
+        }
+    }
     m_header.SetServerLogOpened(false);
     m_header.SetDatabaseLogOpened(false);
     m_header.SetRunErrorStopped(false);
@@ -13711,6 +13747,13 @@ void Window::DoRestartServer() {
     StopPmaServer();
     m_header.SetServerState(ui::ServerState::Stopped);
     m_header.SetDatabaseState(ui::DatabaseState::Stopped);
+    m_notificationsPanel.RemoveByTitle(L"phpMyAdmin is up");
+    for (auto& c : m_notifications) {
+        if (c.title == L"phpMyAdmin is up" && !c.isClosing) {
+            c.isClosing = true;
+            c.closeProgress = 0.0f;
+        }
+    }
     m_header.SetServerLogOpened(false);
     m_header.SetDatabaseLogOpened(false);
     m_header.SetDatabaseRetryCount(0);
@@ -14016,6 +14059,13 @@ void Window::StopNginxServer() {
     HANDLE hProc = m_hNginxProcess;
     m_hNginxProcess = nullptr;
     m_header.SetServerState(ui::ServerState::Stopped);
+    m_notificationsPanel.RemoveByTitle(L"nginx is up");
+    for (auto& c : m_notifications) {
+        if (c.title == L"nginx is up" && !c.isClosing) {
+            c.isClosing = true;
+            c.closeProgress = 0.0f;
+        }
+    }
 
     auto stopImpl = [nginxDir, nginxExe, hProc]() {
         std::error_code ec2;
@@ -14323,6 +14373,13 @@ void Window::StartPmaServer() {
     StartMysqlServer();
     if (m_portConflictModal.isOpen) {
         m_header.SetDatabaseState(ui::DatabaseState::Stopped);
+    m_notificationsPanel.RemoveByTitle(L"phpMyAdmin is up");
+    for (auto& c : m_notifications) {
+        if (c.title == L"phpMyAdmin is up" && !c.isClosing) {
+            c.isClosing = true;
+            c.closeProgress = 0.0f;
+        }
+    }
         return;
     }
     std::error_code ec;
@@ -14490,6 +14547,13 @@ void Window::StopPmaServer() {
     m_isPmaRunning = false;
     StopMysqlServer();
     m_header.SetDatabaseState(ui::DatabaseState::Stopped);
+    m_notificationsPanel.RemoveByTitle(L"phpMyAdmin is up");
+    for (auto& c : m_notifications) {
+        if (c.title == L"phpMyAdmin is up" && !c.isClosing) {
+            c.isClosing = true;
+            c.closeProgress = 0.0f;
+        }
+    }
     UpdateDatabaseModalRuntimeStatus();
 }
 
@@ -14537,7 +14601,16 @@ void Window::DoRunPhpApplication(const std::wstring& filePath, const std::wstrin
 
 void Window::LaunchPhpApplicationAsync(const std::wstring& filePath, const std::wstring& projectRoot, bool stopAllFirst) {
     // 0. Save any dirty open files so edits to config.php / index.php are immediately persisted on disk
-    DoSaveAll();
+    bool anyDirty = false;
+    for (const auto& grp : m_editorGroups) {
+        for (const auto& d : grp.docs) {
+            if (d.isDirty && !d.isSpecialView && !d.filePath.empty()) { anyDirty = true; break; }
+        }
+        if (anyDirty) break;
+    }
+    if (anyDirty) {
+        DoSaveAll();
+    }
 
     auto& srvCfg = m_header.GetServerDatabaseConfig();
     const bool needServer = !srvCfg.dontRunServer && srvCfg.nginxEnabled;
@@ -14555,6 +14628,13 @@ void Window::LaunchPhpApplicationAsync(const std::wstring& filePath, const std::
         m_header.SetDatabaseRetryCount(0);
     } else if (stopAllFirst) {
         m_header.SetDatabaseState(ui::DatabaseState::Stopped);
+    m_notificationsPanel.RemoveByTitle(L"phpMyAdmin is up");
+    for (auto& c : m_notifications) {
+        if (c.title == L"phpMyAdmin is up" && !c.isClosing) {
+            c.isClosing = true;
+            c.closeProgress = 0.0f;
+        }
+    }
     }
     m_header.SetRunErrorStopped(false);
 
@@ -15124,6 +15204,22 @@ void Window::HandleAsyncPhpLaunchComplete(LPARAM lParam) {
     if (res->needServer) {
         if (res->nginxStarted) {
             m_header.SetServerState(ui::ServerState::Running);
+            if (!m_notificationsPanel.HasNotificationWithTitle(L"nginx is up")) {
+                m_notificationsPanel.AddNotification(
+                    ui::NotificationLevel::Success,
+                    L"nginx is up",
+                    L"Web server is running and serving your project.",
+                    { { L"View Log", L"open_nginx_log" }, { L"Settings", L"open_server_settings" } },
+                    false, true);
+            }
+            PushNotification(
+                3,
+                L"nginx is up",
+                L"Web server is running and serving your project.",
+                L"View Log",
+                [this]() { DoOpenServerLog(); },
+                L"Settings",
+                [this]() { DoOpenServerSettings(); });
         } else if (res->nginxNotFound) {
             m_header.SetServerState(ui::ServerState::Failed);
             m_header.SetRunErrorStopped(true);
@@ -15141,6 +15237,38 @@ void Window::HandleAsyncPhpLaunchComplete(LPARAM lParam) {
         m_header.SetDatabaseState(res->pmaListening ? ui::DatabaseState::Running : ui::DatabaseState::Failed);
         m_dbSettingsModal.SetCopiedFeedback(res->pmaListening ? L"phpMyAdmin Running" : L"phpMyAdmin Failed");
         UpdateDatabaseModalRuntimeStatus();
+        if (res->pmaListening) {
+            int pmaPort = res->pmaPort > 0 ? res->pmaPort : 8081;
+            if (!m_notificationsPanel.HasNotificationWithTitle(L"phpMyAdmin is up")) {
+                m_notificationsPanel.AddNotification(
+                    ui::NotificationLevel::Success,
+                    L"phpMyAdmin is up",
+                    L"Database server is running and ready.",
+                    { { L"Open Browser", L"open_pma_browser" }, { L"Settings", L"open_pma_settings" } },
+                    false, true);
+            }
+            PushNotification(
+                3,
+                L"phpMyAdmin is up",
+                L"Database server is running and ready.",
+                L"Open Browser",
+                [pmaPort]() {
+                    std::wstring url = L"http://127.0.0.1:" + std::to_wstring(pmaPort) + L"/";
+                    ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                },
+                L"Settings",
+                [this]() { DoOpenDatabaseSettings(ui::DatabaseModalTab::PhpMyAdmin); });
+        } else {
+            m_notificationsPanel.RemoveByTitle(L"phpMyAdmin is up");
+            PushNotification(
+                2,
+                L"phpMyAdmin failed to start",
+                L"Database server could not listen on the configured port.",
+                L"View Log",
+                [this]() { DoOpenDatabaseLog(); },
+                L"Settings",
+                [this]() { DoOpenDatabaseSettings(ui::DatabaseModalTab::PhpMyAdmin); });
+        }
     }
 
     if (res->hasPortConflict) {
@@ -16010,6 +16138,13 @@ bool Window::Create(HINSTANCE hInstance, int nCmdShow) {
                 RefreshDatabaseSchemaAsync();
             } else {
                 m_header.SetDatabaseState(ui::DatabaseState::Stopped);
+    m_notificationsPanel.RemoveByTitle(L"phpMyAdmin is up");
+    for (auto& c : m_notifications) {
+        if (c.title == L"phpMyAdmin is up" && !c.isClosing) {
+            c.isClosing = true;
+            c.closeProgress = 0.0f;
+        }
+    }
             }
             if (m_hwnd) InvalidateRect(m_hwnd, nullptr, FALSE);
         };
@@ -16576,6 +16711,16 @@ bool Window::Create(HINSTANCE hInstance, int nCmdShow) {
             m_notificationsPanel.Close();
             m_extensionsPanel.Open();
             AnimateRightSidebarOpen();
+        } else if (actionId == L"open_nginx_log") {
+            DoOpenServerLog();
+        } else if (actionId == L"open_server_settings") {
+            DoOpenServerSettings();
+        } else if (actionId == L"open_pma_browser") {
+            const std::wstring& pmaPortStr = m_dbSettingsModal.GetPmaWebPort();
+            std::wstring url = L"http://127.0.0.1:" + (pmaPortStr.empty() ? L"8081" : pmaPortStr) + L"/";
+            ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        } else if (actionId == L"open_pma_settings") {
+            DoOpenDatabaseSettings(ui::DatabaseModalTab::PhpMyAdmin);
         }
         InvalidateRect(m_hwnd, nullptr, FALSE);
     });
@@ -17979,34 +18124,15 @@ void Window::OnPaint() {
             }
         }
 
-        // Floating Tooltip on Hover
-        if (m_hoverLiveServerPill && !pActiveLiveServer->isStarting) {
+        // Floating Tooltip on Hover (animated + suppressed when popover/dropdown is open)
+        if (m_hoverLiveServerPill && !pActiveLiveServer->isStarting && !m_showDevServerPopover && !m_popupMenu.IsOpen()) {
             std::wstring targetUrl = !pActiveLiveServer->customUrl.empty()
                 ? pActiveLiveServer->customUrl
                 : (pActiveLiveServer->server ? pActiveLiveServer->server->GetLocalUrl(pActiveLiveServer->fileName) : (pActiveLiveServer->port > 0 ? (L"http://127.0.0.1:" + std::to_wstring(pActiveLiveServer->port)) : L""));
             std::wstring tip = pActiveLiveServer->hasError
                 ? L"Dev server encountered an error. Click to view terminal output."
                 : (!targetUrl.empty() ? (titleText + L" (Click to open " + targetUrl + L")") : titleText);
-            const float tipH = m_config.ScaleF(24.0f);
-            const float tipPadX = m_config.ScaleF(10.0f);
-            float textW = m_config.ScaleF(static_cast<float>(tip.length() * 6.5f + 14.0f));
-            float tipW = textW + tipPadX * 2.0f;
-            float tipX = cardX + (cardW - tipW) / 2.0f;
-            float tipY = cardY - tipH - m_config.ScaleF(6.0f);
-            if (tipX < 10.0f) tipX = 10.0f;
-            if (tipX + tipW > clientW - 10.0f) tipX = clientW - tipW - 10.0f;
-
-            D2D1_RECT_F rcTip = D2D1::RectF(tipX, tipY, tipX + tipW, tipY + tipH);
-            D2D1_ROUNDED_RECT rrcTip = D2D1::RoundedRect(rcTip, 4.0f, 4.0f);
-            m_pRenderTarget->FillRoundedRectangle(rrcTip, m_theme.brushTooltipBg.Get());
-            m_pRenderTarget->DrawRoundedRectangle(rrcTip, m_theme.brushTooltipBorder.Get(), 1.0f);
-            m_pRenderTarget->DrawText(
-                tip.c_str(),
-                static_cast<UINT32>(tip.length()),
-                m_theme.fontTooltip ? m_theme.fontTooltip.Get() : m_theme.fontHint.Get(),
-                rcTip,
-                m_theme.brushTooltipText ? m_theme.brushTooltipText.Get() : m_theme.brushTextPrimary.Get()
-            );
+            RenderFloatingTooltip(m_pRenderTarget.Get(), tip, m_liveServerPillBounds, clientW);
         }
     } else {
         m_liveServerPillBounds = {};
@@ -18024,7 +18150,7 @@ void Window::OnPaint() {
         m_rail.SetNotificationsBellConfig(m_notificationsPanel.IsBellVisible(),
                                           static_cast<int>(m_notificationsPanel.GetDockPos()),
                                           m_notificationsPanel.IsOpen(),
-                                          m_notificationsPanel.HasUnread());
+                                          m_notificationsPanel.HasUnread() || m_notificationsPanel.HasRunning() || !m_notifications.empty());
         m_rail.Render(m_pRenderTarget.Get(), m_theme, m_config, clientH - statusBarH, clientW);
     }
 
@@ -18036,7 +18162,9 @@ void Window::OnPaint() {
     // 4. Render Dark Frameless Title Header at Top (hidden in Zen Mode)
     m_header.SetExtensionsActive(m_extensionsPanel.IsOpen());
     m_header.SetNotificationsActive(m_notificationsPanel.IsOpen());
-    m_header.SetHasUnreadNotifications(m_notificationsPanel.HasUnread());
+    m_header.SetHasUnreadNotifications(m_notificationsPanel.HasUnread() || m_notificationsPanel.HasRunning() || !m_notifications.empty());
+    m_header.SetSuppressTooltips(m_popupMenu.IsOpen());
+    m_editor.SetSuppressTooltips(m_popupMenu.IsOpen());
     m_header.SetNotificationsDockPos(static_cast<int>(m_notificationsPanel.GetDockPos()));
     m_header.SetShowNotificationsBell(m_notificationsPanel.IsBellVisible());
     m_header.SetRightRailBottomY(clientH - statusBarH);
@@ -18341,6 +18469,9 @@ void Window::OnPaint() {
     }
     if (m_aboutModal.IsOpen()) {
         m_aboutModal.Render(m_pRenderTarget.Get(), m_theme, m_config, clientW, clientH);
+    }
+    if (m_confirmExitModalOpen) {
+        RenderConfirmExitModal(clientW, clientH);
     }
 
     // 10. Render Confirm Discard / Restore / Unsaved Settings Modal Overlay (on top of Settings modals)
@@ -19811,19 +19942,24 @@ void Window::RenderFloatingTooltip(ID2D1RenderTarget* pRT, const std::wstring& t
     if (tipX + tipW > clientW - m_config.ScaleF(8.0f)) tipX = clientW - tipW - m_config.ScaleF(8.0f);
 
     D2D1_RECT_F rcTip = D2D1::RectF(tipX, tipY, tipX + tipW, tipY + tipH);
+    m_statusTooltipAnim.lastRect = rcTip;
+    m_statusTooltipAnim.lastText = text;
+    if (!m_statusTooltipAnim.ShouldDraw()) return;
+
+    const float alpha = (std::clamp)(m_statusTooltipAnim.alpha, 0.0f, 1.0f);
     D2D1_ROUNDED_RECT rrc = D2D1::RoundedRect(rcTip, m_config.ScaleF(4.0f), m_config.ScaleF(4.0f));
 
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> bgBrush, borderBrush, textBrush;
     pRT->CreateSolidColorBrush(
-        m_theme.IsDarkMode() ? D2D1::ColorF(0.12f, 0.12f, 0.14f, 0.98f) : D2D1::ColorF(0.96f, 0.96f, 0.98f, 0.98f),
+        m_theme.IsDarkMode() ? D2D1::ColorF(0.12f, 0.12f, 0.14f, 0.98f * alpha) : D2D1::ColorF(0.96f, 0.96f, 0.98f, 0.98f * alpha),
         &bgBrush
     );
     pRT->CreateSolidColorBrush(
-        m_theme.IsDarkMode() ? D2D1::ColorF(0.28f, 0.28f, 0.32f, 1.0f) : D2D1::ColorF(0.80f, 0.80f, 0.84f, 1.0f),
+        m_theme.IsDarkMode() ? D2D1::ColorF(0.28f, 0.28f, 0.32f, alpha) : D2D1::ColorF(0.80f, 0.80f, 0.84f, alpha),
         &borderBrush
     );
     pRT->CreateSolidColorBrush(
-        m_theme.IsDarkMode() ? D2D1::ColorF(0.92f, 0.93f, 0.95f, 1.0f) : D2D1::ColorF(0.12f, 0.12f, 0.14f, 1.0f),
+        m_theme.IsDarkMode() ? D2D1::ColorF(0.92f, 0.93f, 0.95f, alpha) : D2D1::ColorF(0.12f, 0.12f, 0.14f, alpha),
         &textBrush
     );
 
@@ -20090,6 +20226,31 @@ void Window::RenderStatusBarImpl(ID2D1RenderTarget* pRT, float clientW, float cl
         pRT->PushAxisAlignedClip(rcText, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         pRT->DrawText(text.c_str(), static_cast<UINT32>(text.length()), pFmt, rcText, brush);
         pRT->PopAxisAlignedClip();
+    };
+
+    auto drawCenteredPillText = [&](const std::wstring& text, const D2D1_RECT_F& rcPill, ID2D1Brush* brush) {
+        if (text.empty() || !pFmt || !brush || rcPill.right <= rcPill.left + 1.0f) return;
+        const float boxW = rcPill.right - rcPill.left;
+        const float boxH = rcPill.bottom - rcPill.top;
+        if (m_theme.dwriteFactory) {
+            Microsoft::WRL::ComPtr<IDWriteTextLayout> pLayout;
+            if (SUCCEEDED(m_theme.dwriteFactory->CreateTextLayout(
+                    text.c_str(), static_cast<UINT32>(text.length()), pFmt, boxW, boxH, &pLayout)) && pLayout) {
+                pLayout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                pLayout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                pLayout->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                float dx = 0.0f;
+                float dy = 0.0f;
+                DWRITE_OVERHANG_METRICS oh{};
+                if (SUCCEEDED(pLayout->GetOverhangMetrics(&oh))) {
+                    dx = (oh.left - oh.right) * 0.5f;
+                    dy = (oh.top - oh.bottom) * 0.5f;
+                }
+                pRT->DrawTextLayout(D2D1::Point2F(rcPill.left + dx, rcPill.top + dy), pLayout.Get(), brush);
+                return;
+            }
+        }
+        pRT->DrawText(text.c_str(), static_cast<UINT32>(text.length()), pFmt, rcPill, brush);
     };
 
     // 1.5. Far-Left Remote Window Indicator Pill (`><` or `>< SSH: host`)
@@ -20374,9 +20535,7 @@ void Window::RenderStatusBarImpl(ID2D1RenderTarget* pRT, float clientW, float cl
             ID2D1Brush* maskTextBrush = m_config.enablePrivacyMask
                 ? (m_theme.brushTextWhite ? static_cast<ID2D1Brush*>(m_theme.brushTextWhite.Get()) : static_cast<ID2D1Brush*>(textBrush))
                 : static_cast<ID2D1Brush*>(textBrush);
-            if (pFmt && maskTextBrush) {
-                pRT->DrawText(maskText.c_str(), static_cast<UINT32>(maskText.length()), pFmt, m_rcStatusBarPrivacyMask, maskTextBrush);
-            }
+            drawCenteredPillText(maskText, m_rcStatusBarPrivacyMask, maskTextBrush);
             curRightX -= pillGap;
         }
     }
@@ -20417,9 +20576,7 @@ void Window::RenderStatusBarImpl(ID2D1RenderTarget* pRT, float clientW, float cl
                 ID2D1Brush* viewTextBrush = isStructuredActive
                     ? (m_theme.brushTextWhite ? static_cast<ID2D1Brush*>(m_theme.brushTextWhite.Get()) : static_cast<ID2D1Brush*>(textBrush))
                     : static_cast<ID2D1Brush*>(textBrush);
-                if (pFmt && viewTextBrush) {
-                    pRT->DrawText(viewText.c_str(), static_cast<UINT32>(viewText.length()), pFmt, m_rcStatusBarStructuredView, viewTextBrush);
-                }
+                drawCenteredPillText(viewText, m_rcStatusBarStructuredView, viewTextBrush);
                 curRightX -= pillGap;
             }
         }
@@ -20820,7 +20977,33 @@ void Window::RenderStatusBarImpl(ID2D1RenderTarget* pRT, float clientW, float cl
         }
     }
 
-    // 4. Floating Tooltips on Hover (User requirement Image 1: "THERE SHOULD BE TOOLN TIP HWEN HOVERED")
+    // 4. Floating Tooltips on Hover (animated fade-in/out matching TitleHeader & ActivityRail)
+    int statusTipId = -1;
+    if (!m_popupMenu.IsOpen() && !m_showDevServerPopover) {
+        if (m_hoverLiveServerPill) statusTipId = 15;
+        else if (hoveredPluginItem && !hoveredPluginItem->tooltip.empty()) statusTipId = 1;
+        else if (m_isHoveredStatusBarRemote && m_rcStatusBarRemote.right > m_rcStatusBarRemote.left) statusTipId = 2;
+        else if (m_isHoveredStatusBarGraphView) statusTipId = 3;
+        else if (m_isHoveredStatusBarVenvTag && !displayText.empty()) statusTipId = 4;
+        else if (m_isHoveredStatusBarGitBranch) statusTipId = 5;
+        else if (m_isHoveredStatusBarProblems && m_rcStatusBarProblems.right > m_rcStatusBarProblems.left) statusTipId = 6;
+        else if (m_isHoveredStatusBarCommentAnnots && !m_statusCommentTooltip.empty() && m_rcStatusBarCommentAnnots.right > m_rcStatusBarCommentAnnots.left) statusTipId = 7;
+        else if (m_hasHoveredGutterComment) statusTipId = 8;
+        else if (m_isHoveredStatusBarGitUser) statusTipId = 9;
+        else if (m_isHoveredStatusBarLnCol && hasActiveDoc) statusTipId = 10;
+        else if (m_isHoveredStatusBarSpaces && hasActiveDoc) statusTipId = 11;
+        else if (m_isHoveredStatusBarPrivacyMask) statusTipId = 12;
+        else if (m_isHoveredStatusBarStructuredView) statusTipId = 13;
+        else if (m_isHoveredStatusBarEncoding && hasActiveDoc) statusTipId = 14;
+    } else {
+        m_statusTooltipAnim.Reset();
+    }
+    m_statusTooltipAnim.SetTarget(statusTipId);
+    if (m_statusTooltipAnim.NeedsTimer() && !m_animTimerActive) {
+        m_animTimerActive = true;
+        SetTimer(m_hwnd, m_animTimerId, 16, nullptr);
+    }
+
     if (hoveredPluginItem && !hoveredPluginItem->tooltip.empty()) {
         RenderFloatingTooltip(pRT, hoveredPluginItem->tooltip, hoveredPluginItem->bounds, clientW);
     } else if (m_isHoveredStatusBarRemote && m_rcStatusBarRemote.right > m_rcStatusBarRemote.left) {
@@ -21204,6 +21387,18 @@ void Window::HandleMouseMove(POINT clientPt, WPARAM wParam) {
             }
             return;
         }
+        if (m_confirmExitModalOpen) {
+            int hov = 0;
+            if (PtInRectF(clientPt, m_rcConfirmExitClose)) hov = 1;
+            else if (PtInRectF(clientPt, m_rcConfirmExitCheck)) hov = 2;
+            else if (PtInRectF(clientPt, m_rcConfirmExitOk)) hov = 3;
+            else if (PtInRectF(clientPt, m_rcConfirmExitCancel)) hov = 4;
+            if (hov != m_confirmExitHovered) {
+                m_confirmExitHovered = hov;
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+            }
+            return;
+        }
 
         if (m_drawer.HasTooManyChangesToast()) {
             POINT pt = { clientPt.x, clientPt.y };
@@ -21442,6 +21637,34 @@ void Window::HandleMouseMove(POINT clientPt, WPARAM wParam) {
     }
 
     bool topDropdownHit = false;
+    if (!m_activeFloatingWindow && !m_notifications.empty()) {
+        uint64_t hovId = 0;
+        int hovZone = 0;
+        for (const auto& n : m_notifications) {
+            if (!PtInRectF(clientPt, n.cardBounds)) continue;
+            hovId = n.id;
+            if (PtInRectF(clientPt, n.closeBounds)) hovZone = 1;
+            else if (PtInRectF(clientPt, n.action1Bounds)) hovZone = 2;
+            else if (PtInRectF(clientPt, n.action2Bounds)) hovZone = 3;
+            else if (PtInRectF(clientPt, n.moreBounds)) hovZone = 4;
+            break;
+        }
+        if (hovId != 0) {
+            m_hoverDwellPending = false;
+            m_lspHoverGen.fetch_add(1);
+            if (hovId != m_hoveredNotifId || hovZone != m_hoveredNotifZone) {
+                m_hoveredNotifId = hovId;
+                m_hoveredNotifZone = hovZone;
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+            }
+            return;
+        }
+        if (m_hoveredNotifId != 0 || m_hoveredNotifZone != 0) {
+            m_hoveredNotifId = 0;
+            m_hoveredNotifZone = 0;
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+        }
+    }
     if (m_popupMenu.IsOpen()) {
         RECT rc;
         GetClientRect(m_hwnd, &rc);
@@ -22587,7 +22810,9 @@ void Window::HandleMouseMove(POINT clientPt, WPARAM wParam) {
             needRepaint = true;
         }
     }
-    if (m_header.NeedsTooltipTimer() || m_rail.NeedsTooltipTimer() || m_editor.NeedsTooltipTimer()) {
+    if ((m_header.NeedsTooltipTimer() || m_rail.NeedsTooltipTimer() || m_editor.NeedsTooltipTimer() ||
+         m_statusTooltipAnim.NeedsTimer() || m_drawer.NeedsGitTooltipTimer()) && !m_animTimerActive) {
+        m_animTimerActive = true;
         SetTimer(m_hwnd, m_animTimerId, 16, nullptr);
     }
 
@@ -22958,7 +23183,7 @@ bool Window::HandlePopupMenuClick(POINT clientPt) {
                         break;
                     case ui::MenuActionId::CloseWindow:
                     case ui::MenuActionId::Exit:
-                        DestroyWindow(m_hwnd);
+                        PostMessageW(m_hwnd, WM_CLOSE, 0, 0);
                         return true;
 
                     // View Menu Actions (Images 2, 3, 4)
@@ -24173,11 +24398,12 @@ bool Window::HandlePopupMenuClick(POINT clientPt) {
             auto activeMenu = m_header.GetActiveMenu();
             const bool wasMoreToggle = (m_rail.HitTest(clientPt) == ui::RailTabId::MoreActions);
             const bool wasRunTargetToggle = m_header.HitTestRunTarget(clientPt);
+            const bool wasSettingsToggle = m_header.HitTestSettings(clientPt);
             m_popupMenu.Close();
             m_popupMenuOwnerHwnd = nullptr;
             m_header.SetActiveMenu(ui::HeaderMenuId::None);
             InvalidateRect(m_hwnd, nullptr, FALSE);
-            return (wasMoreToggle || wasRunTargetToggle);
+            return (wasMoreToggle || wasRunTargetToggle || wasSettingsToggle);
         }
     return false;
 }
@@ -24627,6 +24853,13 @@ void Window::HandleLButtonDown(POINT clientPt) {
                 StartMysqlServer();
                 if (m_portConflictModal.isOpen) {
                     m_header.SetDatabaseState(ui::DatabaseState::Stopped);
+    m_notificationsPanel.RemoveByTitle(L"phpMyAdmin is up");
+    for (auto& c : m_notifications) {
+        if (c.title == L"phpMyAdmin is up" && !c.isClosing) {
+            c.isClosing = true;
+            c.closeProgress = 0.0f;
+        }
+    }
                     InvalidateRect(m_hwnd, nullptr, FALSE);
                     return;
                 }
@@ -24709,6 +24942,34 @@ void Window::HandleLButtonDown(POINT clientPt) {
         InvalidateRect(m_hwnd, nullptr, FALSE);
         return;
     }
+    if (m_confirmExitModalOpen) {
+        if (PtInRectF(clientPt, m_rcConfirmExitCheck)) {
+            m_confirmExitDontAsk = !m_confirmExitDontAsk;
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+            return;
+        }
+        if (PtInRectF(clientPt, m_rcConfirmExitOk)) {
+            if (m_confirmExitDontAsk) {
+                m_config.confirmBeforeExit = false;
+                SaveSessionStateNow();
+            }
+            m_confirmExitApproved = true;
+            m_confirmExitModalOpen = false;
+            FLASHWINFO fwStop{ sizeof(FLASHWINFO), m_hwnd, FLASHW_STOP, 0, 0 };
+            FlashWindowEx(&fwStop);
+            PostMessageW(m_hwnd, WM_CLOSE, 0, 0);
+            return;
+        }
+        if (PtInRectF(clientPt, m_rcConfirmExitClose) || PtInRectF(clientPt, m_rcConfirmExitCancel) || !PtInRectF(clientPt, m_rcConfirmExitCard)) {
+            m_confirmExitModalOpen = false;
+            m_confirmExitHovered = 0;
+            FLASHWINFO fwStop{ sizeof(FLASHWINFO), m_hwnd, FLASHW_STOP, 0, 0 };
+            FlashWindowEx(&fwStop);
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+            return;
+        }
+        return;
+    }
     if (m_drawer.HasTooManyChangesToast()) {
         POINT pt = { clientPt.x, clientPt.y };
         if (m_drawer.HandleToastMouseDown(pt)) {
@@ -24761,6 +25022,20 @@ void Window::HandleLButtonDown(POINT clientPt) {
             }
             m_liveServerPillBounds = {};
             m_liveServerCloseBounds = {};
+            StopPhpServer();
+            StopNginxServer();
+            StopPmaServer();
+            m_header.SetServerState(ui::ServerState::Stopped);
+            m_header.SetDatabaseState(ui::DatabaseState::Stopped);
+    m_notificationsPanel.RemoveByTitle(L"phpMyAdmin is up");
+    for (auto& c : m_notifications) {
+        if (c.title == L"phpMyAdmin is up" && !c.isClosing) {
+            c.isClosing = true;
+            c.closeProgress = 0.0f;
+        }
+    }
+            m_header.SetServerLogOpened(false);
+            m_header.SetDatabaseLogOpened(false);
             UpdateExecutionButtonStates();
             InvalidateRect(m_hwnd, nullptr, FALSE);
             return;
@@ -25174,7 +25449,7 @@ void Window::HandleLButtonDown(POINT clientPt) {
     auto captionHit = m_header.HitTestCaptionButton(clientPt);
     if (captionHit != ui::CaptionButtonType::None) {
         if (captionHit == ui::CaptionButtonType::Close) {
-            DestroyWindow(m_hwnd);
+            PostMessageW(m_hwnd, WM_CLOSE, 0, 0);
             return;
         }
         if (captionHit == ui::CaptionButtonType::Maximize) {
@@ -25398,7 +25673,7 @@ void Window::HandleLButtonDown(POINT clientPt) {
         float cW = static_cast<float>(crc.right - crc.left);
         float cH = static_cast<float>(crc.bottom - crc.top);
         D2D1_RECT_F rcSet = m_header.GetSettingsBounds();
-        m_popupMenu.OpenHeaderSettingsMenu(rcSet.right, rcSet.bottom + 2.0f, m_config,
+        m_popupMenu.OpenHeaderSettingsMenu((rcSet.left + rcSet.right) * 0.5f, rcSet.bottom + 2.0f, m_config,
                                            m_header.IsSplitEditorEnabled(), cW, cH);
         m_popupMenuOwnerHwnd = m_hwnd.load();
         InvalidateRect(m_hwnd, nullptr, FALSE);
@@ -28563,6 +28838,17 @@ void Window::HandleRButtonDown(POINT clientPt) {
     float drawerW = m_config.ScaleF(static_cast<float>(m_config.drawerWidth)) * m_drawerAnimProgress;
     float headerH = EffectiveHeaderHeight();
 
+    if (!m_activeFloatingWindow && m_header.HitTestDatabase(clientPt)) {
+        m_header.ToggleDatabaseDropdown();
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+        return;
+    }
+    if (!m_activeFloatingWindow && m_header.HitTestServer(clientPt)) {
+        m_header.ToggleServerDropdown();
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+        return;
+    }
+
     // 1. Right-click inside Drawer Explorer (main window only)
     if (!m_activeFloatingWindow && IsPointInPrimaryDrawer(clientPt, clientW, headerH)) {
         int hitIdx = m_drawer.HitTest(ToDrawerSpace(clientPt), m_config);
@@ -28878,6 +29164,12 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                         return TRUE;
                     }
                     SetCursor(LoadCursor(nullptr, IDC_ARROW));
+                    return TRUE;
+                }
+                if (m_confirmExitModalOpen) {
+                    bool hand = PtInRectF(pt, m_rcConfirmExitClose) || PtInRectF(pt, m_rcConfirmExitCheck) ||
+                                PtInRectF(pt, m_rcConfirmExitOk) || PtInRectF(pt, m_rcConfirmExitCancel);
+                    SetCursor(LoadCursor(nullptr, hand ? IDC_HAND : IDC_ARROW));
                     return TRUE;
                 }
                 for (const auto& n : m_notifications) {
@@ -29337,6 +29629,26 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                     return TRUE;
                 }
 
+                if (!m_activeFloatingWindow && IsBottomLogcatVisible() && PtInRectF(pt, m_rcLogcatPanel)) {
+                    if (PtInRectF(pt, m_rcLogcatResizeBorder)) {
+                        SetCursor(LoadCursor(nullptr, IDC_SIZENS));
+                        return TRUE;
+                    }
+                    if (PtInRectF(pt, m_rcLogcatFilterBox)) {
+                        SetCursor(LoadCursor(nullptr, IDC_IBEAM));
+                        return TRUE;
+                    }
+                    bool overClickable = PtInRectF(pt, m_rcLogcatCloseBtn) ||
+                                         PtInRectF(pt, m_rcLogcatClearBtn) ||
+                                         PtInRectF(pt, m_rcLogcatAutoScrollBtn) ||
+                                         PtInRectF(pt, m_rcLogcatCatChip);
+                    for (int i = 0; i < 4 && !overClickable; ++i) {
+                        if (PtInRectF(pt, m_rcLogcatLvlChips[i])) overClickable = true;
+                    }
+                    SetCursor(LoadCursor(nullptr, overClickable ? IDC_HAND : IDC_ARROW));
+                    return TRUE;
+                }
+
                 if (!m_activeFloatingWindow && IsBottomProblemsVisible() && PtInRectF(pt, m_rcProblemsPanel)) {
                     if (PtInRectF(pt, m_rcProblemsResizeBorder)) {
                         SetCursor(LoadCursor(nullptr, IDC_SIZENS));
@@ -29377,7 +29689,7 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                 bool isTermCursorInactive = (m_terminal.GetDockPosition() == 1 && FindVisibleTerminalEditorGroup() < 0);
                 if (!m_activeFloatingWindow && m_terminal.GetDockPosition() != 3 &&
                     m_terminal.IsOpen() && !isTermClosingCursor && !isTermCursorInactive &&
-                    !(IsBottomProblemsVisible() && m_terminal.GetDockPosition() == 0) &&
+                    !((IsBottomProblemsVisible() || IsBottomRemoteVisible() || IsBottomLogcatVisible()) && m_terminal.GetDockPosition() == 0) &&
                     m_terminal.HitTest(pt)) {
                     if (m_terminal.HitTestMenuArea(pt)) {
                         SetCursor(LoadCursor(nullptr, IDC_HAND));
@@ -31208,6 +31520,25 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                         m_aboutModal.Close();
                         InvalidateRect(m_hwnd, nullptr, FALSE);
                         return 0;
+                    }
+                    return 0;
+                }
+                if (m_confirmExitModalOpen) {
+                    if (wParam == VK_ESCAPE) {
+                        m_confirmExitModalOpen = false;
+                        FLASHWINFO fwStop{ sizeof(FLASHWINFO), m_hwnd, FLASHW_STOP, 0, 0 };
+                        FlashWindowEx(&fwStop);
+                        InvalidateRect(m_hwnd, nullptr, FALSE);
+                    } else if (wParam == VK_RETURN) {
+                        if (m_confirmExitDontAsk) {
+                            m_config.confirmBeforeExit = false;
+                            SaveSessionStateNow();
+                        }
+                        m_confirmExitApproved = true;
+                        m_confirmExitModalOpen = false;
+                        FLASHWINFO fwStop{ sizeof(FLASHWINFO), m_hwnd, FLASHW_STOP, 0, 0 };
+                        FlashWindowEx(&fwStop);
+                        PostMessageW(m_hwnd, WM_CLOSE, 0, 0);
                     }
                     return 0;
                 }
@@ -33734,6 +34065,7 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                     m_rail.SetGitLoading(false);
                 }
             } else if (wParam == m_animTimerId) {
+                m_animTimerActive = true;
                 static ULONGLONG s_lastPanelAnimUs = 0;
                 LARGE_INTEGER qpcFreq{}, qpcNow{};
                 QueryPerformanceFrequency(&qpcFreq);
@@ -33984,14 +34316,17 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                     keepAnimating = true;
                 }
 
+                bool keepTooltipTimer = false;
                 {
                     const ULONGLONG nowTipMs = GetTickCount64();
                     if (m_header.UpdateTooltipAnim(nowTipMs)) { keepAnimating = true; needAnimRepaint = true; }
                     if (m_rail.UpdateTooltipAnim(nowTipMs)) { keepAnimating = true; needAnimRepaint = true; }
                     if (m_editor.UpdateTooltipAnim(nowTipMs)) { keepAnimating = true; needAnimRepaint = true; }
-                    if (m_header.NeedsTooltipTimer() || m_rail.NeedsTooltipTimer() || m_editor.NeedsTooltipTimer()) {
-                        keepAnimating = true;
-                    }
+                    if (m_statusTooltipAnim.Update(nowTipMs)) { keepAnimating = true; needAnimRepaint = true; }
+                    if (m_drawer.UpdateGitTooltipAnim(nowTipMs)) { keepAnimating = true; needAnimRepaint = true; }
+                    keepTooltipTimer = (m_header.NeedsTooltipTimer() || m_rail.NeedsTooltipTimer() ||
+                                        m_editor.NeedsTooltipTimer() || m_statusTooltipAnim.NeedsTimer() ||
+                                        m_drawer.NeedsGitTooltipTimer());
                 }
                 if (!m_notifications.empty()) {
                     bool anyNotifRemoved = false;
@@ -34020,12 +34355,29 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                     if (anyNotifRemoved) needAnimRepaint = true;
                 }
 
-                if (!keepAnimating && !m_isDrawerAnimating && !m_isTerminalAnimating && !m_isTermFullScreenAnimating && !m_isRightSidebarAnimating && !m_isRemoteAnimating && !m_isLogcatAnimating) {
+                if (!keepAnimating && !keepTooltipTimer && !m_isDrawerAnimating && !m_isTerminalAnimating && !m_isTermFullScreenAnimating && !m_isRightSidebarAnimating && !m_isRemoteAnimating && !m_isLogcatAnimating) {
                     s_lastPanelAnimUs = 0;
+                    m_animTimerActive = false;
                     KillTimer(m_hwnd, m_animTimerId);
                 }
                 if (needAnimRepaint || keepAnimating) {
                     InvalidateRect(m_hwnd, nullptr, FALSE);
+                }
+            } else if (wParam == m_notifAutoDismissTimerId) {
+                if (m_notifications.empty()) {
+                    KillTimer(m_hwnd, m_notifAutoDismissTimerId);
+                } else {
+                    static ULONGLONG s_lastAutoDismissMs = 0;
+                    const ULONGLONG nowMs = GetTickCount64();
+                    if (s_lastAutoDismissMs == 0 || (nowMs - s_lastAutoDismissMs) >= 900ULL) {
+                        for (const auto& n : m_notifications) {
+                            if (!n.isClosing && m_hoveredNotifId != n.id && (nowMs - n.createdAtMs) >= 5000ULL) {
+                                s_lastAutoDismissMs = nowMs;
+                                DismissNotification(n.id);
+                                break;
+                            }
+                        }
+                    }
                 }
             } else if (wParam == m_scrollTimerId) {
                 LARGE_INTEGER qpcFreq{}, qpcNow{};
@@ -35052,6 +35404,20 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
         }
 
         case WM_CLOSE: {
+            if (m_config.confirmBeforeExit && !m_confirmExitApproved) {
+                m_confirmExitModalOpen = true;
+                m_confirmExitDontAsk = false;
+                m_confirmExitHovered = 0;
+                FLASHWINFO fw{};
+                fw.cbSize = sizeof(FLASHWINFO);
+                fw.hwnd = m_hwnd;
+                fw.dwFlags = FLASHW_ALL | FLASHW_TIMERNOFG;
+                fw.uCount = 3;
+                fw.dwTimeout = 0;
+                FlashWindowEx(&fw);
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+                return 0;
+            }
             if (ShouldAutoSaveOnWindowChange()) {
                 FlushPendingAutoSaves();
             }
@@ -39367,6 +39733,10 @@ void Window::ToggleProblemsPanel(bool forceOpen) {
         return;
     }
     if (forceOpen || !IsBottomProblemsVisible()) {
+        if (m_terminal.GetDockPosition() == 0 && m_terminal.IsOpen()) {
+            m_terminal.Close();
+        }
+        m_terminalAnimProgress = 0.0f; m_targetTerminalProgress = 0.0f; m_isTerminalAnimating = false;
         m_bottomRemoteActive = false;
         m_remoteAnimProgress = 0.0f; m_targetRemoteProgress = 0.0f; m_isRemoteAnimating = false;
         m_bottomLogcatActive = false;
@@ -39461,6 +39831,10 @@ void Window::ToggleBottomRemotePanel(bool forceOpen) {
         }
         return;
     }
+    if (m_terminal.GetDockPosition() == 0 && m_terminal.IsOpen()) {
+        m_terminal.Close();
+    }
+    m_terminalAnimProgress = 0.0f; m_targetTerminalProgress = 0.0f; m_isTerminalAnimating = false;
     m_bottomProblemsActive = false;
     m_bottomLogcatActive = false;
     m_logcatAnimProgress = 0.0f; m_targetLogcatProgress = 0.0f; m_isLogcatAnimating = false;
@@ -39473,6 +39847,7 @@ void Window::ToggleBottomRemotePanel(bool forceOpen) {
     SyncRemoteModalTargetCache();
     if (m_hwnd) {
         SetTimer(m_hwnd, m_animTimerId, 16, nullptr);
+        SetTimer(m_hwnd, m_notifAutoDismissTimerId, 400, nullptr);
         InvalidateRect(m_hwnd, nullptr, FALSE);
     }
 }
@@ -39916,6 +40291,10 @@ void Window::ToggleBottomLogcatPanel(bool forceOpen) {
         }
         return;
     }
+    if (m_terminal.GetDockPosition() == 0 && m_terminal.IsOpen()) {
+        m_terminal.Close();
+    }
+    m_terminalAnimProgress = 0.0f; m_targetTerminalProgress = 0.0f; m_isTerminalAnimating = false;
     m_bottomProblemsActive = false;
     m_bottomRemoteActive = false;
     m_remoteAnimProgress = 0.0f; m_targetRemoteProgress = 0.0f; m_isRemoteAnimating = false;
@@ -39926,6 +40305,7 @@ void Window::ToggleBottomLogcatPanel(bool forceOpen) {
     m_isTerminalFocused = false;
     if (m_hwnd) {
         SetTimer(m_hwnd, m_animTimerId, 16, nullptr);
+        SetTimer(m_hwnd, m_notifAutoDismissTimerId, 400, nullptr);
         InvalidateRect(m_hwnd, nullptr, FALSE);
     }
 }
@@ -40318,6 +40698,169 @@ bool Window::HandleBottomLogcatKeyDown(WPARAM vk) {
 // Lower-Right Notification Toast Cards (Image 11)
 // =============================================================================
 
+void Window::RenderConfirmExitModal(float clientW, float clientH) {
+    if (!m_pRenderTarget || !m_confirmExitModalOpen) return;
+    ID2D1RenderTarget* pRT = m_pRenderTarget.Get();
+    const bool dark = m_theme.IsDarkMode();
+
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> backdropBr, shadowBr, cardBg, cardBdr, blueCircle, whiteBr, textPrimary, textMuted, chkBdr, chkBg, exitBg, exitBdr, btnBg, btnHoverBg, btnBdr;
+    pRT->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, dark ? 0.48f : 0.25f), &backdropBr);
+    pRT->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, dark ? 0.45f : 0.16f), &shadowBr);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.169f, 0.176f, 0.188f, 1.0f) : D2D1::ColorF(0.99f, 0.99f, 1.0f, 1.0f), &cardBg);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.285f, 0.298f, 0.325f, 1.0f) : D2D1::ColorF(0.78f, 0.81f, 0.88f, 1.0f), &cardBdr);
+    pRT->CreateSolidColorBrush(D2D1::ColorF(0.30f, 0.55f, 0.98f, 1.0f), &blueCircle);
+    pRT->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), &whiteBr);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.92f, 0.93f, 0.96f, 1.0f) : D2D1::ColorF(0.10f, 0.12f, 0.15f, 1.0f), &textPrimary);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.75f, 0.77f, 0.82f, 1.0f) : D2D1::ColorF(0.35f, 0.38f, 0.44f, 1.0f), &textMuted);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.45f, 0.47f, 0.52f, 1.0f) : D2D1::ColorF(0.65f, 0.68f, 0.75f, 1.0f), &chkBdr);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.21f, 0.22f, 0.24f, 1.0f) : D2D1::ColorF(0.95f, 0.96f, 0.98f, 1.0f), &chkBg);
+    pRT->CreateSolidColorBrush(m_confirmExitHovered == 3 ? D2D1::ColorF(0.26f, 0.52f, 0.98f, 1.0f) : D2D1::ColorF(0.21f, 0.45f, 0.94f, 1.0f), &exitBg);
+    pRT->CreateSolidColorBrush(D2D1::ColorF(0.42f, 0.65f, 1.0f, 1.0f), &exitBdr);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.20f, 0.21f, 0.23f, 1.0f) : D2D1::ColorF(0.94f, 0.95f, 0.97f, 1.0f), &btnBg);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.26f, 0.27f, 0.30f, 1.0f) : D2D1::ColorF(0.88f, 0.90f, 0.94f, 1.0f), &btnHoverBg);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.32f, 0.33f, 0.36f, 1.0f) : D2D1::ColorF(0.75f, 0.78f, 0.84f, 1.0f), &btnBdr);
+
+    if (backdropBr) pRT->FillRectangle(D2D1::RectF(0.0f, 0.0f, clientW, clientH), backdropBr.Get());
+
+    const float cardW = m_config.ScaleF(374.0f);
+    const float cardH = m_config.ScaleF(178.0f);
+    const float cardX = (clientW - cardW) * 0.5f;
+    const float cardY = (clientH - cardH) * 0.5f;
+    m_rcConfirmExitCard = D2D1::RectF(cardX, cardY, cardX + cardW, cardY + cardH);
+
+    const float r = m_config.ScaleF(10.0f);
+    if (shadowBr) {
+        D2D1_RECT_F rcSh = D2D1::RectF(cardX + 2.0f, cardY + 6.0f, cardX + cardW + 2.0f, cardY + cardH + 10.0f);
+        pRT->FillRoundedRectangle(D2D1::RoundedRect(rcSh, r, r), shadowBr.Get());
+    }
+    D2D1_ROUNDED_RECT rrcCard = D2D1::RoundedRect(m_rcConfirmExitCard, r, r);
+    if (cardBg) pRT->FillRoundedRectangle(rrcCard, cardBg.Get());
+    if (cardBdr) pRT->DrawRoundedRectangle(rrcCard, cardBdr.Get(), 1.0f);
+
+    // Top-right close 'X'
+    const float closeSz = m_config.ScaleF(22.0f);
+    m_rcConfirmExitClose = D2D1::RectF(cardX + cardW - closeSz - m_config.ScaleF(10.0f), cardY + m_config.ScaleF(10.0f),
+                                      cardX + cardW - m_config.ScaleF(10.0f), cardY + m_config.ScaleF(10.0f) + closeSz);
+    if (m_confirmExitHovered == 1 && btnHoverBg) {
+        pRT->FillRoundedRectangle(D2D1::RoundedRect(m_rcConfirmExitClose, m_config.ScaleF(4.0f), m_config.ScaleF(4.0f)), btnHoverBg.Get());
+    }
+    {
+        float cx = (m_rcConfirmExitClose.left + m_rcConfirmExitClose.right) * 0.5f;
+        float cy = (m_rcConfirmExitClose.top + m_rcConfirmExitClose.bottom) * 0.5f;
+        float d = m_config.ScaleF(4.2f);
+        ID2D1Brush* xBr = (m_confirmExitHovered == 1) ? textPrimary.Get() : textMuted.Get();
+        if (xBr) {
+            pRT->DrawLine(D2D1::Point2F(cx - d, cy - d), D2D1::Point2F(cx + d, cy + d), xBr, 1.3f);
+            pRT->DrawLine(D2D1::Point2F(cx + d, cy - d), D2D1::Point2F(cx - d, cy + d), xBr, 1.3f);
+        }
+    }
+
+    IDWriteTextFormat* uiFmt = m_theme.fontMenuItem ? m_theme.fontMenuItem.Get() : m_theme.fontBody.Get();
+    IDWriteTextFormat* titleFmt = m_theme.fontButtonCenter ? m_theme.fontButtonCenter.Get() : uiFmt;
+
+    // Blue '?' circle on left
+    const float icoR = m_config.ScaleF(12.5f);
+    const float icoCx = cardX + m_config.ScaleF(34.0f);
+    const float icoCy = cardY + m_config.ScaleF(36.0f);
+    if (blueCircle) pRT->FillEllipse(D2D1::Ellipse(D2D1::Point2F(icoCx, icoCy), icoR, icoR), blueCircle.Get());
+    if (titleFmt && whiteBr) {
+        DWRITE_TEXT_ALIGNMENT pa = titleFmt->GetTextAlignment();
+        DWRITE_PARAGRAPH_ALIGNMENT ppa = titleFmt->GetParagraphAlignment();
+        titleFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        titleFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        pRT->DrawText(L"?", 1, titleFmt, D2D1::RectF(icoCx - icoR, icoCy - icoR, icoCx + icoR, icoCy + icoR), whiteBr.Get());
+        titleFmt->SetTextAlignment(pa);
+        titleFmt->SetParagraphAlignment(ppa);
+    }
+
+    const float textLeft = cardX + m_config.ScaleF(60.0f);
+    const float textRight = cardX + cardW - m_config.ScaleF(34.0f);
+    if (titleFmt && textPrimary) {
+        DWRITE_TEXT_ALIGNMENT pa = titleFmt->GetTextAlignment();
+        DWRITE_PARAGRAPH_ALIGNMENT ppa = titleFmt->GetParagraphAlignment();
+        titleFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        titleFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        pRT->DrawText(L"Confirm Exit", 12, titleFmt,
+                      D2D1::RectF(textLeft, cardY + m_config.ScaleF(24.0f), textRight, cardY + m_config.ScaleF(48.0f)),
+                      textPrimary.Get());
+        titleFmt->SetTextAlignment(pa);
+        titleFmt->SetParagraphAlignment(ppa);
+    }
+    if (uiFmt && textMuted) {
+        DWRITE_TEXT_ALIGNMENT pa = uiFmt->GetTextAlignment();
+        DWRITE_PARAGRAPH_ALIGNMENT ppa = uiFmt->GetParagraphAlignment();
+        uiFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        uiFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        pRT->DrawText(L"Are you sure you want to exit?", 30, uiFmt,
+                      D2D1::RectF(textLeft, cardY + m_config.ScaleF(54.0f), textRight, cardY + m_config.ScaleF(76.0f)),
+                      textMuted.Get());
+        uiFmt->SetTextAlignment(pa);
+        uiFmt->SetParagraphAlignment(ppa);
+    }
+
+    // "Don't ask again" checkbox
+    const float chkSz = m_config.ScaleF(16.0f);
+    const float chkY = cardY + m_config.ScaleF(88.0f);
+    m_rcConfirmExitCheck = D2D1::RectF(textLeft, chkY - m_config.ScaleF(2.0f), textLeft + m_config.ScaleF(140.0f), chkY + chkSz + m_config.ScaleF(2.0f));
+    D2D1_RECT_F rcBox = D2D1::RectF(textLeft, chkY, textLeft + chkSz, chkY + chkSz);
+    D2D1_ROUNDED_RECT rrcBox = D2D1::RoundedRect(rcBox, m_config.ScaleF(3.5f), m_config.ScaleF(3.5f));
+    if (m_confirmExitDontAsk && blueCircle) {
+        pRT->FillRoundedRectangle(rrcBox, blueCircle.Get());
+        if (whiteBr) {
+            pRT->DrawLine(D2D1::Point2F(rcBox.left + chkSz * 0.22f, rcBox.top + chkSz * 0.54f),
+                          D2D1::Point2F(rcBox.left + chkSz * 0.44f, rcBox.top + chkSz * 0.74f), whiteBr.Get(), 1.6f);
+            pRT->DrawLine(D2D1::Point2F(rcBox.left + chkSz * 0.44f, rcBox.top + chkSz * 0.74f),
+                          D2D1::Point2F(rcBox.left + chkSz * 0.78f, rcBox.top + chkSz * 0.28f), whiteBr.Get(), 1.6f);
+        }
+    } else {
+        if (chkBg) pRT->FillRoundedRectangle(rrcBox, chkBg.Get());
+        if (chkBdr) pRT->DrawRoundedRectangle(rrcBox, (m_confirmExitHovered == 2 && exitBdr) ? exitBdr.Get() : chkBdr.Get(), 1.0f);
+    }
+    if (uiFmt && textMuted) {
+        DWRITE_TEXT_ALIGNMENT pa = uiFmt->GetTextAlignment();
+        DWRITE_PARAGRAPH_ALIGNMENT ppa = uiFmt->GetParagraphAlignment();
+        uiFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        uiFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        pRT->DrawText(L"Don't ask again", 15, uiFmt,
+                      D2D1::RectF(rcBox.right + m_config.ScaleF(8.0f), chkY - m_config.ScaleF(1.0f), textRight, chkY + chkSz + m_config.ScaleF(1.0f)),
+                      textMuted.Get());
+        uiFmt->SetTextAlignment(pa);
+        uiFmt->SetParagraphAlignment(ppa);
+    }
+
+    // Bottom buttons: [Exit] [Cancel]
+    const float btnW = m_config.ScaleF(76.0f);
+    const float btnH = m_config.ScaleF(28.0f);
+    const float btnGap = m_config.ScaleF(10.0f);
+    const float btnY = cardY + cardH - btnH - m_config.ScaleF(16.0f);
+    const float cancelX = cardX + cardW - btnW - m_config.ScaleF(16.0f);
+    const float exitX = cancelX - btnW - btnGap;
+
+    m_rcConfirmExitOk = D2D1::RectF(exitX, btnY, exitX + btnW, btnY + btnH);
+    m_rcConfirmExitCancel = D2D1::RectF(cancelX, btnY, cancelX + btnW, btnY + btnH);
+    const float btnR = m_config.ScaleF(5.0f);
+
+    D2D1_ROUNDED_RECT rrcExit = D2D1::RoundedRect(m_rcConfirmExitOk, btnR, btnR);
+    if (exitBg) pRT->FillRoundedRectangle(rrcExit, exitBg.Get());
+    if (exitBdr) pRT->DrawRoundedRectangle(rrcExit, exitBdr.Get(), 1.2f);
+
+    D2D1_ROUNDED_RECT rrcCancel = D2D1::RoundedRect(m_rcConfirmExitCancel, btnR, btnR);
+    if (m_confirmExitHovered == 4 && btnHoverBg) pRT->FillRoundedRectangle(rrcCancel, btnHoverBg.Get());
+    else if (btnBg) pRT->FillRoundedRectangle(rrcCancel, btnBg.Get());
+    if (btnBdr) pRT->DrawRoundedRectangle(rrcCancel, btnBdr.Get(), 1.0f);
+
+    if (uiFmt) {
+        DWRITE_TEXT_ALIGNMENT pa = uiFmt->GetTextAlignment();
+        DWRITE_PARAGRAPH_ALIGNMENT ppa = uiFmt->GetParagraphAlignment();
+        uiFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        uiFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        if (whiteBr) pRT->DrawText(L"Exit", 4, uiFmt, m_rcConfirmExitOk, whiteBr.Get());
+        if (textPrimary) pRT->DrawText(L"Cancel", 6, uiFmt, m_rcConfirmExitCancel, textPrimary.Get());
+        uiFmt->SetTextAlignment(pa);
+        uiFmt->SetParagraphAlignment(ppa);
+    }
+}
+
 void Window::PushNotification(int kind, const std::wstring& title, const std::wstring& body,
                               const std::wstring& act1Lbl, std::function<void()> act1,
                               const std::wstring& act2Lbl, std::function<void()> act2) {
@@ -40340,6 +40883,7 @@ void Window::PushNotification(int kind, const std::wstring& title, const std::ws
     }
     if (m_hwnd) {
         SetTimer(m_hwnd, m_animTimerId, 16, nullptr);
+        SetTimer(m_hwnd, m_notifAutoDismissTimerId, 400, nullptr);
         InvalidateRect(m_hwnd, nullptr, FALSE);
     }
 }
@@ -40368,7 +40912,7 @@ void Window::RenderNotifications(ID2D1RenderTarget* pRT, float clientW, float cl
     ID2D1Brush* textPrimary = m_theme.brushTextPrimary ? m_theme.brushTextPrimary.Get() : m_theme.brushTextWhite.Get();
     ID2D1Brush* textMuted = m_theme.brushTextSecondary ? m_theme.brushTextSecondary.Get() : textPrimary;
 
-    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> shadowBg, cardBg, cardBorder, btnHoverBg, btnBorder, infoCol, warnCol, errCol, linkCol, whiteCol;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> shadowBg, cardBg, cardBorder, btnHoverBg, btnBorder, infoCol, warnCol, errCol, okCol, linkCol, whiteCol;
     pRT->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, dark ? 0.42f : 0.14f), &shadowBg);
     pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.169f, 0.176f, 0.188f, 0.98f) : D2D1::ColorF(0.99f, 0.99f, 1.0f, 0.98f), &cardBg);
     pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.265f, 0.278f, 0.300f, 1.0f) : D2D1::ColorF(0.78f, 0.81f, 0.88f, 0.95f), &cardBorder);
@@ -40377,6 +40921,7 @@ void Window::RenderNotifications(ID2D1RenderTarget* pRT, float clientW, float cl
     pRT->CreateSolidColorBrush(D2D1::ColorF(0.23f, 0.56f, 0.98f, 1.0f), &infoCol);
     pRT->CreateSolidColorBrush(D2D1::ColorF(0.95f, 0.70f, 0.20f, 1.0f), &warnCol);
     pRT->CreateSolidColorBrush(D2D1::ColorF(0.92f, 0.34f, 0.36f, 1.0f), &errCol);
+    pRT->CreateSolidColorBrush(D2D1::ColorF(0.20f, 0.78f, 0.44f, 1.0f), &okCol);
     pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.36f, 0.65f, 0.98f, 1.0f) : D2D1::ColorF(0.08f, 0.42f, 0.82f, 1.0f), &linkCol);
     pRT->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), &whiteCol);
 
@@ -40445,15 +40990,15 @@ void Window::RenderNotifications(ID2D1RenderTarget* pRT, float clientW, float cl
         if (cardBg) pRT->FillRoundedRectangle(rrc, cardBg.Get());
         if (cardBorder) pRT->DrawRoundedRectangle(rrc, cardBorder.Get(), 1.0f);
 
-        // Status icon circle on left with i / ! glyph
-        ID2D1Brush* stBrush = (n.kind == 1) ? warnCol.Get() : (n.kind == 2 ? errCol.Get() : infoCol.Get());
+        // Status icon circle on left with i / ! / ✓ glyph
+        ID2D1Brush* stBrush = (n.kind == 1) ? warnCol.Get() : (n.kind == 2 ? errCol.Get() : (n.kind == 3 ? okCol.Get() : infoCol.Get()));
         float icoX = rcCard.left + m_config.ScaleF(18.0f);
         float icoY = rcCard.top + topPad + titleH * 0.5f;
         float icoR = m_config.ScaleF(7.0f);
         if (stBrush) {
             pRT->FillEllipse(D2D1::Ellipse(D2D1::Point2F(icoX, icoY), icoR, icoR), stBrush);
             if (uiFmt && whiteCol) {
-                const wchar_t* glyph = (n.kind == 0) ? L"i" : L"!";
+                const wchar_t* glyph = (n.kind == 0) ? L"i" : ((n.kind == 3) ? L"\u2713" : L"!");
                 DWRITE_TEXT_ALIGNMENT prevA = uiFmt->GetTextAlignment();
                 DWRITE_PARAGRAPH_ALIGNMENT prevPA = uiFmt->GetParagraphAlignment();
                 uiFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);

@@ -29,6 +29,15 @@ struct TooltipAnimState {
     static constexpr float     kFadeInSec = 0.18f;
     static constexpr float     kFadeOutSec = 0.08f;
 
+    void Reset() noexcept {
+        targetId = -1;
+        isHovered = false;
+        hoverStartTick = 0;
+        lastStepTick = 0;
+        alpha = 0.0f;
+        lastText.clear();
+    }
+
     /// Call during mouse-move/hover update when the hovered target changes or stays active.
     void SetTarget(int nextTargetId) noexcept {
         const ULONGLONG now = GetTickCount64();
@@ -49,7 +58,7 @@ struct TooltipAnimState {
         }
     }
 
-    /// Advances animation state; returns true if repaint is needed or timer should keep running.
+    /// Advances animation state; returns true if alpha changed and a repaint is needed.
     bool Update(ULONGLONG nowMs) noexcept {
         if (lastStepTick == 0) lastStepTick = nowMs;
         float dt = static_cast<float>(nowMs >= lastStepTick ? (nowMs - lastStepTick) : 0ULL) / 1000.0f;
@@ -64,8 +73,8 @@ struct TooltipAnimState {
                 }
                 return false;
             }
-            // Still dwelling before fade-in starts: keep timer alive
-            return true;
+            // Still dwelling before fade-in starts: NeedsTimer() keeps the timer alive without forcing repaints.
+            return false;
         } else {
             if (alpha > 0.0f) {
                 alpha = (std::max)(0.0f, alpha - dt / kFadeOutSec);

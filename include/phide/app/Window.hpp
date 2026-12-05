@@ -1063,6 +1063,16 @@ private:
     ui::DatabaseSettingsModal m_dbSettingsModal;
     ui::RunConfigModal m_runConfigModal;
     ui::AboutModal m_aboutModal;
+    bool m_confirmExitModalOpen = false;
+    bool m_confirmExitDontAsk = false;
+    bool m_confirmExitApproved = false;
+    int m_confirmExitHovered = 0; // 1=close, 2=checkbox, 3=exit, 4=cancel
+    D2D1_RECT_F m_rcConfirmExitCard{};
+    D2D1_RECT_F m_rcConfirmExitClose{};
+    D2D1_RECT_F m_rcConfirmExitCheck{};
+    D2D1_RECT_F m_rcConfirmExitOk{};
+    D2D1_RECT_F m_rcConfirmExitCancel{};
+    void RenderConfirmExitModal(float clientW, float clientH);
     void ExecuteRunConfiguration(int cfgIdx);
     std::vector<std::wstring> m_recentRunFiles;
     std::wstring m_selectedRecentRunFile;
@@ -1474,6 +1484,8 @@ private:
     int m_hoveredNotifZone = 0; // 1=close, 2=action1, 3=action2, 4=more
     std::vector<IdeNotificationCard> m_notifications;
     uint64_t m_nextNotificationId = 1;
+    static constexpr UINT_PTR m_notifAutoDismissTimerId = 99;
+    ui::TooltipAnimState m_statusTooltipAnim;
     void PushNotification(int kind, const std::wstring& title, const std::wstring& body,
                           const std::wstring& act1Lbl = L"", std::function<void()> act1 = nullptr,
                           const std::wstring& act2Lbl = L"", std::function<void()> act2 = nullptr);
@@ -1657,6 +1669,7 @@ private:
 
     UINT_PTR m_caretTimerId    = 1001;
     UINT_PTR m_animTimerId     = 1002;
+    bool     m_animTimerActive = false;
     UINT_PTR m_throttleTimerId = 1003; ///< 50ms timer for throttled code search queries
     UINT_PTR m_gcTimerId       = 1004; ///< 60s periodic idle garbage collection timer
     UINT_PTR m_scrollTimerId   = 1005; ///< Dedicated high-cadence smooth editor scroll timer (never reset on wheel)

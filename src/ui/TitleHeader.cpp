@@ -297,7 +297,11 @@ void TitleHeader::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
                 ? theme.GetAssetBitmap(pRT, L"python.png")
                 : nullptr;
             if (pPyBmp) {
-                pRT->DrawBitmap(pPyBmp, rcCfgIco, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+                const float pyInset = config.ScaleF(1.8f);
+                D2D1_RECT_F rcPyIco = D2D1::RectF(
+                    rcCfgIco.left + pyInset, rcCfgIco.top + pyInset,
+                    rcCfgIco.right - pyInset, rcCfgIco.bottom - pyInset);
+                pRT->DrawBitmap(pPyBmp, rcPyIco, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
             } else {
                 auto setiInfo = theme.GetSetiIcon(iconFile, false, false);
                 if (auto* pIcoFont = theme.GetIconFont(setiInfo); pIcoFont && setiInfo.pBrush) {
@@ -421,12 +425,14 @@ void TitleHeader::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
                                              m_rcNotifications.right - config.ScaleF(6.0f), m_rcNotifications.bottom - config.ScaleF(6.0f));
         m_icons.DrawBell(pRT, rcBellIcon, pExtBrush, 1.4f);
         if (m_hasUnreadNotifications) {
-            Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> dotBr;
-            pRT->CreateSolidColorBrush(D2D1::ColorF(0.28f, 0.58f, 0.98f, 1.0f), &dotBr);
-            if (dotBr) {
-                pRT->FillEllipse(D2D1::Ellipse(D2D1::Point2F(m_rcNotifications.right - config.ScaleF(6.0f), m_rcNotifications.top + config.ScaleF(6.5f)),
-                                               config.ScaleF(2.6f), config.ScaleF(2.6f)), dotBr.Get());
-            }
+            float dotX = m_rcNotifications.right - config.ScaleF(5.5f);
+            float dotY = m_rcNotifications.top + config.ScaleF(5.5f);
+            float dotR = config.ScaleF(2.8f);
+            Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> dotBr, dotRing;
+            pRT->CreateSolidColorBrush(D2D1::ColorF(0.22f, 0.85f, 0.44f, 1.0f), &dotBr);
+            pRT->CreateSolidColorBrush(theme.colors.headerBg, &dotRing);
+            if (dotRing) pRT->FillEllipse(D2D1::Ellipse(D2D1::Point2F(dotX, dotY), dotR + config.ScaleF(1.0f), dotR + config.ScaleF(1.0f)), dotRing.Get());
+            if (dotBr) pRT->FillEllipse(D2D1::Ellipse(D2D1::Point2F(dotX, dotY), dotR, dotR), dotBr.Get());
         }
         if (m_hoveredNotifications) {
             const float tipH    = config.ScaleF(24.0f);
@@ -573,7 +579,7 @@ void TitleHeader::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
         const float tipH    = config.ScaleF(24.0f);
         const float tipPadX = config.ScaleF(10.0f);
         const wchar_t* tipText = L"Web Server (nginx)";
-        if (m_serverState == ServerState::Running) tipText = L"nginx is up";
+        if (m_serverState == ServerState::Running) tipText = L"nginx is up (Click: Log \u2022 Right-click: Settings)";
         else if (m_serverState == ServerState::Starting) tipText = L"Starting nginx...";
         else if (m_serverState == ServerState::Failed) tipText = L"nginx failed";
         size_t textLen = wcslen(tipText);
@@ -591,7 +597,7 @@ void TitleHeader::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
         const float tipH    = config.ScaleF(24.0f);
         const float tipPadX = config.ScaleF(10.0f);
         const wchar_t* tipText = L"Database (phpMyAdmin)";
-        if (m_databaseState == DatabaseState::Running) tipText = L"phpMyAdmin is up";
+        if (m_databaseState == DatabaseState::Running) tipText = L"phpMyAdmin is up (Click: Log \u2022 Right-click: Settings)";
         else if (m_databaseState == DatabaseState::Starting) tipText = L"Starting DB...";
         else if (m_databaseState == DatabaseState::Retrying) tipText = L"Retrying DB...";
         else if (m_databaseState == DatabaseState::Failed) tipText = L"DB failed";
@@ -1128,7 +1134,8 @@ void TitleHeader::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
         pRT->DrawText(L"Don't run server", 16, pFmt, rcLbl2, lbl2Brush);
     }
 
-    if (m_tooltipAnim.ShouldDraw() && !m_tooltipAnim.lastText.empty() &&
+    if (!m_suppressTooltips && !m_showServerDropdown && !m_showDatabaseDropdown && m_activeMenu == HeaderMenuId::None &&
+        m_tooltipAnim.ShouldDraw() && !m_tooltipAnim.lastText.empty() &&
         m_tooltipAnim.lastRect.right > m_tooltipAnim.lastRect.left) {
         pRT->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), nullptr,
                                              D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
@@ -1155,16 +1162,18 @@ void TitleHeader::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
 
 void TitleHeader::SyncTooltipTarget() noexcept {
     int id = -1;
-    if (m_hoveredMenu != HeaderMenuId::None) id = 100 + static_cast<int>(m_hoveredMenu);
-    else if (m_hoveredExec != HeaderExecId::None) id = 200 + static_cast<int>(m_hoveredExec);
-    else if (m_hoveredExtensions) id = 301;
-    else if (m_hoveredNotifications) id = 302;
-    else if (m_hoveredServer && !m_showServerDropdown && m_serverState != ServerState::Running && m_serverState != ServerState::Failed) id = 303;
-    else if (m_hoveredDatabase && !m_showDatabaseDropdown && m_databaseState != DatabaseState::Running && m_databaseState != DatabaseState::Failed) id = 304;
-    else if (m_hoveredZoom != 0) id = 310 + m_hoveredZoom;
-    else if (m_hoveredSettings) id = 305;
-    else if (m_hoveredQuickOpen) id = 306;
-    else if (m_hoveredSplitEditor) id = 307;
+    if (!m_suppressTooltips && !m_showServerDropdown && !m_showDatabaseDropdown && m_activeMenu == HeaderMenuId::None) {
+        if (m_hoveredMenu != HeaderMenuId::None) id = 100 + static_cast<int>(m_hoveredMenu);
+        else if (m_hoveredExec != HeaderExecId::None) id = 200 + static_cast<int>(m_hoveredExec);
+        else if (m_hoveredExtensions) id = 301;
+        else if (m_hoveredNotifications) id = 302;
+        else if (m_hoveredServer) id = 303;
+        else if (m_hoveredDatabase) id = 304;
+        else if (m_hoveredZoom != 0) id = 310 + m_hoveredZoom;
+        else if (m_hoveredSettings) id = 305;
+        else if (m_hoveredQuickOpen) id = 306;
+        else if (m_hoveredSplitEditor) id = 307;
+    }
     m_tooltipAnim.SetTarget(id);
 }
 

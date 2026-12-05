@@ -80,7 +80,8 @@ NotificationsPanel::NotificationsPanel() {
 void NotificationsPanel::AddNotification(NotificationLevel level, const std::wstring& title,
                                            const std::wstring& message,
                                            std::vector<NotificationAction> actions,
-                                           bool isSuggestion) {
+                                           bool isSuggestion,
+                                           bool isRunning) {
     NotificationItem item;
     item.id = m_nextId++;
     item.level = level;
@@ -88,6 +89,7 @@ void NotificationsPanel::AddNotification(NotificationLevel level, const std::wst
     item.message = message;
     item.timestamp = std::chrono::system_clock::now();
     item.isSuggestion = isSuggestion;
+    item.isRunning = isRunning;
     item.isRead = false;
     item.actions = std::move(actions);
     m_items.insert(m_items.begin(), std::move(item));
@@ -102,9 +104,15 @@ void NotificationsPanel::RemoveById(uint64_t id) {
                   m_items.end());
 }
 
+void NotificationsPanel::RemoveByTitle(const std::wstring& title) {
+    m_items.erase(std::remove_if(m_items.begin(), m_items.end(),
+                                 [&title](const NotificationItem& it) { return it.title == title; }),
+                  m_items.end());
+}
+
 void NotificationsPanel::ClearTimeline() {
     m_items.erase(std::remove_if(m_items.begin(), m_items.end(),
-                                 [](const NotificationItem& it) { return !it.isSuggestion; }),
+                                 [](const NotificationItem& it) { return !it.isSuggestion && !it.isRunning; }),
                   m_items.end());
     m_scrollOffsetY = 0.0f;
 }
@@ -362,6 +370,50 @@ void NotificationsPanel::Render(ID2D1RenderTarget* pRT, Theme& theme, const app:
         return (ay + rowH) - startY;
     };
 
+    // 1b. Running Section (active servers/services, no Dismiss)
+    bool hasRunning = false;
+    for (const auto& it : m_items) {
+        if (it.isRunning) { hasRunning = true; break; }
+    }
+    if (hasRunning) {
+        DrawAlignedText(pRT, L"Running", bodyFmt,
+                        D2D1::RectF(x + padX, curY, x + width - padX, curY + config.ScaleF(18.0f)),
+                        fgMuted, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP);
+        curY += config.ScaleF(24.0f);
+
+        for (auto& it : m_items) {
+            if (!it.isRunning) continue;
+            const float iconX = x + padX;
+            const float textX = iconX + config.ScaleF(24.0f);
+            const float textRight = x + width - padX;
+            const float textW = (std::max)(40.0f, textRight - textX);
+
+            float titleH = MeasureWrappedHeight(theme.dwriteFactory.Get(), it.title, titleFmt, textW, config.ScaleF(18.0f));
+            float msgH = MeasureWrappedHeight(theme.dwriteFactory.Get(), it.message, bodyFmt, textW, config.ScaleF(16.0f));
+            float actStartY = curY + titleH + config.ScaleF(4.0f) + msgH + config.ScaleF(8.0f);
+            float actH = layoutAndDrawActions(it, textX, actStartY, textRight, true, false);
+            float totalRowH = titleH + config.ScaleF(4.0f) + msgH + (actH > 0.0f ? config.ScaleF(8.0f) + actH : 0.0f);
+
+            it.cardBounds = D2D1::RectF(x + padX - config.ScaleF(6.0f), curY - config.ScaleF(6.0f),
+                                        textRight + config.ScaleF(6.0f), curY + totalRowH + config.ScaleF(6.0f));
+            if (it.isHovered && rowHoverBg) {
+                pRT->FillRoundedRectangle(D2D1::RoundedRect(it.cardBounds, 6.0f, 6.0f), rowHoverBg.Get());
+            }
+
+            drawNotifIcon(it.level, iconX, curY + config.ScaleF(2.0f));
+            DrawAlignedText(pRT, it.title, titleFmt,
+                            D2D1::RectF(textX, curY, textRight, curY + titleH),
+                            fgPrimary, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_WORD_WRAPPING_WRAP);
+            DrawAlignedText(pRT, it.message, bodyFmt,
+                            D2D1::RectF(textX, curY + titleH + config.ScaleF(4.0f), textRight, curY + titleH + config.ScaleF(4.0f) + msgH),
+                            fgMuted, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_WORD_WRAPPING_WRAP);
+            layoutAndDrawActions(it, textX, actStartY, textRight, true, true);
+            curY += totalRowH + config.ScaleF(16.0f);
+        }
+        pRT->DrawLine(D2D1::Point2F(x, curY), D2D1::Point2F(x + width, curY), dividerBr.Get(), 1.0f);
+        curY += config.ScaleF(12.0f);
+    }
+
     // 2. Suggestions Section
     bool hasSuggestions = false;
     for (const auto& it : m_items) {
@@ -428,7 +480,7 @@ void NotificationsPanel::Render(ID2D1RenderTarget* pRT, Theme& theme, const app:
     bool hasTimeline = false;
 
     for (auto& it : m_items) {
-        if (it.isSuggestion) continue;
+        if (it.isSuggestion || it.isRunning) continue;
         hasTimeline = true;
 
         const float iconX = x + padX;

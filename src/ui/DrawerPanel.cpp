@@ -14874,25 +14874,37 @@ void DrawerPanel::RenderSourceControlPane(ID2D1RenderTarget* pRT, Theme& theme, 
 }
 
 void DrawerPanel::RenderGitTooltip(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfig& config, float clientW, float clientH) {
-    if (!config.isDrawerOpen || !m_showGitTooltip || m_gitTooltipText.empty() ||
-        m_activeGitMenu != GitMenuType::None || m_isPublishModalOpen || m_isGitHubLoginModalOpen) {
+    const bool wantTip = config.isDrawerOpen && m_showGitTooltip && !m_gitTooltipText.empty() &&
+                         m_activeGitMenu == GitMenuType::None && !m_isPublishModalOpen && !m_isGitHubLoginModalOpen;
+    int targetId = -1;
+    if (wantTip) {
+        size_t h = std::hash<std::wstring>{}(m_gitTooltipText);
+        targetId = static_cast<int>((h & 0x3FFFFFFF) + 1);
+        m_gitTooltipAnim.lastText = m_gitTooltipText;
+        m_gitTooltipAnim.lastRect = m_gitTooltipTarget;
+    }
+    m_gitTooltipAnim.SetTarget(targetId);
+    if (!pRT || !m_gitTooltipAnim.ShouldDraw() || m_gitTooltipAnim.lastText.empty()) {
         return;
     }
-    if (!pRT) return;
 
     const float railW = config.ScaleF(static_cast<float>(config.railWidth));
-    const float currentDrawerW = config.ScaleF(static_cast<float>(config.drawerWidth));
-    const float maxRightX = (std::min)(railW + currentDrawerW - config.ScaleF(6.0f), clientW - config.ScaleF(10.0f));
+    const float maxRightX = clientW - config.ScaleF(10.0f);
+    pRT->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), nullptr,
+                                         D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                         D2D1::IdentityMatrix(), m_gitTooltipAnim.alpha),
+                   nullptr);
     (void)DrawAnchoredTooltip(
         pRT,
         theme,
         config,
-        m_gitTooltipText,
-        m_gitTooltipTarget,
+        m_gitTooltipAnim.lastText,
+        m_gitTooltipAnim.lastRect,
         railW + config.ScaleF(6.0f),
         maxRightX,
         clientH - config.ScaleF(10.0f)
     );
+    pRT->PopLayer();
 }
 
 void DrawerPanel::OpenPublishRepoModal() {

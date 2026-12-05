@@ -445,7 +445,7 @@ void PopupMenu::OpenHeaderSettingsMenu(float x, float y, const app::AppConfig& c
     m_items.push_back({ MenuActionId::SettingsOpenSettings,      L"Settings",                   L"Ctrl+,", false, false, false, true,     {}, {}, MenuIconKind::Settings });
 
     const float menuW = CalculateOptimalMenuWidth(m_items, config, config.ScaleF(240.0f));
-    const float adjustedX = (std::max)(config.ScaleF(6.0f), x - menuW);
+    const float adjustedX = (std::max)(config.ScaleF(6.0f), x - menuW * 0.5f);
     LayoutMenu(m_items, adjustedX, y, menuW, config, m_mainMenuBounds, clientW, clientH);
 }
 
@@ -1277,7 +1277,11 @@ void PopupMenu::RenderMenuPanel(ID2D1RenderTarget* pRT, Theme& theme, const app:
                             ? theme.GetAssetBitmap(pRT, L"python.png")
                             : nullptr;
                         if (pPyBmp) {
-                            pRT->DrawBitmap(pPyBmp, rcIco, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+                            const float pyInset = config.ScaleF(1.8f);
+                            D2D1_RECT_F rcPyIco = D2D1::RectF(
+                                rcIco.left + pyInset, rcIco.top + pyInset,
+                                rcIco.right - pyInset, rcIco.bottom - pyInset);
+                            pRT->DrawBitmap(pPyBmp, rcPyIco, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
                         } else {
                             auto setiInfo = theme.GetSetiIcon(iconFile, false, false);
                             if (auto* pIcoFont = theme.GetIconFont(setiInfo); pIcoFont && setiInfo.pBrush) {

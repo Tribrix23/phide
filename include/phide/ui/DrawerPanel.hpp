@@ -26,6 +26,7 @@
 #include <thread>
 #include "phide/app/AppConfig.hpp"
 #include "phide/ui/Theme.hpp"
+#include "phide/ui/TooltipAnim.hpp"
 #include "phide/ui/LucideIcons.hpp"
 #include "phide/editor/OpenDocument.hpp"
 #include "phide/editor/WorkspaceNavigation.hpp"
@@ -575,6 +576,8 @@ public:
     }
     void SetHoveredGitButton(const std::wstring& btn) { m_hoveredGitButton = btn; }
     [[nodiscard]] const std::wstring& GetHoveredGitButton() const noexcept { return m_hoveredGitButton; }
+    bool UpdateGitTooltipAnim(ULONGLONG nowMs) noexcept { return m_gitTooltipAnim.Update(nowMs); }
+    [[nodiscard]] bool NeedsGitTooltipTimer() const noexcept { return m_gitTooltipAnim.NeedsTimer(); }
     void SetPressedGitButton(const std::wstring& btn) { m_pressedGitButton = btn; }
     [[nodiscard]] const std::wstring& GetPressedGitButton() const noexcept { return m_pressedGitButton; }
 
@@ -1506,6 +1509,7 @@ private:
     bool m_gitCommitBtnPressed = false;
     std::unordered_map<std::wstring, ULONGLONG> m_pendingActionFiles;
     std::wstring m_hoveredGitButton;
+    TooltipAnimState m_gitTooltipAnim;
     std::wstring m_pressedGitButton;
     float m_gitAnimAngle = 0.0f;
     mutable std::recursive_mutex m_gitMutex;

@@ -186,6 +186,13 @@ public:
     bool UpdateHoverState(HeaderMenuId hoveredMenu, CaptionButtonType hoveredCaption, HeaderExecId hoveredExec = HeaderExecId::None);
     bool UpdateTooltipAnim(ULONGLONG nowMs) noexcept { return m_tooltipAnim.Update(nowMs); }
     [[nodiscard]] bool NeedsTooltipTimer() const noexcept { return m_tooltipAnim.NeedsTimer(); }
+    void SetSuppressTooltips(bool suppress) noexcept {
+        if (m_suppressTooltips != suppress) {
+            m_suppressTooltips = suppress;
+            if (suppress) m_tooltipAnim.Reset();
+            SyncTooltipTarget();
+        }
+    }
 
     [[nodiscard]] HeaderMenuId GetHoveredMenu() const noexcept { return m_hoveredMenu; }
     [[nodiscard]] CaptionButtonType GetHoveredCaption() const noexcept { return m_hoveredCaption; }
@@ -471,6 +478,7 @@ private:
     int m_selectedRunTargetIdx = 0;
     std::wstring m_runTargetLabel = L"Current File";
     TooltipAnimState m_tooltipAnim;
+    bool m_suppressTooltips = false;
     void SyncTooltipTarget() noexcept;
     std::wstring m_activeFileName;
 

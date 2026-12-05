@@ -1687,6 +1687,12 @@ public:
         return false;
     }
     bool UpdateTooltipAnim(ULONGLONG nowMs) noexcept { return m_splitTrayTooltipAnim.Update(nowMs); }
+    void SetSuppressTooltips(bool suppress) noexcept {
+        if (suppress) {
+            m_splitTrayTooltipAnim.Reset();
+            m_pendingSplitTrayTooltipText = nullptr;
+        }
+    }
     [[nodiscard]] bool NeedsTooltipTimer() const noexcept { return m_splitTrayTooltipAnim.NeedsTimer(); }
 
     InlineFindBarState& GetFindBar() noexcept { return m_findBar; }
