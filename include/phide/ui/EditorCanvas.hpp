@@ -547,9 +547,7 @@ public:
     [[nodiscard]] float GetLastCaretY() const noexcept { return m_lastCaretY; }
 
 
-    void SpawnBougainvilleaTypingPetals(int count = 3);
-    void UpdateBougainvilleaParticles(float dtSec);
-    [[nodiscard]] bool HasBougainvilleaParticles() const noexcept { return !m_bougainvilleaParticles.empty(); }
+
 
 
     /**
@@ -876,26 +874,6 @@ private:
     ULONGLONG m_workspaceToastExpiry = 0;
     float m_lastCaretX = 0.0f;
     float m_lastCaretY = 0.0f;
-
-    struct BougainvilleaParticle {
-        float x = 0.0f;
-        float y = 0.0f;
-        float vx = 0.0f;
-        float vy = 0.0f;
-        float size = 4.0f;
-        float angle = 0.0f;
-        float vAngle = 0.0f;
-        float swayPhase = 0.0f;
-        float life = 0.0f;
-        float maxLife = 1.6f;
-        int   colorVariant = 0;
-        bool  isPetal = true;
-    };
-    std::vector<BougainvilleaParticle> m_bougainvilleaParticles;
-    uint32_t m_particleRng = 0x9E3779B9u;
-    Microsoft::WRL::ComPtr<ID2D1Bitmap> m_pBougainvilleaCanopyBmp;
-    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_pBougainvilleaBrush;
-    void RenderBougainvilleaParticles(ID2D1RenderTarget* pRT, const app::AppConfig& config);
 
     bool m_showAutocomplete = false;
     bool m_autocompleteNavigated = false;

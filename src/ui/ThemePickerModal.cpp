@@ -794,23 +794,6 @@ void ThemePickerModal::DrawThemePreviewForMode(ID2D1RenderTarget* pRT, const app
                 D2D1::ColorF(0.149f, 0.137f, 0.227f, 1.0f)  // border #26233A
             );
             break;
-        case ThemeMode::Bougainvillea:
-            DrawGenericPreview(pRT, config, rcBox,
-                D2D1::ColorF(0.078f, 0.059f, 0.086f, 1.0f), // canvas #140F16
-                D2D1::ColorF(0.106f, 0.071f, 0.118f, 1.0f), // header #1B121E
-                D2D1::ColorF(0.063f, 0.047f, 0.071f, 1.0f), // drawer #100C12
-                D2D1::ColorF(0.063f, 0.047f, 0.071f, 1.0f), // tabBar
-                D2D1::ColorF(0.078f, 0.059f, 0.086f, 1.0f), // tabActive
-                D2D1::ColorF(0.914f, 0.118f, 0.471f, 1.0f), // accent #E91E78
-                D2D1::ColorF(0.953f, 0.925f, 0.894f, 1.0f), // text #F3ECE4
-                D2D1::ColorF(0.302f, 0.639f, 1.000f, 1.0f), // kw #4DA3FF
-                D2D1::ColorF(1.000f, 0.502f, 0.671f, 1.0f), // type #FF80AB
-                D2D1::ColorF(0.612f, 0.800f, 0.396f, 1.0f), // str #9CCC65
-                D2D1::ColorF(0.427f, 0.376f, 0.439f, 1.0f), // comment #6D6070
-                D2D1::ColorF(0.427f, 0.376f, 0.439f, 1.0f), // lineNum
-                D2D1::ColorF(0.165f, 0.118f, 0.184f, 1.0f)  // border #2A1E2F
-            );
-            break;
     }
 }
 
@@ -1243,23 +1226,6 @@ void ThemePickerModal::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::A
                     D2D1::ColorF(0.149f, 0.137f, 0.227f, 1.0f)  // border #26233A
                 );
                 break;
-            case ThemeMode::Bougainvillea:
-                DrawGenericPreview(pRT, config, rcBox,
-                    D2D1::ColorF(0.078f, 0.059f, 0.086f, 1.0f), // canvas #140F16
-                    D2D1::ColorF(0.106f, 0.071f, 0.118f, 1.0f), // header #1B121E
-                    D2D1::ColorF(0.063f, 0.047f, 0.071f, 1.0f), // drawer #100C12
-                    D2D1::ColorF(0.063f, 0.047f, 0.071f, 1.0f), // tabBar
-                    D2D1::ColorF(0.078f, 0.059f, 0.086f, 1.0f), // tabActive
-                    D2D1::ColorF(0.914f, 0.118f, 0.471f, 1.0f), // accent #E91E78
-                    D2D1::ColorF(0.953f, 0.925f, 0.894f, 1.0f), // text #F3ECE4
-                    D2D1::ColorF(0.302f, 0.639f, 1.000f, 1.0f), // kw #4DA3FF
-                    D2D1::ColorF(1.000f, 0.502f, 0.671f, 1.0f), // type #FF80AB
-                    D2D1::ColorF(0.612f, 0.800f, 0.396f, 1.0f), // str #9CCC65
-                    D2D1::ColorF(0.427f, 0.376f, 0.439f, 1.0f), // comment #6D6070
-                    D2D1::ColorF(0.427f, 0.376f, 0.439f, 1.0f), // lineNum
-                    D2D1::ColorF(0.165f, 0.118f, 0.184f, 1.0f)  // border #2A1E2F
-                );
-                break;
         }
     };
 
@@ -1462,7 +1428,7 @@ void ThemePickerModal::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::A
             ThemeMode mode;
             const wchar_t* label;
         };
-        CatalogMeta catalog[21] = {
+        CatalogMeta catalog[20] = {
             { ThemeMode::Dark,              L"Dark Mode" },
             { ThemeMode::Light,             L"Light Mode" },
             { ThemeMode::Auto,              L"Auto (System)" },
@@ -1483,7 +1449,6 @@ void ThemePickerModal::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::A
             { ThemeMode::SunsetGlow,        L"Sunset Glow" },
             { ThemeMode::EmeraldForest,     L"Emerald Forest" },
             { ThemeMode::RosePine,          L"Rosé Pine" },
-            { ThemeMode::Bougainvillea,     L"Bougainvillea" },
         };
 
         const float catCardW = config.ScaleF(216.0f);
@@ -1492,7 +1457,7 @@ void ThemePickerModal::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::A
         const float catGapY  = config.ScaleF(14.0f);
         const float catStartX = modalX + config.ScaleF(24.0f);
 
-        for (int i = 0; i < 21; ++i) {
+        for (int i = 0; i < 20; ++i) {
             int col = i % 4;
             int row = i / 4;
             float x = catStartX + col * (catCardW + catGapX);
@@ -1555,7 +1520,7 @@ void ThemePickerModal::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::A
         pRT->PopAxisAlignedClip();
 
         // Optional scrollbar indicator
-        const float totalContentH = config.ScaleF(6.0f * (142.0f + 14.0f) + 20.0f);
+        const float totalContentH = config.ScaleF(5.0f * (142.0f + 14.0f) + 20.0f);
         const float clipH = rcCatalogClip.bottom - rcCatalogClip.top;
         if (totalContentH > clipH && clipH > 50.0f) {
             float thumbRatio = clipH / totalContentH;
@@ -1577,7 +1542,7 @@ void ThemePickerModal::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::A
 bool ThemePickerModal::HandleMouseWheel(short delta) {
     if (!m_isOpen || !m_showAllCatalog) return false;
     const float scrollStep = 50.0f;
-    const float totalContentH = 6.0f * (142.0f + 14.0f) + 20.0f;
+    const float totalContentH = 5.0f * (142.0f + 14.0f) + 20.0f;
     const float clipH = m_modalBounds.bottom - m_modalBounds.top - 80.0f;
     float maxScroll = (std::max)(0.0f, totalContentH - clipH);
     if (delta > 0) {
@@ -1626,7 +1591,7 @@ bool ThemePickerModal::HandleMouseMove(POINT clientPt) {
 
         if (clientPt.x >= rcCatalogClip.left && clientPt.x <= rcCatalogClip.right &&
             clientPt.y >= rcCatalogClip.top && clientPt.y <= rcCatalogClip.bottom) {
-            for (int i = 0; i < 21; ++i) {
+            for (int i = 0; i < 20; ++i) {
                 if (clientPt.x >= m_cardBounds[i].left && clientPt.x <= m_cardBounds[i].right &&
                     clientPt.y >= m_cardBounds[i].top && clientPt.y <= m_cardBounds[i].bottom) {
                     m_hoveredCard = i;
@@ -1692,7 +1657,7 @@ bool ThemePickerModal::HandleLButtonDown(POINT clientPt, ThemeMode& outChosenMod
             return false;
         }
 
-        ThemeMode catModes[21] = {
+        ThemeMode catModes[20] = {
             ThemeMode::Dark,
             ThemeMode::Light,
             ThemeMode::Auto,
@@ -1712,8 +1677,7 @@ bool ThemePickerModal::HandleLButtonDown(POINT clientPt, ThemeMode& outChosenMod
             ThemeMode::AuroraBorealis,
             ThemeMode::SunsetGlow,
             ThemeMode::EmeraldForest,
-            ThemeMode::RosePine,
-            ThemeMode::Bougainvillea
+            ThemeMode::RosePine
         };
 
         D2D1_RECT_F rcCatalogClip = D2D1::RectF(
@@ -1725,7 +1689,7 @@ bool ThemePickerModal::HandleLButtonDown(POINT clientPt, ThemeMode& outChosenMod
 
         if (clientPt.x >= rcCatalogClip.left && clientPt.x <= rcCatalogClip.right &&
             clientPt.y >= rcCatalogClip.top && clientPt.y <= rcCatalogClip.bottom) {
-            for (int i = 0; i < 21; ++i) {
+            for (int i = 0; i < 20; ++i) {
                 if (clientPt.x >= m_cardBounds[i].left && clientPt.x <= m_cardBounds[i].right &&
                     clientPt.y >= m_cardBounds[i].top && clientPt.y <= m_cardBounds[i].bottom) {
                     outChosenMode = catModes[i];

@@ -2262,8 +2262,8 @@ void Window::LoadSessionState() {
     }
     m_drawer.SetGitSplitRatio(savedGitSplitRatio);
 
-    // Apply restored theme mode with bounds validation (0..Bougainvillea)
-    if (themeMode < 0 || themeMode > static_cast<int>(ui::ThemeMode::Bougainvillea)) {
+    // Apply restored theme mode with bounds validation (0-19 for all 20 supported themes)
+    if (themeMode < 0 || themeMode > 19) {
         themeMode = 0; // Default to Dark Mode if corrupt or uninitialized
     }
     m_theme.SetThemeMode(static_cast<ui::ThemeMode>(themeMode));
@@ -21003,7 +21003,7 @@ void Window::RenderStatusBarImpl(ID2D1RenderTarget* pRT, float clientW, float cl
         m_statusTooltipAnim.Reset();
     }
     m_statusTooltipAnim.SetTarget(statusTipId);
-    if (m_statusTooltipAnim.NeedsTimer() && !m_animTimerActive) {
+    if (!m_animTimerActive && (!m_config.zenMode || m_statusTooltipAnim.NeedsTimer())) {
         m_animTimerActive = true;
         SetTimer(m_hwnd, m_animTimerId, 16, nullptr);
     }
@@ -30930,13 +30930,6 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                         else if (ch == L'`') pairClose = L'`';
 
                         m_explorerHasFocus = false;
-                        if (m_theme.GetThemeMode() == ui::ThemeMode::Bougainvillea) {
-                            m_editor.SpawnBougainvilleaTypingPetals(3);
-                            if (!m_animTimerActive && m_hwnd) {
-                                m_animTimerActive = true;
-                                SetTimer(m_hwnd, m_animTimerId, 16, nullptr);
-                            }
-                        }
 
                         // Multi-Cursor / Column-Selection simultaneous typing with cumulative column delta tracking
                         if (!pDoc->secondarySelections.empty() || pDoc->isColumnSelection) {
@@ -33142,13 +33135,6 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                 if (wParam == VK_BACK || wParam == VK_DELETE) {
                     if (pDoc->buffer.IsMemoryMappedReadOnly() || !m_isWorkspaceTrusted) return 0;
                     m_explorerHasFocus = false;
-                    if (m_theme.GetThemeMode() == ui::ThemeMode::Bougainvillea) {
-                        m_editor.SpawnBougainvilleaTypingPetals(3);
-                        if (!m_animTimerActive && m_hwnd) {
-                            m_animTimerActive = true;
-                            SetTimer(m_hwnd, m_animTimerId, 16, nullptr);
-                        }
-                    }
                     if (!pDoc->secondarySelections.empty() || pDoc->isColumnSelection) {
                         bool modified = (wParam == VK_BACK)
                             ? pDoc->MultiCursorBackspace()
@@ -34338,11 +34324,17 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                     keepAnimating = true;
                 }
 
-                bool keepTooltipTimer = false;
-                if (m_theme.GetThemeMode() == ui::ThemeMode::Bougainvillea && m_editor.HasBougainvilleaParticles()) {
-                    m_editor.UpdateBougainvilleaParticles(dtSec);
-                    keepAnimating = true;
-                    needAnimRepaint = true;
+                bool keepTooltipTimer = !m_config.zenMode;
+                if (!m_config.zenMode) {
+                    static ULONGLONG s_lastHeaderVineFrame = 0;
+                    const ULONGLONG vineFrame = GetTickCount64() / 140ULL;
+                    if (vineFrame != s_lastHeaderVineFrame) {
+                        s_lastHeaderVineFrame = vineFrame;
+                        RECT rcHdr{};
+                        GetClientRect(m_hwnd, &rcHdr);
+                        rcHdr.bottom = static_cast<LONG>(EffectiveHeaderHeight()) + 2;
+                        InvalidateRect(m_hwnd, &rcHdr, FALSE);
+                    }
                 }
                 {
                     const ULONGLONG nowTipMs = GetTickCount64();

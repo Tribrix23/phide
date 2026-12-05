@@ -1543,51 +1543,6 @@ void Theme::SetThemeMode(ThemeMode mode) {
         colors.bracket1        = D2D1::ColorF(0.922f, 0.435f, 0.573f, 1.0f); // #EB6F92
         colors.bracket2        = D2D1::ColorF(0.965f, 0.757f, 0.467f, 1.0f); // #F6C177
         colors.bracket3        = D2D1::ColorF(0.769f, 0.655f, 0.906f, 1.0f); // #C4A7E7
-    } else if (m_mode == ThemeMode::Bougainvillea) {
-        // Bougainvillea: Mediterranean twilight stone, vibrant magenta bracts, Aegean cobalt & sunlit olive foliage
-        colors.windowBg        = D2D1::ColorF(0.106f, 0.071f, 0.118f, 1.0f); // #1B121E
-        colors.canvasBg        = D2D1::ColorF(0.078f, 0.059f, 0.086f, 1.0f); // #140F16
-        colors.headerBg        = D2D1::ColorF(0.106f, 0.071f, 0.118f, 1.0f); // #1B121E
-        colors.railBg          = D2D1::ColorF(0.106f, 0.071f, 0.118f, 1.0f); // #1B121E
-        colors.drawerBg        = D2D1::ColorF(0.063f, 0.047f, 0.071f, 1.0f); // #100C12
-        colors.borderSubtle    = D2D1::ColorF(0.165f, 0.118f, 0.184f, 1.0f); // #2A1E2F
-        colors.borderHover     = D2D1::ColorF(0.847f, 0.106f, 0.376f, 1.0f); // #D81B60
-        colors.textPrimary     = D2D1::ColorF(0.953f, 0.925f, 0.894f, 1.0f); // #F3ECE4 Warm limestone
-        colors.textSecondary   = D2D1::ColorF(0.651f, 0.604f, 0.659f, 1.0f); // #A69AA8
-        colors.textMuted       = D2D1::ColorF(0.427f, 0.376f, 0.439f, 1.0f); // #6D6070
-        colors.textWhite       = D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f);
-        colors.itemHover       = D2D1::ColorF(0.149f, 0.102f, 0.173f, 1.0f); // #261A2C
-        colors.itemActive      = D2D1::ColorF(0.200f, 0.122f, 0.227f, 1.0f); // #331F3A
-        colors.treeSelected    = D2D1::ColorF(0.082f, 0.396f, 0.753f, 0.88f); // #1565C0 Aegean cobalt
-        colors.captionHover    = D2D1::ColorF(0.149f, 0.102f, 0.173f, 1.0f);
-        colors.headerIcon      = D2D1::ColorF(0.914f, 0.118f, 0.471f, 1.0f); // #E91E78 Bougainvillea magenta
-        colors.brandAccent     = D2D1::ColorF(0.914f, 0.118f, 0.471f, 1.0f); // #E91E78
-        colors.homeBadgeBg     = D2D1::ColorF(0.149f, 0.102f, 0.173f, 1.0f);
-        colors.tooltipBg       = D2D1::ColorF(0.078f, 0.059f, 0.086f, 0.98f);
-        colors.tooltipBorder   = D2D1::ColorF(0.914f, 0.118f, 0.471f, 0.75f);
-        colors.tooltipText     = D2D1::ColorF(0.953f, 0.925f, 0.894f, 1.0f);
-        colors.menuBg          = D2D1::ColorF(0.063f, 0.047f, 0.071f, 1.0f);
-        colors.menuBorder      = D2D1::ColorF(0.165f, 0.118f, 0.184f, 1.0f);
-        colors.menuSeparator   = D2D1::ColorF(0.165f, 0.118f, 0.184f, 1.0f);
-        colors.menuHover       = D2D1::ColorF(0.082f, 0.396f, 0.753f, 1.0f); // #1565C0 Aegean cobalt hover
-        colors.menuText        = D2D1::ColorF(0.953f, 0.925f, 0.894f, 1.0f);
-        colors.menuShortcut    = D2D1::ColorF(0.651f, 0.604f, 0.659f, 1.0f);
-        colors.tabBarBg        = D2D1::ColorF(0.063f, 0.047f, 0.071f, 1.0f);
-        colors.tabActiveBg     = D2D1::ColorF(0.078f, 0.059f, 0.086f, 1.0f);
-        colors.tabBorder       = D2D1::ColorF(0.165f, 0.118f, 0.184f, 1.0f);
-        colors.currentLineBg   = D2D1::ColorF(0.122f, 0.086f, 0.141f, 1.0f); // #1F1624
-        colors.lineNumber      = D2D1::ColorF(0.427f, 0.376f, 0.439f, 1.0f); // #6D6070
-        colors.syntaxKeyword   = D2D1::ColorF(0.302f, 0.639f, 1.000f, 1.0f); // #4DA3FF Aegean azure
-        colors.syntaxType      = D2D1::ColorF(1.000f, 0.502f, 0.671f, 1.0f); // #FF80AB Petal pink
-        colors.syntaxString    = D2D1::ColorF(0.612f, 0.800f, 0.396f, 1.0f); // #9CCC65 Sunlit olive leaf
-        colors.syntaxComment   = D2D1::ColorF(0.427f, 0.376f, 0.439f, 1.0f); // #6D6070 Weathered stone
-        colors.syntaxNumber    = D2D1::ColorF(1.000f, 0.820f, 0.400f, 1.0f); // #FFD166 Sunlit brass
-        colors.syntaxOperator  = D2D1::ColorF(0.914f, 0.118f, 0.471f, 1.0f); // #E91E78 Bougainvillea magenta
-        colors.syntaxTag       = D2D1::ColorF(0.914f, 0.118f, 0.471f, 1.0f); // #E91E78
-        colors.syntaxAttribute = D2D1::ColorF(0.478f, 0.820f, 1.000f, 1.0f); // #7AD1FF Sky blue
-        colors.bracket1        = D2D1::ColorF(0.914f, 0.118f, 0.471f, 1.0f); // #E91E78
-        colors.bracket2        = D2D1::ColorF(0.302f, 0.639f, 1.000f, 1.0f); // #4DA3FF
-        colors.bracket3        = D2D1::ColorF(0.612f, 0.800f, 0.396f, 1.0f); // #9CCC65
     } else {
         // Default Dark Theme Colors
         colors.windowBg        = D2D1::ColorF(0.24f, 0.08f, 0.38f, 1.0f);   // #3D1461
