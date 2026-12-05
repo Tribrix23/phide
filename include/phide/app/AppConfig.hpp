@@ -54,7 +54,7 @@ struct AppConfig {
     bool showBreadcrumbs = true;        ///< True if file breadcrumbs hierarchy is visible above editor.
     bool showLineNumbers = true;        ///< True if line numbers gutter is rendered. Default enabled.
     bool showStatusBar = true;          ///< True if bottom status bar is rendered. Default enabled.
-    bool enableMarkdownPreview = true;  ///< True if markdown preview split pane is automatically opened when opening a markdown file. Default enabled.
+    bool enableMarkdownPreview = false; ///< True if markdown preview split pane is automatically opened when opening a markdown file. Default disabled.
     bool enableCodeLens = true;         ///< True if CodeLens Run/Debug actions are rendered above functions. Default enabled.
     bool enableGitLens = true;          ///< True if GitLens inline blame and authorship annotations are rendered. Default enabled.
     bool wordWrap = false;              ///< True if word wrap is enabled in editor.

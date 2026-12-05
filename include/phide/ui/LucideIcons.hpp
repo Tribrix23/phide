@@ -288,6 +288,11 @@ public:
     void DrawMoreHorizontal(ID2D1RenderTarget* pRT, const D2D1_RECT_F& bounds, ID2D1Brush* pBrush) const;
 
     /**
+     * @brief Draws the vector Eye icon (preview mode).
+     */
+    void DrawEye(ID2D1RenderTarget* pRT, const D2D1_RECT_F& bounds, ID2D1Brush* pBrush, float strokeWidth = 1.4f) const;
+
+    /**
      * @brief Draws the 3-layer blue waveform Monitor app icon matching user image reference.
      */
     void DrawMonitorAppIcon(ID2D1RenderTarget* pRT, const D2D1_RECT_F& bounds) const;

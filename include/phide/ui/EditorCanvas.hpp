@@ -18,6 +18,8 @@
 #include <cmath>
 #include <list>
 #include <unordered_map>
+#include <array>
+#include "phide/ui/TooltipAnim.hpp"
 #include "phide/app/AppConfig.hpp"
 #include "phide/app/LocalTimeline.hpp"
 #include "phide/ui/Theme.hpp"
@@ -49,6 +51,8 @@
 #include "phide/ui/ErdView.hpp"
 #include "phide/ui/AuditView.hpp"
 #include <unordered_map>
+#include <array>
+#include "phide/ui/TooltipAnim.hpp"
 
 namespace phide::ui {
 
@@ -1639,12 +1643,30 @@ public:
     [[nodiscard]] bool GetSplitLockScroll() const noexcept { return m_splitLockScroll; }
     [[nodiscard]] const D2D1_RECT_F& GetSplitLockScrollBtnBounds() const noexcept { return m_rcSplitLockScrollBtn; }
     [[nodiscard]] const D2D1_RECT_F& GetSplitSwapPanesBtnBounds() const noexcept { return m_rcSplitSwapPanesBtn; }
+    [[nodiscard]] const D2D1_RECT_F& GetTabMoreBtnBounds() const noexcept { return m_rcTabMoreBtn; }
+    [[nodiscard]] bool HitTestTabMoreBtn(POINT pt, int& outGroupIdx) const noexcept {
+        for (int g = 0; g < 4; ++g) {
+            const auto& r = m_rcTabMoreBtns[static_cast<size_t>(g)];
+            if (r.right > r.left && pt.x >= r.left && pt.x <= r.right && pt.y >= r.top && pt.y <= r.bottom) {
+                outGroupIdx = g;
+                return true;
+            }
+        }
+        if (m_rcTabMoreBtn.right > m_rcTabMoreBtn.left &&
+            pt.x >= m_rcTabMoreBtn.left && pt.x <= m_rcTabMoreBtn.right &&
+            pt.y >= m_rcTabMoreBtn.top && pt.y <= m_rcTabMoreBtn.bottom) {
+            outGroupIdx = -1;
+            return true;
+        }
+        return false;
+    }
     [[nodiscard]] const D2D1_RECT_F& GetConflictBannerResolveBounds() const noexcept { return m_conflictBannerResolveBounds; }
     [[nodiscard]] const D2D1_RECT_F& GetConflictBannerAcceptCurBounds() const noexcept { return m_conflictBannerAcceptCurBounds; }
     [[nodiscard]] const D2D1_RECT_F& GetConflictBannerAcceptIncBounds() const noexcept { return m_conflictBannerAcceptIncBounds; }
     [[nodiscard]] const D2D1_RECT_F& GetGutterConfigGearBounds() const noexcept { return m_gutterConfigGearBounds; }
     bool SetHoveredSplitTrayBtn(POINT pt) noexcept {
         int next = -1;
+        int dummyG = -1;
         if (m_rcSplitLockScrollBtn.right > m_rcSplitLockScrollBtn.left &&
             pt.x >= m_rcSplitLockScrollBtn.left && pt.x <= m_rcSplitLockScrollBtn.right &&
             pt.y >= m_rcSplitLockScrollBtn.top && pt.y <= m_rcSplitLockScrollBtn.bottom) {
@@ -1653,13 +1675,19 @@ public:
                    pt.x >= m_rcSplitSwapPanesBtn.left && pt.x <= m_rcSplitSwapPanesBtn.right &&
                    pt.y >= m_rcSplitSwapPanesBtn.top && pt.y <= m_rcSplitSwapPanesBtn.bottom) {
             next = 1;
+        } else if (HitTestTabMoreBtn(pt, dummyG)) {
+            next = 2;
         }
-        if (next != m_hoveredSplitTrayBtn) {
+        if (next != m_hoveredSplitTrayBtn || dummyG != m_hoveredTabMoreGroup) {
             m_hoveredSplitTrayBtn = next;
+            m_hoveredTabMoreGroup = dummyG;
+            m_splitTrayTooltipAnim.SetTarget(next);
             return true;
         }
         return false;
     }
+    bool UpdateTooltipAnim(ULONGLONG nowMs) noexcept { return m_splitTrayTooltipAnim.Update(nowMs); }
+    [[nodiscard]] bool NeedsTooltipTimer() const noexcept { return m_splitTrayTooltipAnim.NeedsTimer(); }
 
     InlineFindBarState& GetFindBar() noexcept { return m_findBar; }
     const InlineFindBarState& GetFindBar() const noexcept { return m_findBar; }
@@ -1825,6 +1853,12 @@ private:
     bool m_splitLockScroll = false;
     D2D1_RECT_F m_rcSplitLockScrollBtn{};
     D2D1_RECT_F m_rcSplitSwapPanesBtn{};
+    D2D1_RECT_F m_rcTabMoreBtn{};
+    std::array<D2D1_RECT_F, 4> m_rcTabMoreBtns{};
+    int m_hoveredTabMoreGroup = -1;
+    D2D1_RECT_F m_pendingSplitTrayTooltipRect{};
+    const wchar_t* m_pendingSplitTrayTooltipText = nullptr;
+    TooltipAnimState m_splitTrayTooltipAnim;
     D2D1_RECT_F m_conflictBannerResolveBounds{};
     D2D1_RECT_F m_conflictBannerAcceptCurBounds{};
     D2D1_RECT_F m_conflictBannerAcceptIncBounds{};

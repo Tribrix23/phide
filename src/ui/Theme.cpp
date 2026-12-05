@@ -7,6 +7,7 @@
 #include "phide/plugin/PluginManager.hpp"
 #include <filesystem>
 #include <windows.h>
+#include <wincodec.h>
 
 namespace phide::ui {
 
@@ -1562,9 +1563,9 @@ void Theme::SetThemeMode(ThemeMode mode) {
         colors.headerIcon      = D2D1::ColorF(0.82f, 0.82f, 0.86f, 1.0f);   // #D1D1DB Bright silver
         colors.brandAccent     = D2D1::ColorF(0.0f, 0.471f, 0.831f, 1.0f);   // #0078D4
         colors.homeBadgeBg     = D2D1::ColorF(0.165f, 0.176f, 0.180f, 1.0f);
-        colors.tooltipBg       = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f);
-        colors.tooltipBorder   = D2D1::ColorF(0.78f, 0.78f, 0.82f, 1.0f);
-        colors.tooltipText     = D2D1::ColorF(0.08f, 0.08f, 0.08f, 1.0f);
+        colors.tooltipBg       = D2D1::ColorF(0.169f, 0.176f, 0.188f, 0.98f); // #2B2D30
+        colors.tooltipBorder   = D2D1::ColorF(0.285f, 0.295f, 0.320f, 1.0f);
+        colors.tooltipText     = D2D1::ColorF(0.910f, 0.920f, 0.940f, 1.0f);
         colors.menuBg          = D2D1::ColorF(0.122f, 0.122f, 0.122f, 1.0f);
         colors.menuBorder      = D2D1::ColorF(0.271f, 0.271f, 0.271f, 1.0f);
         colors.menuSeparator   = D2D1::ColorF(0.235f, 0.235f, 0.235f, 1.0f);
@@ -1796,6 +1797,61 @@ Theme::SetiIconInfo Theme::GetSetiIcon(const std::wstring& filename, bool isFold
     }
 
     return { 0xE023, brushSetiDefault ? brushSetiDefault.Get() : brushIconGray.Get() };
+}
+
+ID2D1Bitmap* Theme::GetAssetBitmap(ID2D1RenderTarget* pRT, const std::wstring& filename) {
+    if (!pRT || filename.empty()) return nullptr;
+    if (m_cachedAssetRT != pRT) {
+        m_assetBitmaps.clear();
+        m_cachedAssetRT = pRT;
+    }
+    auto it = m_assetBitmaps.find(filename);
+    if (it != m_assetBitmaps.end() && it->second) {
+        return it->second.Get();
+    }
+
+    std::vector<std::wstring> candidates = {
+        L"assets/" + filename,
+        L"bin/assets/" + filename,
+        L"../assets/" + filename,
+        filename
+    };
+    wchar_t modPath[MAX_PATH]{};
+    if (GetModuleFileNameW(nullptr, modPath, MAX_PATH)) {
+        std::filesystem::path exeDir = std::filesystem::path(modPath).parent_path();
+        candidates.push_back((exeDir / L"assets" / filename).wstring());
+        candidates.push_back((exeDir / L".." / L"assets" / filename).wstring());
+    }
+    std::wstring foundPath;
+    for (const auto& c : candidates) {
+        std::error_code ec;
+        if (std::filesystem::exists(c, ec)) {
+            foundPath = c;
+            break;
+        }
+    }
+    if (foundPath.empty()) return nullptr;
+
+    ComPtr<IWICImagingFactory> pWicFactory;
+    if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&pWicFactory)))) {
+        ComPtr<IWICBitmapDecoder> pDecoder;
+        if (SUCCEEDED(pWicFactory->CreateDecoderFromFilename(foundPath.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &pDecoder))) {
+            ComPtr<IWICBitmapFrameDecode> pFrame;
+            if (SUCCEEDED(pDecoder->GetFrame(0, &pFrame))) {
+                ComPtr<IWICFormatConverter> pConverter;
+                if (SUCCEEDED(pWicFactory->CreateFormatConverter(&pConverter))) {
+                    if (SUCCEEDED(pConverter->Initialize(pFrame.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0.0f, WICBitmapPaletteTypeMedianCut))) {
+                        ComPtr<ID2D1Bitmap> pBmp;
+                        if (SUCCEEDED(pRT->CreateBitmapFromWicBitmap(pConverter.Get(), nullptr, &pBmp)) && pBmp) {
+                            m_assetBitmaps[filename] = pBmp;
+                            return pBmp.Get();
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return nullptr;
 }
 
 } // namespace phide::ui

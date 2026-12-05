@@ -17,6 +17,7 @@
 #include "phide/ui/Theme.hpp"
 #include "phide/ui/LucideIcons.hpp"
 #include "phide/ui/PhideLogo.hpp"
+#include "phide/ui/TooltipAnim.hpp"
 
 namespace phide::ui {
 
@@ -183,6 +184,8 @@ public:
      * @return True if state changed and repaint is needed.
      */
     bool UpdateHoverState(HeaderMenuId hoveredMenu, CaptionButtonType hoveredCaption, HeaderExecId hoveredExec = HeaderExecId::None);
+    bool UpdateTooltipAnim(ULONGLONG nowMs) noexcept { return m_tooltipAnim.Update(nowMs); }
+    [[nodiscard]] bool NeedsTooltipTimer() const noexcept { return m_tooltipAnim.NeedsTimer(); }
 
     [[nodiscard]] HeaderMenuId GetHoveredMenu() const noexcept { return m_hoveredMenu; }
     [[nodiscard]] CaptionButtonType GetHoveredCaption() const noexcept { return m_hoveredCaption; }
@@ -466,7 +469,9 @@ private:
     D2D1_RECT_F m_rcRunTarget{};
     bool m_hoveredRunTarget = false;
     int m_selectedRunTargetIdx = 0;
-    std::wstring m_runTargetLabel = L"Active File";
+    std::wstring m_runTargetLabel = L"Current File";
+    TooltipAnimState m_tooltipAnim;
+    void SyncTooltipTarget() noexcept;
     std::wstring m_activeFileName;
 
     // Extensions (2x2 grid) button (Image 2)

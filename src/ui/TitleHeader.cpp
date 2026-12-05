@@ -201,27 +201,8 @@ void TitleHeader::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
         if (tipX + tipW > clientWidth - 10.0f) tipX = clientWidth - tipW - 10.0f;
 
         D2D1_RECT_F rcTip = D2D1::RectF(tipX, tipY, tipX + tipW, tipY + tipH);
-        D2D1_ROUNDED_RECT rrcTip = D2D1::RoundedRect(rcTip, 4.0f, 4.0f);
-
-        pRT->FillRoundedRectangle(rrcTip, theme.brushTooltipBg.Get());
-        pRT->DrawRoundedRectangle(rrcTip, theme.brushTooltipBorder.Get(), 1.0f);
-
-        IDWriteTextFormat* tipFmt = theme.fontTooltip ? theme.fontTooltip.Get() : theme.fontHint.Get();
-        if (tipFmt) {
-            DWRITE_TEXT_ALIGNMENT prevAlign = tipFmt->GetTextAlignment();
-            DWRITE_PARAGRAPH_ALIGNMENT prevPAlign = tipFmt->GetParagraphAlignment();
-            tipFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-            tipFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            pRT->DrawText(
-                hoveredItemPtr->label,
-                static_cast<UINT32>(textLen),
-                tipFmt,
-                rcTip,
-                theme.brushTooltipText ? theme.brushTooltipText.Get() : theme.brushTextPrimary.Get()
-            );
-            tipFmt->SetTextAlignment(prevAlign);
-            tipFmt->SetParagraphAlignment(prevPAlign);
-        }
+        m_tooltipAnim.lastRect = rcTip;
+        m_tooltipAnim.lastText = hoveredItemPtr->label;
     }
 
     // 3. Render Top-Right Execution Control Widget (Run ▶, Debug 🐞, Terminal >_)
@@ -250,7 +231,7 @@ void TitleHeader::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
     const float execBtnW      = config.ScaleF(28.0f);
     const float execBtnH      = config.ScaleF(26.0f);
     const float execY         = (h - execBtnH) / 2.0f;
-    const float execRight     = clientWidth - captionTotalW - config.ScaleF(138.0f);
+    const float execRight     = clientWidth - captionTotalW - config.ScaleF(86.0f);
     const size_t numExecBtns  = m_execButtons.size();
     const float execStartX    = execRight - (static_cast<float>(numExecBtns) * execBtnW + static_cast<float>(numExecBtns - 1) * execGap);
 
@@ -284,7 +265,7 @@ void TitleHeader::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
     // 3a2. Run Target Selector Dropdown directly to the left of Execution controls (fixed width, ellipsis trimming, transparent)
     std::wstring displayRunLabel = m_runTargetLabel;
     if (m_selectedRunTargetIdx == 0) {
-        displayRunLabel = m_activeFileName.empty() ? L"No File" : m_activeFileName;
+        displayRunLabel = !m_activeFileName.empty() ? m_activeFileName : L"Current File";
     }
     const float runCfgW = config.ScaleF(122.0f);
     const float runCfgGap = config.ScaleF(6.0f);
@@ -300,18 +281,30 @@ void TitleHeader::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
     }
     {
         ID2D1Brush* pRunCfgBrush = theme.IsDarkMode() ? theme.brushTextWhite.Get() : theme.brushTextPrimary.Get();
-        D2D1_RECT_F rcCfgIco = D2D1::RectF(m_rcRunTarget.left + config.ScaleF(6.0f), m_rcRunTarget.top + config.ScaleF(6.0f),
-                                           m_rcRunTarget.left + config.ScaleF(22.0f), m_rcRunTarget.bottom - config.ScaleF(6.0f));
-        if (m_selectedRunTargetIdx == 1) {
-            m_icons.DrawServer(pRT, rcCfgIco, pRunCfgBrush, 1.3f);
-        } else if (m_selectedRunTargetIdx == 2) {
-            m_icons.DrawTaskRunner(pRT, rcCfgIco, pRunCfgBrush, 1.3f);
-        } else if (!m_activeFileName.empty()) {
-            auto setiInfo = theme.GetSetiIcon(m_activeFileName, false, false);
-            if (auto* pIcoFont = theme.GetIconFont(setiInfo); pIcoFont && setiInfo.pBrush) {
-                pRT->DrawText(&setiInfo.glyph, 1, pIcoFont, rcCfgIco, setiInfo.pBrush);
+        const float icoSz = config.ScaleF(14.5f);
+        const float icoTop = (m_rcRunTarget.top + m_rcRunTarget.bottom - icoSz) * 0.5f;
+        D2D1_RECT_F rcCfgIco = D2D1::RectF(m_rcRunTarget.left + config.ScaleF(6.5f), icoTop,
+                                           m_rcRunTarget.left + config.ScaleF(6.5f) + icoSz, icoTop + icoSz);
+        const std::wstring iconFile = (m_selectedRunTargetIdx >= 100) ? m_runTargetLabel : m_activeFileName;
+        auto endsWithNoCase = [](const std::wstring& s, const wchar_t* suf) {
+            size_t sl = s.size(), fl = wcslen(suf);
+            return sl >= fl && _wcsicmp(s.c_str() + sl - fl, suf) == 0;
+        };
+        if (m_selectedRunTargetIdx >= 1 && m_selectedRunTargetIdx < 100) {
+            m_icons.DrawRun(pRT, rcCfgIco, pRunCfgBrush, 1.3f);
+        } else if (!iconFile.empty()) {
+            ID2D1Bitmap* pPyBmp = (endsWithNoCase(iconFile, L".py") || endsWithNoCase(iconFile, L".pyw") || endsWithNoCase(iconFile, L".pyi"))
+                ? theme.GetAssetBitmap(pRT, L"python.png")
+                : nullptr;
+            if (pPyBmp) {
+                pRT->DrawBitmap(pPyBmp, rcCfgIco, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
             } else {
-                m_icons.DrawFileIcon(pRT, theme, rcCfgIco, LucideIcons::GetIconTypeForPath(m_activeFileName, false, false));
+                auto setiInfo = theme.GetSetiIcon(iconFile, false, false);
+                if (auto* pIcoFont = theme.GetIconFont(setiInfo); pIcoFont && setiInfo.pBrush) {
+                    pRT->DrawText(&setiInfo.glyph, 1, pIcoFont, rcCfgIco, setiInfo.pBrush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                } else {
+                    m_icons.DrawFileIcon(pRT, theme, rcCfgIco, LucideIcons::GetIconTypeForPath(iconFile, false, false));
+                }
             }
         } else {
             m_icons.DrawFile(pRT, D2D1::RectF(rcCfgIco.left - config.ScaleF(4.5f), rcCfgIco.top - config.ScaleF(4.5f),
@@ -370,10 +363,14 @@ void TitleHeader::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
     m_rcZoomIn = D2D1::RectF(zoomRight - zoomBtnW, zoomTop, zoomRight, zoomBottom);
 
     // 3c. Runtimes / Extensions Button (2x2 square grid icon) placed at the top of the right-side chrome rail
+    // When Notifications is in RightTop (5), Bell sits ABOVE Runtimes; in RightBottom (4), Bell sits UNDER Runtimes.
     const float extBtnW = config.ScaleF(30.0f);
     const float extBtnH = extBtnW;
     const float extBtnX = clientWidth - btnW + (btnW - extBtnW) * 0.5f;
-    const float extBtnY = h + config.ScaleF(8.0f);
+    const float railTopY = h + config.ScaleF(8.0f);
+    const float extBtnY = (m_showNotificationsBell && m_notificationsDockPos == 5)
+        ? (railTopY + extBtnH + config.ScaleF(6.0f))
+        : railTopY;
     m_rcExtensions = D2D1::RectF(extBtnX, extBtnY, extBtnX + extBtnW, extBtnY + extBtnH);
 
     D2D1_ROUNDED_RECT rrcExtensions = D2D1::RoundedRect(m_rcExtensions, 5.0f, 5.0f);
@@ -400,24 +397,19 @@ void TitleHeader::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
         if (tipX < 10.0f) tipX = 10.0f;
 
         D2D1_RECT_F rcTip = D2D1::RectF(tipX, tipY, tipX + tipW, tipY + tipH);
-        D2D1_ROUNDED_RECT rrcTip = D2D1::RoundedRect(rcTip, 4.0f, 4.0f);
-        pRT->FillRoundedRectangle(rrcTip, theme.brushTooltipBg.Get());
-        pRT->DrawRoundedRectangle(rrcTip, theme.brushTooltipBorder.Get(), 1.0f);
-        pRT->DrawText(
-            tipText,
-            static_cast<UINT32>(textLen),
-            theme.fontTooltip ? theme.fontTooltip.Get() : theme.fontHint.Get(),
-            rcTip,
-            theme.brushTooltipText ? theme.brushTooltipText.Get() : theme.brushTextPrimary.Get()
-        );
+        m_tooltipAnim.lastRect = rcTip;
+        m_tooltipAnim.lastText = tipText;
     }
 
-    // 3c-0. Notifications Bell Button on the right-side chrome rail (RightTop under Runtimes, or RightBottom/BottomRight at bottom)
+    // 3c-0. Notifications Bell Button on the right-side chrome rail:
+    // RightTop (5) = above Runtimes; RightBottom (4) = under Runtimes; BottomRight (3) = bottom of right rail.
     if (m_showNotificationsBell && (m_notificationsDockPos == 5 || m_notificationsDockPos == 4 || m_notificationsDockPos == 3)) {
         const float notifBtnY = (m_notificationsDockPos == 5)
-            ? (extBtnY + extBtnH + config.ScaleF(6.0f))
-            : (std::max)(extBtnY + extBtnH + config.ScaleF(6.0f),
-                         (m_rightRailBottomY > 0.0f ? m_rightRailBottomY : config.ScaleF(600.0f)) - extBtnH - config.ScaleF(12.0f));
+            ? railTopY
+            : (m_notificationsDockPos == 4)
+                ? (extBtnY + extBtnH + config.ScaleF(6.0f))
+                : (std::max)(extBtnY + extBtnH + config.ScaleF(6.0f),
+                             (m_rightRailBottomY > 0.0f ? m_rightRailBottomY : config.ScaleF(600.0f)) - extBtnH - config.ScaleF(12.0f));
         m_rcNotifications = D2D1::RectF(extBtnX, notifBtnY, extBtnX + extBtnW, notifBtnY + extBtnH);
         D2D1_ROUNDED_RECT rrcNotif = D2D1::RoundedRect(m_rcNotifications, 5.0f, 5.0f);
         if (m_hoveredNotifications || m_activeNotifications) {
@@ -447,61 +439,28 @@ void TitleHeader::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
             float tipY     = m_rcNotifications.top + (extBtnH - tipH) * 0.5f;
             if (tipX < 10.0f) tipX = 10.0f;
             D2D1_RECT_F rcTip = D2D1::RectF(tipX, tipY, tipX + tipW, tipY + tipH);
-            D2D1_ROUNDED_RECT rrcTip = D2D1::RoundedRect(rcTip, 4.0f, 4.0f);
-            pRT->FillRoundedRectangle(rrcTip, theme.brushTooltipBg.Get());
-            pRT->DrawRoundedRectangle(rrcTip, theme.brushTooltipBorder.Get(), 1.0f);
-            pRT->DrawText(tipText, static_cast<UINT32>(textLen),
-                          theme.fontTooltip ? theme.fontTooltip.Get() : theme.fontHint.Get(),
-                          rcTip, theme.brushTooltipText ? theme.brushTooltipText.Get() : theme.brushTextPrimary.Get());
+            m_tooltipAnim.lastRect = rcTip;
+            m_tooltipAnim.lastText = tipText;
         }
     } else {
         m_rcNotifications = {};
     }
 
-    // 3c-1. Web Server (nginx) & Database (phpMyAdmin) Action Buttons with State Morphing (Image 2)
-    // Server button dimensions and morph text
+    // 3c-1. Web Server (nginx) & Database (phpMyAdmin) Compact Icon Buttons with Upper-Right Status Circle
     const float hdrActH = zoomBottom - zoomTop;
     const float hdrActY = zoomTop;
-    float srvW = hdrActH;
-    bool isSrvExpanded = false;
-    std::wstring srvText;
-    if (m_serverState == ServerState::Starting) {
-        srvW = config.ScaleF(118.0f);
-        isSrvExpanded = true;
-        srvText = L"Starting nginx...";
-    } else if (m_serverState == ServerState::Running) {
-        srvW = m_hoveredServer ? config.ScaleF(154.0f) : config.ScaleF(112.0f);
-        isSrvExpanded = true;
-        srvText = m_hoveredServer ? L"nginx log" : L"nginx is up";
-    } else if (m_serverState == ServerState::Failed) {
-        srvW = m_hoveredServer ? config.ScaleF(150.0f) : config.ScaleF(108.0f);
-        isSrvExpanded = true;
-        srvText = m_hoveredServer ? L"View Log" : L"nginx failed";
-    }
+    const float srvW = hdrActH;
+    const float dbW = hdrActH;
 
-    // Database button dimensions and morph text
-    float dbW = hdrActH;
-    bool isDbExpanded = false;
-    std::wstring dbText;
-    if (m_databaseState == DatabaseState::Starting) {
-        dbW = config.ScaleF(110.0f);
-        isDbExpanded = true;
-        dbText = L"Starting DB...";
-    } else if (m_databaseState == DatabaseState::Retrying) {
-        dbW = config.ScaleF(122.0f);
-        isDbExpanded = true;
-        dbText = L"Retrying... (" + std::to_wstring(m_databaseRetryCount) + L"/3)";
-    } else if (m_databaseState == DatabaseState::Running) {
-        dbW = m_hoveredDatabase ? config.ScaleF(182.0f) : config.ScaleF(138.0f);
-        dbText = m_hoveredDatabase ? L"phpMyAdmin log" : L"phpMyAdmin is up";
-        isDbExpanded = true;
-    } else if (m_databaseState == DatabaseState::Failed) {
-        dbW = m_hoveredDatabase ? config.ScaleF(150.0f) : config.ScaleF(108.0f);
-        isDbExpanded = true;
-        dbText = m_hoveredDatabase ? L"View Log" : L"db failed";
+    const bool showZoomWidget = (zoomLeft - config.ScaleF(8.0f) - srvW - config.ScaleF(6.0f) - dbW >= leftMenusEndX + config.ScaleF(8.0f));
+    if (!showZoomWidget) {
+        m_rcZoomContainer = {};
+        m_rcZoomOut = {};
+        m_rcZoomReset = {};
+        m_rcZoomIn = {};
     }
-
-    const float srvBtnX = zoomLeft - config.ScaleF(8.0f) - srvW;
+    const float srvAnchorLeft = showZoomWidget ? zoomLeft : m_rcRunTarget.left;
+    const float srvBtnX = srvAnchorLeft - config.ScaleF(8.0f) - srvW;
     m_rcServer = D2D1::RectF(srvBtnX, hdrActY, srvBtnX + srvW, hdrActY + hdrActH);
 
     const float dbBtnX = srvBtnX - config.ScaleF(6.0f) - dbW;
@@ -555,192 +514,68 @@ void TitleHeader::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
     }
 
     // --- Render Web Server Button (nginx) ---
+    m_rcSrvPillSettings = D2D1::RectF(0, 0, 0, 0);
+    m_rcSrvPillBrowser = D2D1::RectF(0, 0, 0, 0);
     D2D1_ROUNDED_RECT rrcServer = D2D1::RoundedRect(m_rcServer, 5.0f, 5.0f);
-    if (m_serverState == ServerState::Running) {
-        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> bBg, bBdr;
-        pRT->CreateSolidColorBrush(D2D1::ColorF(0.12f, 0.50f, 0.25f, 0.22f), &bBg);
-        pRT->CreateSolidColorBrush(D2D1::ColorF(0.20f, 0.70f, 0.35f, 0.65f), &bBdr);
-        if (bBg) pRT->FillRoundedRectangle(rrcServer, bBg.Get());
-        if (bBdr) pRT->DrawRoundedRectangle(rrcServer, bBdr.Get(), 0.8f);
-    } else if (m_serverState == ServerState::Failed) {
-        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> bBg, bBdr;
-        pRT->CreateSolidColorBrush(D2D1::ColorF(0.85f, 0.20f, 0.20f, 0.25f), &bBg);
-        pRT->CreateSolidColorBrush(D2D1::ColorF(0.95f, 0.35f, 0.35f, 0.70f), &bBdr);
-        if (bBg) pRT->FillRoundedRectangle(rrcServer, bBg.Get());
-        if (bBdr) pRT->DrawRoundedRectangle(rrcServer, bBdr.Get(), 0.8f);
-    } else if (m_serverState == ServerState::Starting) {
-        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> bBg, bBdr;
-        pRT->CreateSolidColorBrush(D2D1::ColorF(0.20f, 0.45f, 0.85f, 0.25f), &bBg);
-        pRT->CreateSolidColorBrush(D2D1::ColorF(0.35f, 0.60f, 0.95f, 0.70f), &bBdr);
-        if (bBg) pRT->FillRoundedRectangle(rrcServer, bBg.Get());
-        if (bBdr) pRT->DrawRoundedRectangle(rrcServer, bBdr.Get(), 0.8f);
-    } else if (m_hoveredServer || m_showServerDropdown) {
+    if (m_hoveredServer || m_showServerDropdown) {
         pRT->FillRoundedRectangle(rrcServer, theme.brushItemHover.Get());
         pRT->DrawRoundedRectangle(rrcServer, theme.brushBorderSubtle.Get(), 0.8f);
     }
 
     D2D1_RECT_F rcSrvIcon = D2D1::RectF(srvBtnX, hdrActY, srvBtnX + hdrActH, hdrActY + hdrActH);
     ID2D1Brush* pSrvBrush = theme.IsDarkMode() ? theme.brushTextWhite.Get() : theme.brushTextPrimary.Get();
-    if (m_serverState == ServerState::Running) {
-        pSrvBrush = theme.brushRunGreen ? theme.brushRunGreen.Get() : theme.brushTextWhite.Get();
-    } else if (m_serverState == ServerState::Failed) {
-        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> bRed;
-        pRT->CreateSolidColorBrush(D2D1::ColorF(0.95f, 0.35f, 0.35f, 1.0f), &bRed);
-        if (bRed) pSrvBrush = bRed.Get();
-    }
+    m_icons.DrawServer(pRT, rcSrvIcon, pSrvBrush, 1.4f);
 
-    // Hover on running/failed changes icon to Log icon (per user request!)
-    if ((m_serverState == ServerState::Running || m_serverState == ServerState::Failed) && m_hoveredServer) {
-        m_icons.DrawLogIcon(pRT, rcSrvIcon, pSrvBrush, 1.4f);
-    } else {
-        m_icons.DrawServer(pRT, rcSrvIcon, pSrvBrush, 1.4f);
-    }
-
-    if (isSrvExpanded && !srvText.empty()) {
-        float labelRight = srvBtnX + srvW - config.ScaleF(6.0f);
-        if (m_hoveredServer && (m_serverState == ServerState::Running || m_serverState == ServerState::Failed)) {
-            const float miniW = config.ScaleF(18.0f);
-            const float miniH = config.ScaleF(18.0f);
-            const float miniY = hdrActY + (hdrActH - miniH) * 0.5f;
-
-            float srvSetX = m_rcServer.right - miniW - config.ScaleF(4.0f);
-            m_rcSrvPillSettings = D2D1::RectF(srvSetX, miniY, srvSetX + miniW, miniY + miniH);
-
-            float srvBroX = srvSetX - miniW - config.ScaleF(3.0f);
-            m_rcSrvPillBrowser = D2D1::RectF(srvBroX, miniY, srvBroX + miniW, miniY + miniH);
-
-            labelRight = srvBroX - config.ScaleF(3.0f);
-
-            // Draw Browser action button (↗) inside Server pill
-            if (m_hoveredSrvPillBrowser && theme.brushItemHover) {
-                pRT->FillRoundedRectangle(D2D1::RoundedRect(m_rcSrvPillBrowser, 3.5f, 3.5f), theme.brushItemHover.Get());
-            }
-            m_icons.DrawExternalLink(pRT, m_rcSrvPillBrowser, pSrvBrush, 1.2f);
-
-            // Draw Settings action button (⚙) inside Server pill
-            if (m_hoveredSrvPillSettings && theme.brushItemHover) {
-                pRT->FillRoundedRectangle(D2D1::RoundedRect(m_rcSrvPillSettings, 3.5f, 3.5f), theme.brushItemHover.Get());
-            }
-            m_icons.DrawSettings(pRT, m_rcSrvPillSettings, pSrvBrush, 1.2f);
-        } else {
-            m_rcSrvPillSettings = D2D1::RectF(0, 0, 0, 0);
-            m_rcSrvPillBrowser = D2D1::RectF(0, 0, 0, 0);
-        }
-
-        D2D1_RECT_F rcSrvLabel = D2D1::RectF(srvBtnX + hdrActH - config.ScaleF(2.0f), hdrActY, labelRight, hdrActY + hdrActH);
-        IDWriteTextFormat* pFmt = theme.fontCounterBadge ? theme.fontCounterBadge.Get() : (theme.fontHint ? theme.fontHint.Get() : theme.fontMenuItem.Get());
-        pRT->DrawText(srvText.c_str(), static_cast<UINT32>(srvText.size()), pFmt, rcSrvLabel, pSrvBrush);
-    } else if (m_serverLogOpened && (m_serverState == ServerState::Running || m_serverState == ServerState::Failed)) {
-        float dotX = m_rcServer.right - config.ScaleF(4.0f);
-        float dotY = m_rcServer.top + config.ScaleF(4.0f);
-        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> bDot;
-        D2D1_COLOR_F dotCol = (m_serverState == ServerState::Running) ? D2D1::ColorF(0.25f, 0.85f, 0.40f) : D2D1::ColorF(0.95f, 0.30f, 0.30f);
+    if (m_serverState == ServerState::Running || m_serverState == ServerState::Starting || m_serverState == ServerState::Failed) {
+        float dotX = m_rcServer.right - config.ScaleF(4.5f);
+        float dotY = m_rcServer.top + config.ScaleF(4.5f);
+        float dotR = config.ScaleF(3.0f);
+        D2D1_COLOR_F dotCol = (m_serverState == ServerState::Running)
+            ? D2D1::ColorF(0.22f, 0.85f, 0.44f, 1.0f)
+            : (m_serverState == ServerState::Starting ? D2D1::ColorF(0.95f, 0.72f, 0.20f, 1.0f) : D2D1::ColorF(0.95f, 0.30f, 0.30f, 1.0f));
+        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> bDot, bDotRing;
         pRT->CreateSolidColorBrush(dotCol, &bDot);
-        if (bDot) pRT->FillEllipse(D2D1::Ellipse(D2D1::Point2F(dotX, dotY), 2.2f, 2.2f), bDot.Get());
+        pRT->CreateSolidColorBrush(theme.colors.headerBg, &bDotRing);
+        if (bDotRing) pRT->FillEllipse(D2D1::Ellipse(D2D1::Point2F(dotX, dotY), dotR + config.ScaleF(1.0f), dotR + config.ScaleF(1.0f)), bDotRing.Get());
+        if (bDot) pRT->FillEllipse(D2D1::Ellipse(D2D1::Point2F(dotX, dotY), dotR, dotR), bDot.Get());
     }
 
     // --- Render Database Button (phpMyAdmin) ---
+    m_rcDbPillSettings = D2D1::RectF(0, 0, 0, 0);
+    m_rcDbPillBrowser = D2D1::RectF(0, 0, 0, 0);
     D2D1_ROUNDED_RECT rrcDatabase = D2D1::RoundedRect(m_rcDatabase, 5.0f, 5.0f);
-    if (m_databaseState == DatabaseState::Running) {
-        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> bBg, bBdr;
-        // User requirement: "the database color is white the icon and name"
-        // Translucent white glass pill with white border
-        pRT->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.12f), &bBg);
-        pRT->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.35f), &bBdr);
-        if (bBg) pRT->FillRoundedRectangle(rrcDatabase, bBg.Get());
-        if (bBdr) pRT->DrawRoundedRectangle(rrcDatabase, bBdr.Get(), 0.8f);
-    } else if (m_databaseState == DatabaseState::Retrying) {
-        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> bBg, bBdr;
-        pRT->CreateSolidColorBrush(D2D1::ColorF(0.85f, 0.60f, 0.15f, 0.25f), &bBg);
-        pRT->CreateSolidColorBrush(D2D1::ColorF(0.95f, 0.70f, 0.20f, 0.70f), &bBdr);
-        if (bBg) pRT->FillRoundedRectangle(rrcDatabase, bBg.Get());
-        if (bBdr) pRT->DrawRoundedRectangle(rrcDatabase, bBdr.Get(), 0.8f);
-    } else if (m_databaseState == DatabaseState::Failed) {
-        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> bBg, bBdr;
-        pRT->CreateSolidColorBrush(D2D1::ColorF(0.85f, 0.20f, 0.20f, 0.25f), &bBg);
-        pRT->CreateSolidColorBrush(D2D1::ColorF(0.95f, 0.35f, 0.35f, 0.70f), &bBdr);
-        if (bBg) pRT->FillRoundedRectangle(rrcDatabase, bBg.Get());
-        if (bBdr) pRT->DrawRoundedRectangle(rrcDatabase, bBdr.Get(), 0.8f);
-    } else if (m_databaseState == DatabaseState::Starting) {
-        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> bBg, bBdr;
-        pRT->CreateSolidColorBrush(D2D1::ColorF(0.20f, 0.45f, 0.85f, 0.25f), &bBg);
-        pRT->CreateSolidColorBrush(D2D1::ColorF(0.35f, 0.60f, 0.95f, 0.70f), &bBdr);
-        if (bBg) pRT->FillRoundedRectangle(rrcDatabase, bBg.Get());
-        if (bBdr) pRT->DrawRoundedRectangle(rrcDatabase, bBdr.Get(), 0.8f);
-    } else if (m_hoveredDatabase || m_showDatabaseDropdown) {
+    if (m_hoveredDatabase || m_showDatabaseDropdown) {
         pRT->FillRoundedRectangle(rrcDatabase, theme.brushItemHover.Get());
         pRT->DrawRoundedRectangle(rrcDatabase, theme.brushBorderSubtle.Get(), 0.8f);
     }
 
     D2D1_RECT_F rcDbIcon = D2D1::RectF(dbBtnX, hdrActY, dbBtnX + hdrActH, hdrActY + hdrActH);
     ID2D1Brush* pDbBrush = theme.IsDarkMode() ? theme.brushTextWhite.Get() : theme.brushTextPrimary.Get();
-    if (m_databaseState == DatabaseState::Running) {
-        pDbBrush = theme.IsDarkMode() ? theme.brushTextWhite.Get() : theme.brushTextPrimary.Get();
-    } else if (m_databaseState == DatabaseState::Retrying) {
-        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> bAmber;
-        pRT->CreateSolidColorBrush(D2D1::ColorF(0.95f, 0.75f, 0.20f, 1.0f), &bAmber);
-        if (bAmber) pDbBrush = bAmber.Get();
-    } else if (m_databaseState == DatabaseState::Failed) {
-        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> bRed;
-        pRT->CreateSolidColorBrush(D2D1::ColorF(0.95f, 0.35f, 0.35f, 1.0f), &bRed);
-        if (bRed) pDbBrush = bRed.Get();
-    }
+    m_icons.DrawDatabase(pRT, rcDbIcon, pDbBrush, 1.4f);
 
-    // Hover on running/failed changes icon to Log icon (per user request!)
-    if ((m_databaseState == DatabaseState::Running || m_databaseState == DatabaseState::Failed) && m_hoveredDatabase) {
-        m_icons.DrawLogIcon(pRT, rcDbIcon, pDbBrush, 1.4f);
-    } else {
-        m_icons.DrawDatabase(pRT, rcDbIcon, pDbBrush, 1.4f);
-    }
-
-    if (isDbExpanded && !dbText.empty()) {
-        float dbLabelRight = dbBtnX + dbW - config.ScaleF(6.0f);
-        if (m_hoveredDatabase && (m_databaseState == DatabaseState::Running || m_databaseState == DatabaseState::Failed)) {
-            const float miniW = config.ScaleF(18.0f);
-            const float miniH = config.ScaleF(18.0f);
-            const float miniY = hdrActY + (hdrActH - miniH) * 0.5f;
-
-            float dbSetX = m_rcDatabase.right - miniW - config.ScaleF(4.0f);
-            m_rcDbPillSettings = D2D1::RectF(dbSetX, miniY, dbSetX + miniW, miniY + miniH);
-
-            float dbBroX = dbSetX - miniW - config.ScaleF(3.0f);
-            m_rcDbPillBrowser = D2D1::RectF(dbBroX, miniY, dbBroX + miniW, miniY + miniH);
-
-            dbLabelRight = dbBroX - config.ScaleF(3.0f);
-
-            // Draw Browser action button (↗) inside Database pill
-            if (m_hoveredDbPillBrowser && theme.brushItemHover) {
-                pRT->FillRoundedRectangle(D2D1::RoundedRect(m_rcDbPillBrowser, 3.5f, 3.5f), theme.brushItemHover.Get());
-            }
-            m_icons.DrawExternalLink(pRT, m_rcDbPillBrowser, pDbBrush, 1.2f);
-
-            // Draw Settings action button (⚙) inside Database pill
-            if (m_hoveredDbPillSettings && theme.brushItemHover) {
-                pRT->FillRoundedRectangle(D2D1::RoundedRect(m_rcDbPillSettings, 3.5f, 3.5f), theme.brushItemHover.Get());
-            }
-            m_icons.DrawSettings(pRT, m_rcDbPillSettings, pDbBrush, 1.2f);
-        } else {
-            m_rcDbPillSettings = D2D1::RectF(0, 0, 0, 0);
-            m_rcDbPillBrowser = D2D1::RectF(0, 0, 0, 0);
-        }
-
-        D2D1_RECT_F rcDbLabel = D2D1::RectF(dbBtnX + hdrActH - config.ScaleF(2.0f), hdrActY, dbLabelRight, hdrActY + hdrActH);
-        IDWriteTextFormat* pFmt = theme.fontCounterBadge ? theme.fontCounterBadge.Get() : (theme.fontHint ? theme.fontHint.Get() : theme.fontMenuItem.Get());
-        pRT->DrawText(dbText.c_str(), static_cast<UINT32>(dbText.size()), pFmt, rcDbLabel, pDbBrush);
-    } else if (m_databaseLogOpened && (m_databaseState == DatabaseState::Running || m_databaseState == DatabaseState::Failed)) {
-        float dotX = m_rcDatabase.right - config.ScaleF(4.0f);
-        float dotY = m_rcDatabase.top + config.ScaleF(4.0f);
-        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> bDot;
-        D2D1_COLOR_F dotCol = (m_databaseState == DatabaseState::Running) ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f) : D2D1::ColorF(0.95f, 0.30f, 0.30f);
+    if (m_databaseState == DatabaseState::Running || m_databaseState == DatabaseState::Starting ||
+        m_databaseState == DatabaseState::Retrying || m_databaseState == DatabaseState::Failed) {
+        float dotX = m_rcDatabase.right - config.ScaleF(4.5f);
+        float dotY = m_rcDatabase.top + config.ScaleF(4.5f);
+        float dotR = config.ScaleF(3.0f);
+        D2D1_COLOR_F dotCol = (m_databaseState == DatabaseState::Running)
+            ? D2D1::ColorF(0.22f, 0.85f, 0.44f, 1.0f)
+            : (m_databaseState == DatabaseState::Failed ? D2D1::ColorF(0.95f, 0.30f, 0.30f, 1.0f) : D2D1::ColorF(0.95f, 0.72f, 0.20f, 1.0f));
+        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> bDot, bDotRing;
         pRT->CreateSolidColorBrush(dotCol, &bDot);
-        if (bDot) pRT->FillEllipse(D2D1::Ellipse(D2D1::Point2F(dotX, dotY), 2.2f, 2.2f), bDot.Get());
+        pRT->CreateSolidColorBrush(theme.colors.headerBg, &bDotRing);
+        if (bDotRing) pRT->FillEllipse(D2D1::Ellipse(D2D1::Point2F(dotX, dotY), dotR + config.ScaleF(1.0f), dotR + config.ScaleF(1.0f)), bDotRing.Get());
+        if (bDot) pRT->FillEllipse(D2D1::Ellipse(D2D1::Point2F(dotX, dotY), dotR, dotR), bDot.Get());
     }
 
-    // Tooltips for Web Server & Database buttons when not expanded
-    if (m_hoveredServer && !isSrvExpanded) {
+    // Tooltips for Web Server & Database buttons
+    if (m_hoveredServer) {
         const float tipH    = config.ScaleF(24.0f);
         const float tipPadX = config.ScaleF(10.0f);
         const wchar_t* tipText = L"Web Server (nginx)";
+        if (m_serverState == ServerState::Running) tipText = L"nginx is up";
+        else if (m_serverState == ServerState::Starting) tipText = L"Starting nginx...";
+        else if (m_serverState == ServerState::Failed) tipText = L"nginx failed";
         size_t textLen = wcslen(tipText);
         float textW    = config.ScaleF(static_cast<float>(textLen * 6.5f + 14.0f));
         float tipW     = textW + tipPadX * 2.0f;
@@ -748,16 +583,18 @@ void TitleHeader::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
         float tipY     = m_rcServer.bottom + config.ScaleF(6.0f);
         if (tipX < 10.0f) tipX = 10.0f;
         D2D1_RECT_F rcTip = D2D1::RectF(tipX, tipY, tipX + tipW, tipY + tipH);
-        D2D1_ROUNDED_RECT rrcTip = D2D1::RoundedRect(rcTip, 4.0f, 4.0f);
-        pRT->FillRoundedRectangle(rrcTip, theme.brushTooltipBg.Get());
-        pRT->DrawRoundedRectangle(rrcTip, theme.brushTooltipBorder.Get(), 1.0f);
-        pRT->DrawText(tipText, static_cast<UINT32>(textLen), theme.fontTooltip ? theme.fontTooltip.Get() : theme.fontHint.Get(), rcTip, theme.brushTooltipText ? theme.brushTooltipText.Get() : theme.brushTextPrimary.Get());
+        m_tooltipAnim.lastRect = rcTip;
+        m_tooltipAnim.lastText = tipText;
     }
 
-    if (m_hoveredDatabase && !isDbExpanded) {
+    if (m_hoveredDatabase) {
         const float tipH    = config.ScaleF(24.0f);
         const float tipPadX = config.ScaleF(10.0f);
         const wchar_t* tipText = L"Database (phpMyAdmin)";
+        if (m_databaseState == DatabaseState::Running) tipText = L"phpMyAdmin is up";
+        else if (m_databaseState == DatabaseState::Starting) tipText = L"Starting DB...";
+        else if (m_databaseState == DatabaseState::Retrying) tipText = L"Retrying DB...";
+        else if (m_databaseState == DatabaseState::Failed) tipText = L"DB failed";
         size_t textLen = wcslen(tipText);
         float textW    = config.ScaleF(static_cast<float>(textLen * 6.5f + 14.0f));
         float tipW     = textW + tipPadX * 2.0f;
@@ -765,12 +602,11 @@ void TitleHeader::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
         float tipY     = m_rcDatabase.bottom + config.ScaleF(6.0f);
         if (tipX < 10.0f) tipX = 10.0f;
         D2D1_RECT_F rcTip = D2D1::RectF(tipX, tipY, tipX + tipW, tipY + tipH);
-        D2D1_ROUNDED_RECT rrcTip = D2D1::RoundedRect(rcTip, 4.0f, 4.0f);
-        pRT->FillRoundedRectangle(rrcTip, theme.brushTooltipBg.Get());
-        pRT->DrawRoundedRectangle(rrcTip, theme.brushTooltipBorder.Get(), 1.0f);
-        pRT->DrawText(tipText, static_cast<UINT32>(textLen), theme.fontTooltip ? theme.fontTooltip.Get() : theme.fontHint.Get(), rcTip, theme.brushTooltipText ? theme.brushTooltipText.Get() : theme.brushTextPrimary.Get());
+        m_tooltipAnim.lastRect = rcTip;
+        m_tooltipAnim.lastText = tipText;
     }
 
+    if (showZoomWidget) {
     D2D1_ROUNDED_RECT rrcZoom = D2D1::RoundedRect(m_rcZoomContainer, 5.0f, 5.0f);
     if (!m_zoomEnabled) {
         // Disabled appearance when no project is open
@@ -874,19 +710,10 @@ void TitleHeader::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
         if (tipX + tipW > clientWidth - 10.0f) tipX = clientWidth - tipW - 10.0f;
 
         D2D1_RECT_F rcTip = D2D1::RectF(tipX, tipY, tipX + tipW, tipY + tipH);
-        D2D1_ROUNDED_RECT rrcTip = D2D1::RoundedRect(rcTip, 4.0f, 4.0f);
-
-        pRT->FillRoundedRectangle(rrcTip, theme.brushTooltipBg.Get());
-        pRT->DrawRoundedRectangle(rrcTip, theme.brushTooltipBorder.Get(), 1.0f);
-
-        pRT->DrawText(
-            tipText,
-            static_cast<UINT32>(textLen),
-            theme.fontTooltip ? theme.fontTooltip.Get() : theme.fontHint.Get(),
-            rcTip,
-            theme.brushTooltipText ? theme.brushTooltipText.Get() : theme.brushTextPrimary.Get()
-        );
+        m_tooltipAnim.lastRect = rcTip;
+        m_tooltipAnim.lastText = tipText;
     }
+    } // end showZoomWidget
 
     const ExecButton* hoveredExecPtr = nullptr;
     float curExecX = execStartX;
@@ -999,43 +826,22 @@ void TitleHeader::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
         if (tipX + tipW > clientWidth - 10.0f) tipX = clientWidth - tipW - 10.0f;
 
         D2D1_RECT_F rcTip = D2D1::RectF(tipX, tipY, tipX + tipW, tipY + tipH);
-        D2D1_ROUNDED_RECT rrcTip = D2D1::RoundedRect(rcTip, 4.0f, 4.0f);
-
-        pRT->FillRoundedRectangle(rrcTip, theme.brushTooltipBg.Get());
-        pRT->DrawRoundedRectangle(rrcTip, theme.brushTooltipBorder.Get(), 1.0f);
-
-        pRT->DrawText(
-            hoveredExecPtr->label,
-            static_cast<UINT32>(textLen),
-            theme.fontTooltip ? theme.fontTooltip.Get() : theme.fontHint.Get(),
-            rcTip,
-            theme.brushTooltipText ? theme.brushTooltipText.Get() : theme.brushTextPrimary.Get()
-        );
+        m_tooltipAnim.lastRect = rcTip;
+        m_tooltipAnim.lastText = hoveredExecPtr->label;
     }
 
-    // 4. Render Split Editor Button and Quick Open Button (Image 5) in Top-Right
-    // As requested: In Dark Mode icon is white; in Light Mode icon is black!
+    // 4. Render Quick Open Button and Settings Gear Button in Top-Right (Split Editor moved into Settings dropdown)
     const float splitW = config.ScaleF(26.0f);
     const float splitH = config.ScaleF(26.0f);
-    const float splitX = rcExecContainer.right + config.ScaleF(12.0f);
     const float splitY = (h - splitH) / 2.0f;
-    m_rcSplitEditor = D2D1::RectF(splitX, splitY, splitX + splitW, splitY + splitH);
-
-    D2D1_ROUNDED_RECT rrcSplit = D2D1::RoundedRect(m_rcSplitEditor, 4.0f, 4.0f);
-    if (m_splitEditorEnabled && m_hoveredSplitEditor) {
-        pRT->FillRoundedRectangle(rrcSplit, theme.brushItemHover.Get());
-        pRT->DrawRoundedRectangle(rrcSplit, theme.brushBorderSubtle.Get(), 0.8f);
-    }
+    m_rcSplitEditor = {};
 
     ID2D1Brush* pSplitBrush = theme.IsDarkMode() ? theme.brushTextWhite.Get() : theme.brushTextPrimary.Get();
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brushDisabled;
     pRT->CreateSolidColorBrush(D2D1::ColorF(0.6f, 0.6f, 0.6f, 0.35f), &brushDisabled);
 
-    ID2D1Brush* pSplitDrawBrush = m_splitEditorEnabled ? pSplitBrush : (brushDisabled ? brushDisabled.Get() : theme.brushTextMuted.Get());
-    m_icons.DrawSplitEditor(pRT, m_rcSplitEditor, pSplitDrawBrush, 1.3f);
-
-    // Magnifying Glass / Quick Open Button right beside Split Editor (Image 5)
-    const float quickOpenX = splitX + splitW + config.ScaleF(6.0f);
+    // Magnifying Glass / Quick Open Button
+    const float quickOpenX = rcExecContainer.right + config.ScaleF(12.0f);
     m_rcQuickOpen = D2D1::RectF(quickOpenX, splitY, quickOpenX + splitW, splitY + splitH);
 
     D2D1_ROUNDED_RECT rrcQuickOpen = D2D1::RoundedRect(m_rcQuickOpen, 4.0f, 4.0f);
@@ -1047,7 +853,7 @@ void TitleHeader::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
     ID2D1Brush* pQuickOpenDrawBrush = m_quickOpenEnabled ? pSplitBrush : (brushDisabled ? brushDisabled.Get() : theme.brushTextMuted.Get());
     m_icons.DrawSearch(pRT, m_rcQuickOpen, pQuickOpenDrawBrush, 1.4f);
 
-    // Settings Gear Button right beside Quick Open (moved from Activity Rail)
+    // Settings Gear Button right beside Quick Open
     const float settingsX = quickOpenX + splitW + config.ScaleF(6.0f);
     m_rcSettings = D2D1::RectF(settingsX, splitY, settingsX + splitW, splitY + splitH);
     D2D1_ROUNDED_RECT rrcSettings = D2D1::RoundedRect(m_rcSettings, 4.0f, 4.0f);
@@ -1064,7 +870,7 @@ void TitleHeader::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
     if (m_hoveredSettings) {
         const float tipH    = config.ScaleF(24.0f);
         const float tipPadX = config.ScaleF(10.0f);
-        const wchar_t* tipText = L"Settings (Ctrl+,)";
+        const wchar_t* tipText = L"Settings & Actions";
         size_t textLen = wcslen(tipText);
         float textW    = config.ScaleF(static_cast<float>(textLen * 6.5f + 14.0f));
         float tipW     = textW + tipPadX * 2.0f;
@@ -1073,12 +879,8 @@ void TitleHeader::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
         if (tipX < 10.0f) tipX = 10.0f;
         if (tipX + tipW > clientWidth - 10.0f) tipX = clientWidth - tipW - 10.0f;
         D2D1_RECT_F rcTip = D2D1::RectF(tipX, tipY, tipX + tipW, tipY + tipH);
-        D2D1_ROUNDED_RECT rrcTip = D2D1::RoundedRect(rcTip, 4.0f, 4.0f);
-        pRT->FillRoundedRectangle(rrcTip, theme.brushTooltipBg.Get());
-        pRT->DrawRoundedRectangle(rrcTip, theme.brushTooltipBorder.Get(), 1.0f);
-        pRT->DrawText(tipText, static_cast<UINT32>(textLen),
-            theme.fontTooltip ? theme.fontTooltip.Get() : theme.fontHint.Get(),
-            rcTip, theme.brushTooltipText ? theme.brushTooltipText.Get() : theme.brushTextPrimary.Get());
+        m_tooltipAnim.lastRect = rcTip;
+        m_tooltipAnim.lastText = tipText;
     }
 
     // Floating Tooltip for Hovered Quick Open Button (only when enabled)
@@ -1097,48 +899,8 @@ void TitleHeader::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
         if (tipX + tipW > clientWidth - 10.0f) tipX = clientWidth - tipW - 10.0f;
 
         D2D1_RECT_F rcTip = D2D1::RectF(tipX, tipY, tipX + tipW, tipY + tipH);
-        D2D1_ROUNDED_RECT rrcTip = D2D1::RoundedRect(rcTip, 4.0f, 4.0f);
-
-        pRT->FillRoundedRectangle(rrcTip, theme.brushTooltipBg.Get());
-        pRT->DrawRoundedRectangle(rrcTip, theme.brushTooltipBorder.Get(), 1.0f);
-
-        pRT->DrawText(
-            tipText,
-            static_cast<UINT32>(textLen),
-            theme.fontTooltip ? theme.fontTooltip.Get() : theme.fontHint.Get(),
-            rcTip,
-            theme.brushTooltipText ? theme.brushTooltipText.Get() : theme.brushTextPrimary.Get()
-        );
-    }
-
-    // Floating Tooltip for Hovered Split Editor Button (only when enabled)
-    if (m_splitEditorEnabled && m_hoveredSplitEditor) {
-        const float tipH    = config.ScaleF(24.0f);
-        const float tipPadX = config.ScaleF(10.0f);
-        const wchar_t* tipText = L"Split Editor Right (Ctrl+\\)";
-        size_t textLen = wcslen(tipText);
-        float textW    = config.ScaleF(static_cast<float>(textLen * 6.5f + 14.0f));
-        float tipW     = textW + tipPadX * 2.0f;
-
-        float tipX     = m_rcSplitEditor.left + (splitW - tipW) / 2.0f;
-        float tipY     = m_rcSplitEditor.bottom + config.ScaleF(6.0f);
-
-        if (tipX < 10.0f) tipX = 10.0f;
-        if (tipX + tipW > clientWidth - 10.0f) tipX = clientWidth - tipW - 10.0f;
-
-        D2D1_RECT_F rcTip = D2D1::RectF(tipX, tipY, tipX + tipW, tipY + tipH);
-        D2D1_ROUNDED_RECT rrcTip = D2D1::RoundedRect(rcTip, 4.0f, 4.0f);
-
-        pRT->FillRoundedRectangle(rrcTip, theme.brushTooltipBg.Get());
-        pRT->DrawRoundedRectangle(rrcTip, theme.brushTooltipBorder.Get(), 1.0f);
-
-        pRT->DrawText(
-            tipText,
-            static_cast<UINT32>(textLen),
-            theme.fontTooltip ? theme.fontTooltip.Get() : theme.fontHint.Get(),
-            rcTip,
-            theme.brushTooltipText ? theme.brushTooltipText.Get() : theme.brushTextPrimary.Get()
-        );
+        m_tooltipAnim.lastRect = rcTip;
+        m_tooltipAnim.lastText = tipText;
     }
 
     // 5. Render Vector Window Caption Controls (Minimize, Maximize, Close) in Top-Right
@@ -1365,6 +1127,45 @@ void TitleHeader::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
                                                : (theme.brushMenuText ? theme.brushMenuText.Get() : theme.brushTextPrimary.Get());
         pRT->DrawText(L"Don't run server", 16, pFmt, rcLbl2, lbl2Brush);
     }
+
+    if (m_tooltipAnim.ShouldDraw() && !m_tooltipAnim.lastText.empty() &&
+        m_tooltipAnim.lastRect.right > m_tooltipAnim.lastRect.left) {
+        pRT->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), nullptr,
+                                             D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                             D2D1::IdentityMatrix(), m_tooltipAnim.alpha),
+                       nullptr);
+        D2D1_ROUNDED_RECT rrcTip = D2D1::RoundedRect(m_tooltipAnim.lastRect, 4.0f, 4.0f);
+        if (theme.brushTooltipBg) pRT->FillRoundedRectangle(rrcTip, theme.brushTooltipBg.Get());
+        if (theme.brushTooltipBorder) pRT->DrawRoundedRectangle(rrcTip, theme.brushTooltipBorder.Get(), 1.0f);
+        IDWriteTextFormat* pTipFmt = theme.fontTooltip ? theme.fontTooltip.Get() : theme.fontHint.Get();
+        ID2D1Brush* pTipTxt = theme.brushTooltipText ? theme.brushTooltipText.Get() : theme.brushTextPrimary.Get();
+        if (pTipFmt && pTipTxt) {
+            DWRITE_TEXT_ALIGNMENT prevAlign = pTipFmt->GetTextAlignment();
+            DWRITE_PARAGRAPH_ALIGNMENT prevPAlign = pTipFmt->GetParagraphAlignment();
+            pTipFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            pTipFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            pRT->DrawText(m_tooltipAnim.lastText.c_str(), static_cast<UINT32>(m_tooltipAnim.lastText.size()),
+                          pTipFmt, m_tooltipAnim.lastRect, pTipTxt);
+            pTipFmt->SetTextAlignment(prevAlign);
+            pTipFmt->SetParagraphAlignment(prevPAlign);
+        }
+        pRT->PopLayer();
+    }
+}
+
+void TitleHeader::SyncTooltipTarget() noexcept {
+    int id = -1;
+    if (m_hoveredMenu != HeaderMenuId::None) id = 100 + static_cast<int>(m_hoveredMenu);
+    else if (m_hoveredExec != HeaderExecId::None) id = 200 + static_cast<int>(m_hoveredExec);
+    else if (m_hoveredExtensions) id = 301;
+    else if (m_hoveredNotifications) id = 302;
+    else if (m_hoveredServer && !m_showServerDropdown && m_serverState != ServerState::Running && m_serverState != ServerState::Failed) id = 303;
+    else if (m_hoveredDatabase && !m_showDatabaseDropdown && m_databaseState != DatabaseState::Running && m_databaseState != DatabaseState::Failed) id = 304;
+    else if (m_hoveredZoom != 0) id = 310 + m_hoveredZoom;
+    else if (m_hoveredSettings) id = 305;
+    else if (m_hoveredQuickOpen) id = 306;
+    else if (m_hoveredSplitEditor) id = 307;
+    m_tooltipAnim.SetTarget(id);
 }
 
 HeaderMenuId TitleHeader::HitTestMenu(POINT pt) const {
@@ -1402,15 +1203,15 @@ CaptionButtonType TitleHeader::HitTestCaptionButton(POINT pt) const {
 }
 
 bool TitleHeader::HitTestSplitEditor(POINT pt) const noexcept {
-    if (!m_splitEditorEnabled) return false;
-    return (pt.x >= m_rcSplitEditor.left && pt.x <= m_rcSplitEditor.right &&
-            pt.y >= m_rcSplitEditor.top && pt.y <= m_rcSplitEditor.bottom);
+    (void)pt;
+    return false;
 }
 
 bool TitleHeader::SetHoveredSplitEditor(bool hovered) noexcept {
     if (!m_splitEditorEnabled) hovered = false;
     if (m_hoveredSplitEditor != hovered) {
         m_hoveredSplitEditor = hovered;
+        SyncTooltipTarget();
         return true;
     }
     return false;
@@ -1426,6 +1227,7 @@ bool TitleHeader::SetHoveredQuickOpen(bool hovered) noexcept {
     if (!m_quickOpenEnabled) hovered = false;
     if (m_hoveredQuickOpen != hovered) {
         m_hoveredQuickOpen = hovered;
+        SyncTooltipTarget();
         return true;
     }
     return false;
@@ -1439,6 +1241,7 @@ bool TitleHeader::HitTestSettings(POINT pt) const noexcept {
 bool TitleHeader::SetHoveredSettings(bool hovered) noexcept {
     if (m_hoveredSettings != hovered) {
         m_hoveredSettings = hovered;
+        SyncTooltipTarget();
         return true;
     }
     return false;
@@ -1465,6 +1268,7 @@ bool TitleHeader::HitTestExtensions(POINT pt) const noexcept {
 bool TitleHeader::SetHoveredExtensions(bool hovered) noexcept {
     if (m_hoveredExtensions != hovered) {
         m_hoveredExtensions = hovered;
+        SyncTooltipTarget();
         return true;
     }
     return false;
@@ -1478,6 +1282,7 @@ bool TitleHeader::HitTestNotifications(POINT pt) const noexcept {
 bool TitleHeader::SetHoveredNotifications(bool hovered) noexcept {
     if (m_hoveredNotifications != hovered) {
         m_hoveredNotifications = hovered;
+        SyncTooltipTarget();
         return true;
     }
     return false;
@@ -1505,6 +1310,7 @@ bool TitleHeader::SetHoveredZoom(int hovered) noexcept {
     if (!m_zoomEnabled) hovered = 0;
     if (m_hoveredZoom != hovered) {
         m_hoveredZoom = hovered;
+        SyncTooltipTarget();
         return true;
     }
     return false;
@@ -1547,6 +1353,7 @@ bool TitleHeader::HitTestServer(POINT pt) const noexcept {
 bool TitleHeader::SetHoveredDatabase(bool hovered) noexcept {
     if (m_hoveredDatabase != hovered) {
         m_hoveredDatabase = hovered;
+        SyncTooltipTarget();
         return true;
     }
     return false;
@@ -1555,6 +1362,7 @@ bool TitleHeader::SetHoveredDatabase(bool hovered) noexcept {
 bool TitleHeader::SetHoveredServer(bool hovered) noexcept {
     if (m_hoveredServer != hovered) {
         m_hoveredServer = hovered;
+        SyncTooltipTarget();
         return true;
     }
     return false;
@@ -1673,6 +1481,7 @@ bool TitleHeader::UpdateHoverState(HeaderMenuId hoveredMenu, CaptionButtonType h
     bool changed = false;
     if (m_hoveredMenu != hoveredMenu) {
         m_hoveredMenu = hoveredMenu;
+        SyncTooltipTarget();
         changed = true;
     }
     if (m_hoveredCaption != hoveredCaption) {
@@ -1681,6 +1490,7 @@ bool TitleHeader::UpdateHoverState(HeaderMenuId hoveredMenu, CaptionButtonType h
     }
     if (m_hoveredExec != hoveredExec) {
         m_hoveredExec = hoveredExec;
+        SyncTooltipTarget();
         changed = true;
     }
     return changed;

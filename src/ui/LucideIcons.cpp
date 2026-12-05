@@ -1652,6 +1652,50 @@ void LucideIcons::DrawMoreHorizontal(ID2D1RenderTarget* pRT, const D2D1_RECT_F& 
     pRT->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx + spacing, cy), r, r), pBrush);
 }
 
+void LucideIcons::DrawEye(ID2D1RenderTarget* pRT, const D2D1_RECT_F& bounds, ID2D1Brush* pBrush, float strokeWidth) const {
+    if (!pRT || !pBrush) return;
+    const float bw = bounds.right - bounds.left;
+    const float bh = bounds.bottom - bounds.top;
+    const float iconSize = (std::min)(bw, bh) * 0.72f;
+    const float s = iconSize / 24.0f;
+    const float ox = bounds.left + (bw - 24.0f * s) / 2.0f;
+    const float oy = bounds.top + (bh - 24.0f * s) / 2.0f;
+
+    ComPtr<ID2D1Factory> pFactory;
+    pRT->GetFactory(&pFactory);
+    if (pFactory) {
+        ComPtr<ID2D1PathGeometry> pGeo;
+        ComPtr<ID2D1GeometrySink> sink;
+        if (SUCCEEDED(pFactory->CreatePathGeometry(&pGeo)) && SUCCEEDED(pGeo->Open(&sink))) {
+            // Lucide Eye: M2 12 s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z
+            sink->BeginFigure(MapPoint(2.0f, 12.0f, ox, oy, s), D2D1_FIGURE_BEGIN_HOLLOW);
+            sink->AddBezier(D2D1::BezierSegment(
+                MapPoint(5.0f, 6.0f, ox, oy, s),
+                MapPoint(8.5f, 5.0f, ox, oy, s),
+                MapPoint(12.0f, 5.0f, ox, oy, s)));
+            sink->AddBezier(D2D1::BezierSegment(
+                MapPoint(15.5f, 5.0f, ox, oy, s),
+                MapPoint(19.0f, 6.0f, ox, oy, s),
+                MapPoint(22.0f, 12.0f, ox, oy, s)));
+            sink->AddBezier(D2D1::BezierSegment(
+                MapPoint(19.0f, 18.0f, ox, oy, s),
+                MapPoint(15.5f, 19.0f, ox, oy, s),
+                MapPoint(12.0f, 19.0f, ox, oy, s)));
+            sink->AddBezier(D2D1::BezierSegment(
+                MapPoint(8.5f, 19.0f, ox, oy, s),
+                MapPoint(5.0f, 18.0f, ox, oy, s),
+                MapPoint(2.0f, 12.0f, ox, oy, s)));
+            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink->Close();
+            pRT->DrawGeometry(pGeo.Get(), pBrush, strokeWidth, m_pStrokeStyle.Get());
+        }
+    }
+
+    D2D1_POINT_2F center = MapPoint(12.0f, 12.0f, ox, oy, s);
+    float r = 3.0f * s;
+    pRT->DrawEllipse(D2D1::Ellipse(center, r, r), pBrush, strokeWidth, m_pStrokeStyle.Get());
+}
+
 void LucideIcons::DrawMonitorAppIcon(ID2D1RenderTarget* pRT, const D2D1_RECT_F& bounds) const {
     if (!pRT) return;
 

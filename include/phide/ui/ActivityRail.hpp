@@ -16,6 +16,7 @@
 #include <d2d1.h>
 #include <dwrite.h>
 #include <vector>
+#include "phide/ui/TooltipAnim.hpp"
 #include <string>
 #include "phide/app/AppConfig.hpp"
 #include "phide/ui/Theme.hpp"
@@ -119,6 +120,8 @@ public:
     }
     [[nodiscard]] bool HitTestNotifications(POINT pt) const noexcept;
     bool SetHoveredNotifications(bool hovered) noexcept;
+    bool UpdateTooltipAnim(ULONGLONG nowMs) noexcept { return m_tooltipAnim.Update(nowMs); }
+    [[nodiscard]] bool NeedsTooltipTimer() const noexcept { return m_tooltipAnim.NeedsTimer(); }
 
 private:
     RailTabId m_hoveredTab = RailTabId::None;
@@ -154,6 +157,7 @@ private:
     bool m_notifUnread = false;
     bool m_hoveredNotifBell = false;
     D2D1_RECT_F m_rcNotifBell{};
+    TooltipAnimState m_tooltipAnim;
 };
 
 } // namespace phide::ui

@@ -374,17 +374,28 @@ void ActivityRail::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCo
             }
         }
         if (m_hoveredNotifBell) {
-            RailItem notifTip{ RailTabId::None, L"Notifications", m_rcNotifBell };
+            m_tooltipAnim.lastRect = m_rcNotifBell;
+            m_tooltipAnim.lastText = L"Notifications";
             hoveredItemPtr = nullptr;
-            RenderCustomTooltip(pRT, theme, config, notifTip);
         }
     } else {
         m_rcNotifBell = {};
     }
 
-    // 3. Render Customized Floating Tooltip Card for Hovered Icon
+    // 3. Render Customized Floating Tooltip Card for Hovered Icon (with dwell delay & fade)
     if (hoveredItemPtr) {
-        RenderCustomTooltip(pRT, theme, config, *hoveredItemPtr);
+        m_tooltipAnim.lastRect = hoveredItemPtr->bounds;
+        m_tooltipAnim.lastText = hoveredItemPtr->tooltipText ? hoveredItemPtr->tooltipText : L"";
+    }
+    if (m_tooltipAnim.ShouldDraw() && !m_tooltipAnim.lastText.empty() &&
+        m_tooltipAnim.lastRect.right > m_tooltipAnim.lastRect.left) {
+        RailItem animItem{ RailTabId::None, m_tooltipAnim.lastText.c_str(), m_tooltipAnim.lastRect };
+        pRT->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), nullptr,
+                                             D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                             D2D1::IdentityMatrix(), m_tooltipAnim.alpha),
+                       nullptr);
+        RenderCustomTooltip(pRT, theme, config, animItem);
+        pRT->PopLayer();
     }
 }
 
@@ -397,6 +408,7 @@ bool ActivityRail::HitTestNotifications(POINT pt) const noexcept {
 bool ActivityRail::SetHoveredNotifications(bool hovered) noexcept {
     if (m_hoveredNotifBell != hovered) {
         m_hoveredNotifBell = hovered;
+        m_tooltipAnim.SetTarget(m_hoveredNotifBell ? 1000 : (m_hoveredTab != RailTabId::None ? static_cast<int>(m_hoveredTab) : -1));
         return true;
     }
     return false;
@@ -457,6 +469,7 @@ RailTabId ActivityRail::HitTest(POINT pt) const {
 bool ActivityRail::SetHoveredTab(RailTabId hoveredId) {
     if (m_hoveredTab != hoveredId) {
         m_hoveredTab = hoveredId;
+        m_tooltipAnim.SetTarget(m_hoveredNotifBell ? 1000 : (m_hoveredTab != RailTabId::None ? static_cast<int>(m_hoveredTab) : -1));
         return true;
     }
     return false;

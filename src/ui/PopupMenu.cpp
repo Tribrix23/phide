@@ -431,8 +431,28 @@ void PopupMenu::OpenMoreActionsMenu(float x, float y, const app::AppConfig& conf
     LayoutMenu(m_items, menuX, y, moreMenuW, config, m_mainMenuBounds, clientW, clientH);
 }
 
+void PopupMenu::OpenHeaderSettingsMenu(float x, float y, const app::AppConfig& config,
+                                       bool canSplit, float clientW, float clientH) {
+    m_isOpen = true;
+    m_hoveredMainIdx = -1;
+    m_activeSubmenuIdx = -1;
+    m_hoveredSubmenuIdx = -1;
+
+    m_items.clear();
+    m_items.push_back({ MenuActionId::SettingsChangeRestriction, L"Change Project Restriction", L"",       false, false, false, true,     {}, {}, MenuIconKind::AuditShield });
+    m_items.push_back({ MenuActionId::WindowSplitEditor,         L"Split Editor Right",         L"Ctrl+\\", false, false, false, canSplit, {}, {}, MenuIconKind::SplitEditor });
+    m_items.push_back({ MenuActionId::None,                      L"",                           L"",       true,  false, false, false,    {}, {} });
+    m_items.push_back({ MenuActionId::SettingsOpenSettings,      L"Settings",                   L"Ctrl+,", false, false, false, true,     {}, {}, MenuIconKind::Settings });
+
+    const float menuW = CalculateOptimalMenuWidth(m_items, config, config.ScaleF(240.0f));
+    const float adjustedX = (std::max)(config.ScaleF(6.0f), x - menuW);
+    LayoutMenu(m_items, adjustedX, y, menuW, config, m_mainMenuBounds, clientW, clientH);
+}
+
 void PopupMenu::OpenRunTargetMenu(float x, float y, const app::AppConfig& config,
                                     int selectedIdx, const std::wstring& activeFileName,
+                                    const std::vector<std::wstring>& recentFiles,
+                                    const std::vector<std::wstring>& configNames,
                                     float clientW, float clientH) {
     m_isOpen = true;
     m_hoveredMainIdx = -1;
@@ -441,12 +461,32 @@ void PopupMenu::OpenRunTargetMenu(float x, float y, const app::AppConfig& config
     m_runTargetFileName = activeFileName;
 
     m_items.clear();
-    std::wstring fileLbl = activeFileName.empty() ? L"Active File" : (L"Active File (" + activeFileName + L")");
-    m_items.push_back({ MenuActionId::RunTargetActiveFile, fileLbl,                    L"Ctrl+F5", false, selectedIdx == 0, false, true, {}, {}, MenuIconKind::ActiveFileIcon });
-    m_items.push_back({ MenuActionId::RunTargetDevServer,  L"Dev Server / Live Preview", L"",        false, selectedIdx == 1, false, true, {}, {}, MenuIconKind::Server });
-    m_items.push_back({ MenuActionId::RunTargetTaskRunner, L"Task Runner (Scripts)",     L"",        false, selectedIdx == 2, false, true, {}, {}, MenuIconKind::TaskRunner });
+    m_items.push_back({ MenuActionId::RunTargetActiveFile, L"Current File", L"Ctrl+F5", false, selectedIdx == 0, false, true, {}, {}, MenuIconKind::ActiveFileIcon });
 
-    const float menuW = CalculateOptimalMenuWidth(m_items, config, config.ScaleF(240.0f));
+    if (!recentFiles.empty()) {
+        const size_t maxRec = (std::min)(recentFiles.size(), static_cast<size_t>(3));
+        for (size_t i = 0; i < maxRec; ++i) {
+            MenuActionId act = static_cast<MenuActionId>(static_cast<int>(MenuActionId::RunTargetRecent0) + static_cast<int>(i));
+            std::wstring lbl = recentFiles[i];
+            size_t slash = lbl.find_last_of(L"\\/");
+            if (slash != std::wstring::npos) lbl = lbl.substr(slash + 1);
+            m_items.push_back({ act, lbl, L"", false, selectedIdx == 100 + static_cast<int>(i), false, true, {}, {}, MenuIconKind::ActiveFileIcon });
+        }
+    }
+
+    const size_t maxCfgs = (std::min)(configNames.size(), static_cast<size_t>(8));
+    if (maxCfgs > 0) {
+        m_items.push_back({ MenuActionId::None, L"", L"", true, false, false, false, {}, {} });
+        for (size_t i = 0; i < maxCfgs; ++i) {
+            MenuActionId act = static_cast<MenuActionId>(static_cast<int>(MenuActionId::RunTargetConfig0) + static_cast<int>(i));
+            m_items.push_back({ act, configNames[i], L"", false, selectedIdx == static_cast<int>(i) + 1, false, true, {}, {}, MenuIconKind::Run });
+        }
+    }
+
+    m_items.push_back({ MenuActionId::None, L"", L"", true, false, false, false, {}, {} });
+    m_items.push_back({ MenuActionId::RunTargetEditConfigs, L"Edit Configurations...", L"", false, false, false, true, {}, {}, MenuIconKind::Settings });
+
+    const float menuW = CalculateOptimalMenuWidth(m_items, config, config.ScaleF(220.0f));
     LayoutMenu(m_items, x, y, menuW, config, m_mainMenuBounds, clientW, clientH);
 }
 
@@ -726,7 +766,12 @@ void PopupMenu::BuildViewMenuItems(const app::AppConfig& config, bool isSidebarO
     graphLayoutItem.submenuItems.push_back({ MenuActionId::GraphToggleCycles,       L"Highlight Circular Imports",    L"", false, config.graphHighlightCycles, false, true, {}, {} });
     graphLayoutItem.submenuItems.push_back({ MenuActionId::GraphToggleHideIsolated, L"Hide Isolated Files",           L"", false, config.graphHideIsolated,    false, true, {}, {} });
     graphLayoutItem.submenuItems.push_back({ MenuActionId::None, L"", L"", true, false, false, false, {}, {} });
+    graphLayoutItem.submenuItems.push_back({ MenuActionId::GraphZoomIn,             L"Zoom In",                       L"", false, false,                     false, true, {}, {} });
+    graphLayoutItem.submenuItems.push_back({ MenuActionId::GraphZoomOut,            L"Zoom Out",                      L"", false, false,                     false, true, {}, {} });
+    graphLayoutItem.submenuItems.push_back({ MenuActionId::GraphZoomReset,          L"Reset Zoom (100%)",             L"", false, false,                     false, true, {}, {} });
     graphLayoutItem.submenuItems.push_back({ MenuActionId::GraphResetLayout,        L"Reset & Re-layout Graph",       L"", false, false,                     false, true, {}, {} });
+    graphLayoutItem.submenuItems.push_back({ MenuActionId::None, L"", L"", true, false, false, false, {}, {} });
+    graphLayoutItem.submenuItems.push_back({ MenuActionId::ViewGraphNetwork,        L"Open Network Graph View",       L"", false, false,                     false, true, {}, {}, MenuIconKind::GraphNetwork });
     m_items.push_back(std::move(graphLayoutItem));
 
     // --- Separator ---
@@ -1174,57 +1219,89 @@ void PopupMenu::RenderMenuPanel(ID2D1RenderTarget* pRT, Theme& theme, const app:
             const float icoTop = (item.bounds.top + item.bounds.bottom - icoSize) * 0.5f;
             const D2D1_RECT_F rcIco = D2D1::RectF(icoLeft, icoTop, icoLeft + icoSize, icoTop + icoSize);
             const float sw = config.ScaleF(1.3f);
+            ID2D1Brush* iconDrawBrush = (item.isChecked && item.isEnabled && theme.brushBrandAccent &&
+                                         item.icon != MenuIconKind::ActiveFileIcon)
+                ? theme.brushBrandAccent.Get()
+                : glyphBrush;
             switch (item.icon) {
-                case MenuIconKind::Monitor:         m_icons.DrawMonitor(pRT, rcIco, glyphBrush, sw); break;
-                case MenuIconKind::TestExplorer:    m_icons.DrawTestFlask(pRT, rcIco, glyphBrush, sw); break;
-                case MenuIconKind::TaskRunner:      m_icons.DrawTaskRunner(pRT, rcIco, glyphBrush, sw); break;
-                case MenuIconKind::SqlConsole:      m_icons.DrawSqlConsole(pRT, rcIco, glyphBrush, sw); break;
-                case MenuIconKind::DatabaseErd:     m_icons.DrawDatabaseErd(pRT, rcIco, glyphBrush, sw); break;
-                case MenuIconKind::WorkspaceAudit:  m_icons.DrawAuditShield(pRT, rcIco, glyphBrush, sw); break;
-                case MenuIconKind::EnvSyncKeys:     m_icons.DrawKeySync(pRT, rcIco, glyphBrush, sw); break;
-                case MenuIconKind::ActivityHeatmap: m_icons.DrawHeatmap(pRT, rcIco, glyphBrush, sw); break;
-                case MenuIconKind::ApiTester:       m_icons.DrawApi(pRT, rcIco, glyphBrush, sw); break;
-                case MenuIconKind::GraphNetwork:    m_icons.DrawFileNetwork(pRT, rcIco, glyphBrush, sw); break;
-                case MenuIconKind::FindReferences:  m_icons.DrawFindReferences(pRT, rcIco, glyphBrush, sw); break;
-                case MenuIconKind::CallHierarchy:   m_icons.DrawCallHierarchy(pRT, rcIco, glyphBrush, sw); break;
-                case MenuIconKind::DocumentOutline: m_icons.DrawDocumentOutline(pRT, rcIco, glyphBrush, sw); break;
-                case MenuIconKind::TraceCallPath:   m_icons.DrawTraceCallPath(pRT, rcIco, glyphBrush, sw); break;
-                case MenuIconKind::CodeMetrics:     m_icons.DrawCodeMetrics(pRT, rcIco, glyphBrush, sw); break;
-                case MenuIconKind::OpenFolder:      m_icons.DrawFolder(pRT, rcIco, glyphBrush, false, sw); break;
-                case MenuIconKind::OpenFile:        m_icons.DrawFile(pRT, D2D1::RectF(icoLeft - config.ScaleF(5.5f), icoTop - config.ScaleF(5.5f), icoLeft + icoSize + config.ScaleF(5.5f), icoTop + icoSize + config.ScaleF(5.5f)), glyphBrush, sw); break;
-                case MenuIconKind::Save:            m_icons.DrawSave(pRT, rcIco, glyphBrush, sw); break;
-                case MenuIconKind::Settings:        m_icons.DrawSettings(pRT, D2D1::RectF(icoLeft - config.ScaleF(3.5f), icoTop - config.ScaleF(3.5f), icoLeft + icoSize + config.ScaleF(3.5f), icoTop + icoSize + config.ScaleF(3.5f)), glyphBrush, sw); break;
-                case MenuIconKind::Refresh:         m_icons.DrawRefreshCw(pRT, rcIco, glyphBrush, sw); break;
-                case MenuIconKind::Undo:            m_icons.DrawReturnBack(pRT, rcIco, glyphBrush, sw); break;
-                case MenuIconKind::Redo:            m_icons.DrawRestart(pRT, rcIco, glyphBrush, sw); break;
-                case MenuIconKind::Cut:             m_icons.DrawScissors(pRT, rcIco, glyphBrush, sw); break;
-                case MenuIconKind::Copy:            m_icons.DrawFiles(pRT, rcIco, glyphBrush, sw); break;
-                case MenuIconKind::Paste:           m_icons.DrawPaste(pRT, rcIco, glyphBrush, sw); break;
-                case MenuIconKind::Search:          m_icons.DrawSearch(pRT, D2D1::RectF(icoLeft - config.ScaleF(3.5f), icoTop - config.ScaleF(3.5f), icoLeft + icoSize + config.ScaleF(3.5f), icoTop + icoSize + config.ScaleF(3.5f)), glyphBrush, sw); break;
-                case MenuIconKind::Terminal:        m_icons.DrawTerminal(pRT, rcIco, glyphBrush, sw); break;
-                case MenuIconKind::Run:             m_icons.DrawRun(pRT, rcIco, glyphBrush, sw); break;
-                case MenuIconKind::Debug:           m_icons.DrawBug(pRT, rcIco, glyphBrush, sw); break;
-                case MenuIconKind::Help:            m_icons.DrawHelp(pRT, rcIco, glyphBrush, sw); break;
-                case MenuIconKind::Server:          m_icons.DrawServer(pRT, rcIco, glyphBrush, sw); break;
-                case MenuIconKind::GitBranch:       m_icons.DrawGitBranch(pRT, D2D1::RectF(icoLeft - config.ScaleF(3.5f), icoTop - config.ScaleF(3.5f), icoLeft + icoSize + config.ScaleF(3.5f), icoTop + icoSize + config.ScaleF(3.5f)), glyphBrush, sw); break;
-                case MenuIconKind::ExtensionsGrid:  m_icons.DrawExtensionsGrid(pRT, rcIco, glyphBrush, sw); break;
-                case MenuIconKind::SplitEditor:     m_icons.DrawSplitEditor(pRT, rcIco, glyphBrush, sw); break;
-                case MenuIconKind::WindowIcon:      m_icons.DrawWindow(pRT, D2D1::RectF(icoLeft - config.ScaleF(3.5f), icoTop - config.ScaleF(3.5f), icoLeft + icoSize + config.ScaleF(3.5f), icoTop + icoSize + config.ScaleF(3.5f)), glyphBrush, sw); break;
-                case MenuIconKind::Book:            m_icons.DrawBook(pRT, rcIco, glyphBrush, sw); break;
-                case MenuIconKind::LogDoc:          m_icons.DrawLogIcon(pRT, rcIco, glyphBrush, sw); break;
-                case MenuIconKind::ActiveFileIcon:
-                    if (!m_runTargetFileName.empty()) {
-                        auto setiInfo = theme.GetSetiIcon(m_runTargetFileName, false, false);
-                        if (auto* pIcoFont = theme.GetIconFont(setiInfo); pIcoFont && setiInfo.pBrush) {
-                            pRT->DrawText(&setiInfo.glyph, 1, pIcoFont, rcIco, setiInfo.pBrush);
+                case MenuIconKind::Monitor:         m_icons.DrawMonitor(pRT, rcIco, iconDrawBrush, sw); break;
+                case MenuIconKind::TestExplorer:    m_icons.DrawTestFlask(pRT, rcIco, iconDrawBrush, sw); break;
+                case MenuIconKind::TaskRunner:      m_icons.DrawTaskRunner(pRT, rcIco, iconDrawBrush, sw); break;
+                case MenuIconKind::SqlConsole:      m_icons.DrawSqlConsole(pRT, rcIco, iconDrawBrush, sw); break;
+                case MenuIconKind::DatabaseErd:     m_icons.DrawDatabaseErd(pRT, rcIco, iconDrawBrush, sw); break;
+                case MenuIconKind::WorkspaceAudit:  m_icons.DrawAuditShield(pRT, rcIco, iconDrawBrush, sw); break;
+                case MenuIconKind::EnvSyncKeys:     m_icons.DrawKeySync(pRT, rcIco, iconDrawBrush, sw); break;
+                case MenuIconKind::ActivityHeatmap: m_icons.DrawHeatmap(pRT, rcIco, iconDrawBrush, sw); break;
+                case MenuIconKind::ApiTester:       m_icons.DrawApi(pRT, rcIco, iconDrawBrush, sw); break;
+                case MenuIconKind::GraphNetwork:    m_icons.DrawFileNetwork(pRT, rcIco, iconDrawBrush, sw); break;
+                case MenuIconKind::FindReferences:  m_icons.DrawFindReferences(pRT, rcIco, iconDrawBrush, sw); break;
+                case MenuIconKind::CallHierarchy:   m_icons.DrawCallHierarchy(pRT, rcIco, iconDrawBrush, sw); break;
+                case MenuIconKind::DocumentOutline: m_icons.DrawDocumentOutline(pRT, rcIco, iconDrawBrush, sw); break;
+                case MenuIconKind::TraceCallPath:   m_icons.DrawTraceCallPath(pRT, rcIco, iconDrawBrush, sw); break;
+                case MenuIconKind::CodeMetrics:     m_icons.DrawCodeMetrics(pRT, rcIco, iconDrawBrush, sw); break;
+                case MenuIconKind::OpenFolder:      m_icons.DrawFolder(pRT, rcIco, iconDrawBrush, false, sw); break;
+                case MenuIconKind::OpenFile:        m_icons.DrawFile(pRT, D2D1::RectF(icoLeft - config.ScaleF(5.5f), icoTop - config.ScaleF(5.5f), icoLeft + icoSize + config.ScaleF(5.5f), icoTop + icoSize + config.ScaleF(5.5f)), iconDrawBrush, sw); break;
+                case MenuIconKind::Save:            m_icons.DrawSave(pRT, rcIco, iconDrawBrush, sw); break;
+                case MenuIconKind::Settings:        m_icons.DrawSettings(pRT, D2D1::RectF(icoLeft - config.ScaleF(3.5f), icoTop - config.ScaleF(3.5f), icoLeft + icoSize + config.ScaleF(3.5f), icoTop + icoSize + config.ScaleF(3.5f)), iconDrawBrush, sw); break;
+                case MenuIconKind::Refresh:         m_icons.DrawRefreshCw(pRT, rcIco, iconDrawBrush, sw); break;
+                case MenuIconKind::Undo:            m_icons.DrawReturnBack(pRT, rcIco, iconDrawBrush, sw); break;
+                case MenuIconKind::Redo:            m_icons.DrawRestart(pRT, rcIco, iconDrawBrush, sw); break;
+                case MenuIconKind::Cut:             m_icons.DrawScissors(pRT, rcIco, iconDrawBrush, sw); break;
+                case MenuIconKind::Copy:            m_icons.DrawFiles(pRT, rcIco, iconDrawBrush, sw); break;
+                case MenuIconKind::Paste:           m_icons.DrawPaste(pRT, rcIco, iconDrawBrush, sw); break;
+                case MenuIconKind::Search:          m_icons.DrawSearch(pRT, D2D1::RectF(icoLeft - config.ScaleF(3.5f), icoTop - config.ScaleF(3.5f), icoLeft + icoSize + config.ScaleF(3.5f), icoTop + icoSize + config.ScaleF(3.5f)), iconDrawBrush, sw); break;
+                case MenuIconKind::Terminal:        m_icons.DrawTerminal(pRT, rcIco, iconDrawBrush, sw); break;
+                case MenuIconKind::Run:             m_icons.DrawRun(pRT, rcIco, iconDrawBrush, sw); break;
+                case MenuIconKind::Debug:           m_icons.DrawBug(pRT, rcIco, iconDrawBrush, sw); break;
+                case MenuIconKind::Help:            m_icons.DrawHelp(pRT, rcIco, iconDrawBrush, sw); break;
+                case MenuIconKind::Server:          m_icons.DrawServer(pRT, rcIco, iconDrawBrush, sw); break;
+                case MenuIconKind::GitBranch:       m_icons.DrawGitBranch(pRT, D2D1::RectF(icoLeft - config.ScaleF(3.5f), icoTop - config.ScaleF(3.5f), icoLeft + icoSize + config.ScaleF(3.5f), icoTop + icoSize + config.ScaleF(3.5f)), iconDrawBrush, sw); break;
+                case MenuIconKind::ExtensionsGrid:  m_icons.DrawExtensionsGrid(pRT, rcIco, iconDrawBrush, sw); break;
+                case MenuIconKind::SplitEditor:     m_icons.DrawSplitEditor(pRT, rcIco, iconDrawBrush, sw); break;
+                case MenuIconKind::WindowIcon:      m_icons.DrawWindow(pRT, D2D1::RectF(icoLeft - config.ScaleF(3.5f), icoTop - config.ScaleF(3.5f), icoLeft + icoSize + config.ScaleF(3.5f), icoTop + icoSize + config.ScaleF(3.5f)), iconDrawBrush, sw); break;
+                case MenuIconKind::Book:            m_icons.DrawBook(pRT, rcIco, iconDrawBrush, sw); break;
+                case MenuIconKind::LogDoc:          m_icons.DrawLogIcon(pRT, rcIco, iconDrawBrush, sw); break;
+                case MenuIconKind::Eye:             m_icons.DrawEye(pRT, rcIco, iconDrawBrush, sw); break;
+                case MenuIconKind::Code:            m_icons.DrawCode(pRT, rcIco, iconDrawBrush, sw); break;
+                case MenuIconKind::AuditShield:     m_icons.DrawAuditShield(pRT, rcIco, iconDrawBrush, sw); break;
+                case MenuIconKind::ActiveFileIcon: {
+                    const bool isRecentRunItem = (item.actionId >= MenuActionId::RunTargetRecent0 &&
+                                                  item.actionId <= MenuActionId::RunTargetRecent2);
+                    const std::wstring& iconFile = isRecentRunItem ? item.label : m_runTargetFileName;
+                    if (!iconFile.empty()) {
+                        auto endsWithNoCase = [](const std::wstring& s, const wchar_t* suf) {
+                            size_t sl = s.size(), fl = wcslen(suf);
+                            return sl >= fl && _wcsicmp(s.c_str() + sl - fl, suf) == 0;
+                        };
+                        ID2D1Bitmap* pPyBmp = (endsWithNoCase(iconFile, L".py") || endsWithNoCase(iconFile, L".pyw") || endsWithNoCase(iconFile, L".pyi"))
+                            ? theme.GetAssetBitmap(pRT, L"python.png")
+                            : nullptr;
+                        if (pPyBmp) {
+                            pRT->DrawBitmap(pPyBmp, rcIco, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
                         } else {
-                            m_icons.DrawFileIcon(pRT, theme, rcIco, LucideIcons::GetIconTypeForPath(m_runTargetFileName, false, false));
+                            auto setiInfo = theme.GetSetiIcon(iconFile, false, false);
+                            if (auto* pIcoFont = theme.GetIconFont(setiInfo); pIcoFont && setiInfo.pBrush) {
+                                pRT->DrawText(&setiInfo.glyph, 1, pIcoFont, rcIco, setiInfo.pBrush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                            } else {
+                                m_icons.DrawFileIcon(pRT, theme, rcIco, LucideIcons::GetIconTypeForPath(iconFile, false, false));
+                            }
                         }
                     } else {
-                        m_icons.DrawFile(pRT, D2D1::RectF(icoLeft - config.ScaleF(5.5f), icoTop - config.ScaleF(5.5f), icoLeft + icoSize + config.ScaleF(5.5f), icoTop + icoSize + config.ScaleF(5.5f)), glyphBrush, sw);
+                        m_icons.DrawFile(pRT, D2D1::RectF(icoLeft - config.ScaleF(5.5f), icoTop - config.ScaleF(5.5f), icoLeft + icoSize + config.ScaleF(5.5f), icoTop + icoSize + config.ScaleF(5.5f)), iconDrawBrush, sw);
                     }
                     break;
+                }
                 default: break;
+            }
+            if (item.isChecked && !item.hasSubmenu && item.shortcut.empty() && iconDrawBrush) {
+                const float cy = (item.bounds.top + item.bounds.bottom) * 0.5f;
+                const float rx = item.bounds.right - config.ScaleF(14.0f);
+                pRT->DrawLine(D2D1::Point2F(rx - config.ScaleF(3.5f), cy),
+                              D2D1::Point2F(rx - config.ScaleF(1.0f), cy + config.ScaleF(2.8f)),
+                              iconDrawBrush, config.ScaleF(1.5f));
+                pRT->DrawLine(D2D1::Point2F(rx - config.ScaleF(1.0f), cy + config.ScaleF(2.8f)),
+                              D2D1::Point2F(rx + config.ScaleF(4.0f), cy - config.ScaleF(3.0f)),
+                              iconDrawBrush, config.ScaleF(1.5f));
             }
         } else if (item.isChecked) {
             DrawCheckmark(pRT, item.bounds, glyphBrush);
@@ -1530,6 +1607,32 @@ void PopupMenu::OpenTabContextMenu(float x, float y, const app::AppConfig& confi
 
     const float menuW = CalculateOptimalMenuWidth(m_items, config, config.ScaleF(245.0f));
     LayoutMenu(m_items, x, y, menuW, config, m_mainMenuBounds, clientW, clientH);
+}
+
+void PopupMenu::OpenTabMoreMenu(float x, float y, const app::AppConfig& config,
+                                bool isMarkdown, int markdownViewMode,
+                                bool hasDoc, bool isPinned,
+                                float clientW, float clientH) {
+    m_isOpen = true;
+    m_hoveredMainIdx = -1;
+    m_activeSubmenuIdx = -1;
+    m_hoveredSubmenuIdx = -1;
+
+    m_items.clear();
+    if (isMarkdown) {
+        m_items.push_back({ MenuActionId::TabMarkdownSplit,   L"Split",        L"", false, markdownViewMode == 1, false, true, {}, {}, MenuIconKind::SplitEditor });
+        m_items.push_back({ MenuActionId::TabMarkdownPreview, L"Preview Mode", L"", false, markdownViewMode == 2, false, true, {}, {}, MenuIconKind::Eye });
+        m_items.push_back({ MenuActionId::TabMarkdownCode,    L"Code Mode",    L"", false, markdownViewMode == 0, false, true, {}, {}, MenuIconKind::Code });
+        m_items.push_back({ MenuActionId::None,               L"",             L"", true,  false,                 false, false, {}, {} });
+    }
+    m_items.push_back({ MenuActionId::TabSplitRight,       L"Split Editor Right", L"Ctrl+\\", false, false,    false, hasDoc, {}, {}, MenuIconKind::SplitEditor });
+    m_items.push_back({ MenuActionId::TabTogglePin,        isPinned ? L"Unpin Tab" : L"Pin Tab", L"", false, isPinned, false, hasDoc, {}, {} });
+    m_items.push_back({ MenuActionId::TabClose,            L"Close Tab",          L"Ctrl+W",  false, false,    false, hasDoc, {}, {} });
+    m_items.push_back({ MenuActionId::TabCloseOthers,      L"Close Others",       L"",        false, false,    false, hasDoc, {}, {} });
+
+    const float menuW = CalculateOptimalMenuWidth(m_items, config, config.ScaleF(210.0f));
+    const float adjustedX = (std::max)(config.ScaleF(6.0f), x - menuW);
+    LayoutMenu(m_items, adjustedX, y, menuW, config, m_mainMenuBounds, clientW, clientH);
 }
 
 } // namespace phide::ui

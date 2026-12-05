@@ -1688,7 +1688,8 @@ void EditorCanvas::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCo
     }
 
     // Render floating dragged tab pill on TOP of EVERYTHING (above tabs, breadcrumbs, and editor canvas)
-    if (m_isDraggingTab && !m_dragTabTitle.empty() && (m_dragTabPos.x > 0.0f || m_dragTabPos.y > 0.0f)) {
+    if (m_isDraggingTab && !m_dragTabTitle.empty() && (m_dragTabPos.x > 0.0f || m_dragTabPos.y > 0.0f) &&
+        m_tabSnapZone != editor::TabSnapZone::FloatingWindow) {
         IDWriteTextFormat* pFmt = theme.fontTab ? theme.fontTab.Get() : theme.fontBody.Get();
         const float iconSz = config.ScaleF(16.0f);
         const float padLeft = config.ScaleF(8.0f);
@@ -1799,27 +1800,77 @@ void EditorCanvas::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCo
             pRT->PopAxisAlignedClip();
         }
 
-        // Visual hint when dragging outside host window to undock/re-attach
+        // Visual preview card when dragging outside editor to undock/re-attach (mini editor preview)
         if (m_tabSnapZone == editor::TabSnapZone::FloatingWindow) {
-            std::wstring floatHint = m_isRenderingFloatingWindow
-                ? L"Release over Main Window to Attach (or outside for New Window)"
-                : L"Release outside window to Undock into Floating Window";
-            const float hintW = config.ScaleF(m_isRenderingFloatingWindow ? 330.0f : 280.0f);
-            const float hintH = config.ScaleF(24.0f);
-            float hintX = std::clamp(m_dragTabPos.x - hintW * 0.5f, canvasLeft + config.ScaleF(8.0f),
-                                     (std::max)(canvasLeft + config.ScaleF(8.0f), canvasRight - hintW - config.ScaleF(8.0f)));
-            float hintY = std::clamp(m_dragTabPos.y + pillH * 0.5f + config.ScaleF(6.0f), headerH + config.ScaleF(6.0f),
-                                     (std::max)(headerH + config.ScaleF(6.0f), clientHeight - hintH - config.ScaleF(6.0f)));
-            D2D1_RECT_F rcHint = D2D1::RectF(hintX, hintY, hintX + hintW, hintY + hintH);
-            D2D1_ROUNDED_RECT rrcHint = D2D1::RoundedRect(rcHint, config.ScaleF(4.0f), config.ScaleF(4.0f));
-            if (pPillBg) pRT->FillRoundedRectangle(rrcHint, pPillBg);
-            if (theme.brushBrandAccent) pRT->DrawRoundedRectangle(rrcHint, theme.brushBrandAccent.Get(), 1.2f);
-            IDWriteTextFormat* pHintFmt = theme.fontHint ? theme.fontHint.Get() : pFmt;
-            if (pHintFmt && theme.brushTextPrimary) {
-                DWRITE_TEXT_ALIGNMENT prevA = pHintFmt->GetTextAlignment();
-                pHintFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-                pRT->DrawText(floatHint.c_str(), static_cast<UINT32>(floatHint.size()), pHintFmt, rcHint, theme.brushTextPrimary.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-                pHintFmt->SetTextAlignment(prevA);
+            if (!m_isRenderingFloatingWindow) {
+                const float pw = config.ScaleF(236.0f);
+                const float ph = config.ScaleF(148.0f);
+                const float px = std::clamp(m_dragTabPos.x - pw * 0.5f, config.ScaleF(8.0f),
+                                            (std::max)(config.ScaleF(8.0f), canvasRight - pw - config.ScaleF(8.0f)));
+                const float py = std::clamp(m_dragTabPos.y + pillH * 0.5f + config.ScaleF(8.0f), headerH + config.ScaleF(6.0f),
+                                            (std::max)(headerH + config.ScaleF(6.0f), clientHeight - ph - config.ScaleF(8.0f)));
+                D2D1_RECT_F rcPrev = D2D1::RectF(px, py, px + pw, py + ph);
+                const float pr = config.ScaleF(8.0f);
+
+                Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> shBr, cardBgBr, cardBdrBr, gutBr, barBr, mapBr;
+                pRT->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.45f), &shBr);
+                pRT->CreateSolidColorBrush(theme.IsDarkMode() ? D2D1::ColorF(0.118f, 0.122f, 0.133f, 0.96f) : D2D1::ColorF(0.98f, 0.98f, 0.99f, 0.96f), &cardBgBr);
+                pRT->CreateSolidColorBrush(theme.IsDarkMode() ? D2D1::ColorF(0.28f, 0.30f, 0.34f, 0.95f) : D2D1::ColorF(0.75f, 0.78f, 0.84f, 0.95f), &cardBdrBr);
+                pRT->CreateSolidColorBrush(theme.IsDarkMode() ? D2D1::ColorF(0.45f, 0.48f, 0.54f, 0.55f) : D2D1::ColorF(0.55f, 0.58f, 0.64f, 0.55f), &gutBr);
+                pRT->CreateSolidColorBrush(theme.IsDarkMode() ? D2D1::ColorF(0.72f, 0.76f, 0.82f, 0.38f) : D2D1::ColorF(0.30f, 0.34f, 0.40f, 0.32f), &barBr);
+                pRT->CreateSolidColorBrush(theme.IsDarkMode() ? D2D1::ColorF(0.15f, 0.16f, 0.18f, 0.70f) : D2D1::ColorF(0.92f, 0.93f, 0.95f, 0.70f), &mapBr);
+
+                if (shBr) {
+                    pRT->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(px + 2.0f, py + 4.0f, px + pw + 2.0f, py + ph + 6.0f), pr, pr), shBr.Get());
+                }
+                if (cardBgBr) pRT->FillRoundedRectangle(D2D1::RoundedRect(rcPrev, pr, pr), cardBgBr.Get());
+                if (cardBdrBr) pRT->DrawRoundedRectangle(D2D1::RoundedRect(rcPrev, pr, pr), cardBdrBr.Get(), 1.0f);
+
+                // Mini editor gutter + code lines + minimap strip
+                const float gutW = config.ScaleF(20.0f);
+                const float mapW = config.ScaleF(20.0f);
+                if (mapBr) {
+                    pRT->FillRectangle(D2D1::RectF(rcPrev.right - mapW, rcPrev.top + config.ScaleF(4.0f),
+                                                   rcPrev.right - config.ScaleF(3.0f), rcPrev.bottom - config.ScaleF(4.0f)), mapBr.Get());
+                }
+                const float lineStep = config.ScaleF(7.5f);
+                const float codeL = rcPrev.left + gutW + config.ScaleF(6.0f);
+                const float maxLineW = pw - gutW - mapW - config.ScaleF(14.0f);
+                for (int li = 0; li < 16; ++li) {
+                    float ly = rcPrev.top + config.ScaleF(10.0f) + static_cast<float>(li) * lineStep;
+                    if (ly + config.ScaleF(3.0f) > rcPrev.bottom - config.ScaleF(8.0f)) break;
+                    if (gutBr) {
+                        pRT->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(rcPrev.left + config.ScaleF(8.0f), ly,
+                                                                                rcPrev.left + config.ScaleF(14.0f), ly + config.ScaleF(2.5f)), 1.0f, 1.0f), gutBr.Get());
+                    }
+                    if (barBr && (li % 4 != 3)) {
+                        float lw = maxLineW * (0.35f + 0.55f * ((li * 37) % 10) / 10.0f);
+                        pRT->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(codeL, ly, codeL + lw, ly + config.ScaleF(2.5f)), 1.0f, 1.0f), barBr.Get());
+                    }
+                    if (gutBr) {
+                        pRT->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(rcPrev.right - mapW + config.ScaleF(3.0f), ly,
+                                                                                rcPrev.right - config.ScaleF(5.0f), ly + config.ScaleF(2.0f)), 1.0f, 1.0f), gutBr.Get());
+                    }
+                }
+            } else {
+                std::wstring floatHint = L"Release over Main Window to Attach (or outside for New Window)";
+                const float hintW = config.ScaleF(330.0f);
+                const float hintH = config.ScaleF(24.0f);
+                float hintX = std::clamp(m_dragTabPos.x - hintW * 0.5f, canvasLeft + config.ScaleF(8.0f),
+                                         (std::max)(canvasLeft + config.ScaleF(8.0f), canvasRight - hintW - config.ScaleF(8.0f)));
+                float hintY = std::clamp(m_dragTabPos.y + pillH * 0.5f + config.ScaleF(6.0f), headerH + config.ScaleF(6.0f),
+                                         (std::max)(headerH + config.ScaleF(6.0f), clientHeight - hintH - config.ScaleF(6.0f)));
+                D2D1_RECT_F rcHint = D2D1::RectF(hintX, hintY, hintX + hintW, hintY + hintH);
+                D2D1_ROUNDED_RECT rrcHint = D2D1::RoundedRect(rcHint, config.ScaleF(4.0f), config.ScaleF(4.0f));
+                if (pPillBg) pRT->FillRoundedRectangle(rrcHint, pPillBg);
+                if (theme.brushBrandAccent) pRT->DrawRoundedRectangle(rrcHint, theme.brushBrandAccent.Get(), 1.2f);
+                IDWriteTextFormat* pHintFmt = theme.fontHint ? theme.fontHint.Get() : pFmt;
+                if (pHintFmt && theme.brushTextPrimary) {
+                    DWRITE_TEXT_ALIGNMENT prevA = pHintFmt->GetTextAlignment();
+                    pHintFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                    pRT->DrawText(floatHint.c_str(), static_cast<UINT32>(floatHint.size()), pHintFmt, rcHint, theme.brushTextPrimary.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    pHintFmt->SetTextAlignment(prevA);
+                }
             }
         }
     }
@@ -2120,6 +2171,25 @@ void EditorCanvas::RenderSinglePane(ID2D1RenderTarget* pRT, Theme& theme, const 
                 }
             }
         }
+    }
+    if (isPaneFocused && m_splitTrayTooltipAnim.ShouldDraw() && !m_splitTrayTooltipAnim.lastText.empty() &&
+        m_splitTrayTooltipAnim.lastRect.right > m_splitTrayTooltipAnim.lastRect.left) {
+        pRT->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), nullptr,
+                                             D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                             D2D1::IdentityMatrix(), m_splitTrayTooltipAnim.alpha),
+                       nullptr);
+        D2D1_ROUNDED_RECT rrcTip = D2D1::RoundedRect(m_splitTrayTooltipAnim.lastRect, 4.0f, 4.0f);
+        if (theme.brushTooltipBg) pRT->FillRoundedRectangle(rrcTip, theme.brushTooltipBg.Get());
+        if (theme.brushTooltipBorder) pRT->DrawRoundedRectangle(rrcTip, theme.brushTooltipBorder.Get(), 1.0f);
+        IDWriteTextFormat* pTipFmt = theme.fontTooltip ? theme.fontTooltip.Get() : (theme.fontHint ? theme.fontHint.Get() : theme.fontBody.Get());
+        ID2D1Brush* pTipTxt = theme.brushTooltipText ? theme.brushTooltipText.Get() : (theme.brushTextWhite ? theme.brushTextWhite.Get() : theme.brushTextPrimary.Get());
+        if (pTipFmt && pTipTxt) {
+            pTipFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            pRT->DrawText(m_splitTrayTooltipAnim.lastText.c_str(), static_cast<UINT32>(m_splitTrayTooltipAnim.lastText.size()),
+                          pTipFmt, m_splitTrayTooltipAnim.lastRect, pTipTxt);
+            pTipFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        }
+        pRT->PopLayer();
     }
 }
 
@@ -2425,11 +2495,15 @@ void EditorCanvas::RenderTabs(ID2D1RenderTarget* pRT, Theme& theme, const app::A
     }
     totalTabsWidth = sumW;
 
-    const bool showSplitTray = (groupCount >= 2 && isFocused && canvasWidth > config.ScaleF(200.0f));
+    const bool showTabMoreBtn = (canvasWidth > config.ScaleF(200.0f));
+    const bool showSplitTray = (groupCount >= 2 && isFocused && showTabMoreBtn);
+    const float moreBtnW = showTabMoreBtn ? config.ScaleF(24.0f) : 0.0f;
     const float syncBtnW = showSplitTray ? config.ScaleF(24.0f) : 0.0f;
     const float swapBtnW = showSplitTray ? config.ScaleF(24.0f) : 0.0f;
     const float trayGap = config.ScaleF(4.0f);
-    const float trayReserveW = showSplitTray ? (syncBtnW + swapBtnW + trayGap + config.ScaleF(14.0f)) : 0.0f;
+    const float trayReserveW = showTabMoreBtn
+        ? (moreBtnW + (showSplitTray ? (syncBtnW + swapBtnW + trayGap * 2.0f) : 0.0f) + config.ScaleF(14.0f))
+        : 0.0f;
     const float tabsAvailW = (std::max)(config.ScaleF(40.0f), canvasWidth - trayReserveW);
 
     float maxScroll = (std::max)(0.0f, totalTabsWidth - tabsAvailW);
@@ -2749,88 +2823,117 @@ void EditorCanvas::RenderTabs(ID2D1RenderTarget* pRT, Theme& theme, const app::A
 
     pRT->PopAxisAlignedClip();
 
-    // Split-Editor Synchronized Scrolling ("Sync Scroll") & Swap Panes icon-only buttons (transparent, no border, white icons + hover tooltips)
-    if (showSplitTray) {
+    // Tab Bar Right Tray: [Sync Scroll] [Swap Panes] (when split) + [•••] More Actions button
+    if (showTabMoreBtn) {
         const float btnH = config.ScaleF(22.0f);
         const float btnY = headerH + (tabH - btnH) * 0.5f;
         const float rEdge = canvasLeft + canvasWidth - config.ScaleF(6.0f);
-        m_rcSplitSwapPanesBtn = D2D1::RectF(rEdge - swapBtnW, btnY, rEdge, btnY + btnH);
-        m_rcSplitLockScrollBtn = D2D1::RectF(m_rcSplitSwapPanesBtn.left - trayGap - syncBtnW, btnY, m_rcSplitSwapPanesBtn.left - trayGap, btnY + btnH);
+        D2D1_RECT_F rcMore = D2D1::RectF(rEdge - moreBtnW, btnY, rEdge, btnY + btnH);
+        if (groupIdx >= 0 && groupIdx < 4) {
+            m_rcTabMoreBtns[static_cast<size_t>(groupIdx)] = rcMore;
+        }
+        if (isFocused) {
+            m_rcTabMoreBtn = rcMore;
+        }
+        const float splitRightEdge = rcMore.left - trayGap;
 
         ID2D1Brush* pWhiteIcon = theme.brushTextWhite ? theme.brushTextWhite.Get() : theme.brushTextPrimary.Get();
         const float sw = config.ScaleF(1.35f);
 
-        // 1. Sync Scroll button (transparent by default; subtle hover pill; accent dot if active)
-        if (m_hoveredSplitTrayBtn == 0 && theme.brushItemHover) {
-            pRT->FillRoundedRectangle(D2D1::RoundedRect(m_rcSplitLockScrollBtn, 4.0f, 4.0f), theme.brushItemHover.Get());
-        } else if (m_splitLockScroll && theme.brushItemActive) {
-            pRT->FillRoundedRectangle(D2D1::RoundedRect(m_rcSplitLockScrollBtn, 4.0f, 4.0f), theme.brushItemActive.Get());
-        }
-        {
-            const float cx = (m_rcSplitLockScrollBtn.left + m_rcSplitLockScrollBtn.right) * 0.5f;
-            const float cy = (m_rcSplitLockScrollBtn.top + m_rcSplitLockScrollBtn.bottom) * 0.5f;
-            const float dx = config.ScaleF(3.2f);
-            const float dy = config.ScaleF(5.2f);
-            const float aw = config.ScaleF(2.2f);
-            ID2D1Brush* syncBr = (m_splitLockScroll && theme.brushBrandAccent) ? theme.brushBrandAccent.Get() : pWhiteIcon;
-            if (syncBr) {
-                // Left vertical double-arrow
-                pRT->DrawLine(D2D1::Point2F(cx - dx, cy - dy), D2D1::Point2F(cx - dx, cy + dy), syncBr, sw);
-                pRT->DrawLine(D2D1::Point2F(cx - dx - aw, cy - dy + aw), D2D1::Point2F(cx - dx, cy - dy), syncBr, sw);
-                pRT->DrawLine(D2D1::Point2F(cx - dx + aw, cy - dy + aw), D2D1::Point2F(cx - dx, cy - dy), syncBr, sw);
-                // Right vertical double-arrow
-                pRT->DrawLine(D2D1::Point2F(cx + dx, cy - dy), D2D1::Point2F(cx + dx, cy + dy), syncBr, sw);
-                pRT->DrawLine(D2D1::Point2F(cx + dx - aw, cy + dy - aw), D2D1::Point2F(cx + dx, cy + dy), syncBr, sw);
-                pRT->DrawLine(D2D1::Point2F(cx + dx + aw, cy + dy - aw), D2D1::Point2F(cx + dx, cy + dy), syncBr, sw);
+        if (showSplitTray) {
+            m_rcSplitSwapPanesBtn = D2D1::RectF(splitRightEdge - swapBtnW, btnY, splitRightEdge, btnY + btnH);
+            m_rcSplitLockScrollBtn = D2D1::RectF(m_rcSplitSwapPanesBtn.left - trayGap - syncBtnW, btnY, m_rcSplitSwapPanesBtn.left - trayGap, btnY + btnH);
+
+            // 1. Sync Scroll button (transparent by default; subtle hover pill; accent dot if active)
+            if (m_hoveredSplitTrayBtn == 0 && theme.brushItemHover) {
+                pRT->FillRoundedRectangle(D2D1::RoundedRect(m_rcSplitLockScrollBtn, 4.0f, 4.0f), theme.brushItemHover.Get());
+            } else if (m_splitLockScroll && theme.brushItemActive) {
+                pRT->FillRoundedRectangle(D2D1::RoundedRect(m_rcSplitLockScrollBtn, 4.0f, 4.0f), theme.brushItemActive.Get());
             }
+            {
+                const float cx = (m_rcSplitLockScrollBtn.left + m_rcSplitLockScrollBtn.right) * 0.5f;
+                const float cy = (m_rcSplitLockScrollBtn.top + m_rcSplitLockScrollBtn.bottom) * 0.5f;
+                const float dx = config.ScaleF(3.2f);
+                const float dy = config.ScaleF(5.2f);
+                const float aw = config.ScaleF(2.2f);
+                ID2D1Brush* syncBr = (m_splitLockScroll && theme.brushBrandAccent) ? theme.brushBrandAccent.Get() : pWhiteIcon;
+                if (syncBr) {
+                    // Left vertical double-arrow
+                    pRT->DrawLine(D2D1::Point2F(cx - dx, cy - dy), D2D1::Point2F(cx - dx, cy + dy), syncBr, sw);
+                    pRT->DrawLine(D2D1::Point2F(cx - dx - aw, cy - dy + aw), D2D1::Point2F(cx - dx, cy - dy), syncBr, sw);
+                    pRT->DrawLine(D2D1::Point2F(cx - dx + aw, cy - dy + aw), D2D1::Point2F(cx - dx, cy - dy), syncBr, sw);
+                    // Right vertical double-arrow
+                    pRT->DrawLine(D2D1::Point2F(cx + dx, cy - dy), D2D1::Point2F(cx + dx, cy + dy), syncBr, sw);
+                    pRT->DrawLine(D2D1::Point2F(cx + dx - aw, cy + dy - aw), D2D1::Point2F(cx + dx, cy + dy), syncBr, sw);
+                    pRT->DrawLine(D2D1::Point2F(cx + dx + aw, cy + dy - aw), D2D1::Point2F(cx + dx, cy + dy), syncBr, sw);
+                }
+            }
+
+            // 2. Swap Panes button (transparent by default; subtle hover pill)
+            if (m_hoveredSplitTrayBtn == 1 && theme.brushItemHover) {
+                pRT->FillRoundedRectangle(D2D1::RoundedRect(m_rcSplitSwapPanesBtn, 4.0f, 4.0f), theme.brushItemHover.Get());
+            }
+            if (pWhiteIcon) {
+                const float cx = (m_rcSplitSwapPanesBtn.left + m_rcSplitSwapPanesBtn.right) * 0.5f;
+                const float cy = (m_rcSplitSwapPanesBtn.top + m_rcSplitSwapPanesBtn.bottom) * 0.5f;
+                const float hw = config.ScaleF(5.5f);
+                const float ry = config.ScaleF(2.8f);
+                const float ah = config.ScaleF(2.4f);
+                // Top arrow ->
+                pRT->DrawLine(D2D1::Point2F(cx - hw, cy - ry), D2D1::Point2F(cx + hw, cy - ry), pWhiteIcon, sw);
+                pRT->DrawLine(D2D1::Point2F(cx + hw - ah, cy - ry - ah), D2D1::Point2F(cx + hw, cy - ry), pWhiteIcon, sw);
+                pRT->DrawLine(D2D1::Point2F(cx + hw - ah, cy - ry + ah), D2D1::Point2F(cx + hw, cy - ry), pWhiteIcon, sw);
+                // Bottom arrow <-
+                pRT->DrawLine(D2D1::Point2F(cx + hw, cy + ry), D2D1::Point2F(cx - hw, cy + ry), pWhiteIcon, sw);
+                pRT->DrawLine(D2D1::Point2F(cx - hw + ah, cy + ry - ah), D2D1::Point2F(cx - hw, cy + ry), pWhiteIcon, sw);
+                pRT->DrawLine(D2D1::Point2F(cx - hw + ah, cy + ry + ah), D2D1::Point2F(cx - hw, cy + ry), pWhiteIcon, sw);
+            }
+        } else {
+            m_rcSplitLockScrollBtn = D2D1::RectF(0, 0, 0, 0);
+            m_rcSplitSwapPanesBtn = D2D1::RectF(0, 0, 0, 0);
         }
 
-        // 2. Swap Panes button (transparent by default; subtle hover pill)
-        if (m_hoveredSplitTrayBtn == 1 && theme.brushItemHover) {
-            pRT->FillRoundedRectangle(D2D1::RoundedRect(m_rcSplitSwapPanesBtn, 4.0f, 4.0f), theme.brushItemHover.Get());
+        // 3. Three-dot More Actions button (on every pane's tab bar)
+        const bool isThisMoreHovered = (m_hoveredSplitTrayBtn == 2 && (m_hoveredTabMoreGroup == groupIdx || (m_hoveredTabMoreGroup < 0 && isFocused)));
+        if (isThisMoreHovered && theme.brushItemHover) {
+            pRT->FillRoundedRectangle(D2D1::RoundedRect(rcMore, 4.0f, 4.0f), theme.brushItemHover.Get());
         }
         if (pWhiteIcon) {
-            const float cx = (m_rcSplitSwapPanesBtn.left + m_rcSplitSwapPanesBtn.right) * 0.5f;
-            const float cy = (m_rcSplitSwapPanesBtn.top + m_rcSplitSwapPanesBtn.bottom) * 0.5f;
-            const float hw = config.ScaleF(5.5f);
-            const float ry = config.ScaleF(2.8f);
-            const float ah = config.ScaleF(2.4f);
-            // Top arrow ->
-            pRT->DrawLine(D2D1::Point2F(cx - hw, cy - ry), D2D1::Point2F(cx + hw, cy - ry), pWhiteIcon, sw);
-            pRT->DrawLine(D2D1::Point2F(cx + hw - ah, cy - ry - ah), D2D1::Point2F(cx + hw, cy - ry), pWhiteIcon, sw);
-            pRT->DrawLine(D2D1::Point2F(cx + hw - ah, cy - ry + ah), D2D1::Point2F(cx + hw, cy - ry), pWhiteIcon, sw);
-            // Bottom arrow <-
-            pRT->DrawLine(D2D1::Point2F(cx + hw, cy + ry), D2D1::Point2F(cx - hw, cy + ry), pWhiteIcon, sw);
-            pRT->DrawLine(D2D1::Point2F(cx - hw + ah, cy + ry - ah), D2D1::Point2F(cx - hw, cy + ry), pWhiteIcon, sw);
-            pRT->DrawLine(D2D1::Point2F(cx - hw + ah, cy + ry + ah), D2D1::Point2F(cx - hw, cy + ry), pWhiteIcon, sw);
+            m_icons.DrawMoreHorizontal(pRT, rcMore, pWhiteIcon);
         }
 
-        // Hover Tooltip for Sync Scroll / Swap Panes
-        if (m_hoveredSplitTrayBtn == 0 || m_hoveredSplitTrayBtn == 1) {
-            const D2D1_RECT_F& rcTarget = (m_hoveredSplitTrayBtn == 0) ? m_rcSplitLockScrollBtn : m_rcSplitSwapPanesBtn;
+        if ((isFocused && (m_hoveredSplitTrayBtn == 0 || m_hoveredSplitTrayBtn == 1)) || isThisMoreHovered) {
+            const D2D1_RECT_F& rcTarget = (m_hoveredSplitTrayBtn == 0) ? m_rcSplitLockScrollBtn
+                                        : (m_hoveredSplitTrayBtn == 1) ? m_rcSplitSwapPanesBtn
+                                                                       : rcMore;
             const wchar_t* tipTxt = (m_hoveredSplitTrayBtn == 0)
                 ? (m_splitLockScroll ? L"Sync Scroll (ON)" : L"Sync Scroll")
-                : L"Swap Panes";
+                : (m_hoveredSplitTrayBtn == 1 ? L"Swap Panes" : L"More Actions");
             const float tipH = config.ScaleF(22.0f);
-            const float tipW = config.ScaleF(m_hoveredSplitTrayBtn == 0 ? (m_splitLockScroll ? 108.0f : 84.0f) : 86.0f);
+            const float tipW = config.ScaleF(m_hoveredSplitTrayBtn == 0 ? (m_splitLockScroll ? 108.0f : 84.0f)
+                                           : (m_hoveredSplitTrayBtn == 1 ? 86.0f : 88.0f));
             float tipX = rcTarget.right - tipW;
             if (tipX < canvasLeft + 4.0f) tipX = canvasLeft + 4.0f;
             const float tipY = rcTarget.bottom + config.ScaleF(4.0f);
-            D2D1_RECT_F rcTip = D2D1::RectF(tipX, tipY, tipX + tipW, tipY + tipH);
-            D2D1_ROUNDED_RECT rrcTip = D2D1::RoundedRect(rcTip, 4.0f, 4.0f);
-            if (theme.brushTooltipBg) pRT->FillRoundedRectangle(rrcTip, theme.brushTooltipBg.Get());
-            if (theme.brushTooltipBorder) pRT->DrawRoundedRectangle(rrcTip, theme.brushTooltipBorder.Get(), 1.0f);
-            IDWriteTextFormat* pTipFmt = theme.fontTooltip ? theme.fontTooltip.Get() : (theme.fontHint ? theme.fontHint.Get() : theme.fontBody.Get());
-            ID2D1Brush* pTipTxt = theme.brushTooltipText ? theme.brushTooltipText.Get() : pWhiteIcon;
-            if (pTipFmt && pTipTxt) {
-                pTipFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-                pRT->DrawText(tipTxt, static_cast<UINT32>(wcslen(tipTxt)), pTipFmt, rcTip, pTipTxt);
-                pTipFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-            }
+            m_pendingSplitTrayTooltipRect = D2D1::RectF(tipX, tipY, tipX + tipW, tipY + tipH);
+            m_pendingSplitTrayTooltipText = tipTxt;
+            m_splitTrayTooltipAnim.lastRect = m_pendingSplitTrayTooltipRect;
+            m_splitTrayTooltipAnim.lastText = tipTxt;
+        } else if (isFocused) {
+            m_pendingSplitTrayTooltipRect = {};
+            m_pendingSplitTrayTooltipText = nullptr;
         }
-    } else if (groupCount < 2 || isFocused) {
-        m_rcSplitLockScrollBtn = D2D1::RectF(0, 0, 0, 0);
-        m_rcSplitSwapPanesBtn = D2D1::RectF(0, 0, 0, 0);
+    } else {
+        if (groupIdx >= 0 && groupIdx < 4) {
+            m_rcTabMoreBtns[static_cast<size_t>(groupIdx)] = D2D1::RectF(0, 0, 0, 0);
+        }
+        if (isFocused) {
+            m_rcSplitLockScrollBtn = D2D1::RectF(0, 0, 0, 0);
+            m_rcSplitSwapPanesBtn = D2D1::RectF(0, 0, 0, 0);
+            m_rcTabMoreBtn = D2D1::RectF(0, 0, 0, 0);
+            m_pendingSplitTrayTooltipRect = {};
+            m_pendingSplitTrayTooltipText = nullptr;
+        }
     }
 
     // 2. Horizontal Scrollbar for Tab Bar
@@ -7511,7 +7614,9 @@ void EditorCanvas::RenderCode(ID2D1RenderTarget* pRT, Theme& theme, const app::A
 
             // Code Action Lightbulb (#24) in Gutter on active line when quick fixes / refactorings exist
             if (!vl.isCodeLens && !vl.isPredictionVirtual &&
-                m_codeActionMenu.hasLightbulb && vl.bufferLine == m_codeActionMenu.lightbulbLine) {
+                m_codeActionMenu.hasLightbulb &&
+                vl.bufferLine == m_codeActionMenu.lightbulbLine &&
+                vl.bufferLine == doc.buffer.GetCursor().line) {
                 float bulbX = gutterLeft + config.ScaleF(10.0f);
                 float bulbY = lineY + lineH * 0.5f;
                 float r = config.ScaleF(4.0f);

@@ -11,8 +11,11 @@
 #include "phide/editor/SemanticCommitEngine.hpp"
 #include "phide/plugin/PluginManager.hpp"
 #include <wincodec.h>
-#include <urlmon.h>
+#include <winhttp.h>
+#include <bcrypt.h>
 #include <shlobj.h>
+#pragma comment(lib, "winhttp.lib")
+#pragma comment(lib, "bcrypt.lib")
 #include <algorithm>
 #include <iostream>
 #include <fstream>
@@ -1460,12 +1463,13 @@ void DrawerPanel::AddDirectoryChildrenInto(
     }
 }
 
-void DrawerPanel::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfig& config, float clientHeight, float currentDrawerW, bool deferCommitCard) {
+void DrawerPanel::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfig& config, float clientHeight, float currentDrawerW, bool deferCommitCard, bool roundBottomCorner) {
     if (!pRT || currentDrawerW <= 0.0f) return;
 
     const float headerH = config.ScaleF(static_cast<float>(config.headerHeight));
     const float railW   = config.ScaleF(static_cast<float>(config.railWidth));
-    const float cornerRadius = config.ScaleF(14.0f);
+    const float topCornerRadius = config.ScaleF(14.0f);
+    const float botCornerRadius = roundBottomCorner ? config.ScaleF(8.0f) : 0.0f;
 
     // Check if cached geometry needs rebuilding
     if (!m_pDrawerBgGeometry ||
@@ -1473,13 +1477,15 @@ void DrawerPanel::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
         m_cachedHeaderH != headerH ||
         m_cachedDrawerW != currentDrawerW ||
         m_cachedClientH != clientHeight ||
-        m_cachedSideBarOnRight != config.sideBarOnRight)
+        m_cachedSideBarOnRight != config.sideBarOnRight ||
+        m_cachedRoundBottomCorner != roundBottomCorner)
     {
         m_cachedRailW   = railW;
         m_cachedHeaderH = headerH;
         m_cachedDrawerW = currentDrawerW;
         m_cachedClientH = clientHeight;
         m_cachedSideBarOnRight = config.sideBarOnRight;
+        m_cachedRoundBottomCorner = roundBottomCorner;
         m_pDrawerBgGeometry.Reset();
 
         Microsoft::WRL::ComPtr<ID2D1Factory> pFactory;
@@ -1489,23 +1495,40 @@ void DrawerPanel::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
             if (SUCCEEDED(pFactory->CreatePathGeometry(&pPath))) {
                 Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
                 if (SUCCEEDED(pPath->Open(&sink))) {
-                    const float maxR = (std::min)(currentDrawerW, (clientHeight - headerH) / 2.0f);
-                    const float r = (!config.sideBarOnRight && maxR > 0.0f) ? (std::min)(cornerRadius, maxR) : 0.0f;
+                    const float maxR = (std::min)(currentDrawerW * 0.5f, (clientHeight - headerH) * 0.5f);
+                    const float tr = (maxR > 0.0f) ? (std::min)(topCornerRadius, maxR) : 0.0f;
+                    const float br = (maxR > 0.0f) ? (std::min)(botCornerRadius, maxR) : 0.0f;
 
-                    sink->BeginFigure(D2D1::Point2F(railW + r, headerH), D2D1_FIGURE_BEGIN_FILLED);
-                    sink->AddLine(D2D1::Point2F(railW + currentDrawerW, headerH));
-                    sink->AddLine(D2D1::Point2F(railW + currentDrawerW, clientHeight));
-                    sink->AddLine(D2D1::Point2F(railW, clientHeight));
-                    sink->AddLine(D2D1::Point2F(railW, headerH + r));
+                    const float tlR = !config.sideBarOnRight ? tr : 0.0f;
+                    const float trR =  config.sideBarOnRight ? tr : 0.0f;
+                    const float brR =  config.sideBarOnRight ? br : 0.0f;
+                    const float blR = !config.sideBarOnRight ? br : 0.0f;
 
-                    if (r > 0.0f) {
-                        D2D1_ARC_SEGMENT arc = {};
-                        arc.point = D2D1::Point2F(railW + r, headerH);
-                        arc.size = D2D1::SizeF(r, r);
-                        arc.rotationAngle = 0.0f;
-                        arc.sweepDirection = D2D1_SWEEP_DIRECTION_CLOCKWISE;
-                        arc.arcSize = D2D1_ARC_SIZE_SMALL;
-                        sink->AddArc(arc);
+                    const float left = railW;
+                    const float right = railW + currentDrawerW;
+                    const float top = headerH;
+                    const float bottom = clientHeight;
+
+                    sink->BeginFigure(D2D1::Point2F(left + tlR, top), D2D1_FIGURE_BEGIN_FILLED);
+                    sink->AddLine(D2D1::Point2F(right - trR, top));
+                    if (trR > 0.0f) {
+                        sink->AddArc({ D2D1::Point2F(right, top + trR), D2D1::SizeF(trR, trR), 0.0f,
+                                       D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL });
+                    }
+                    sink->AddLine(D2D1::Point2F(right, bottom - brR));
+                    if (brR > 0.0f) {
+                        sink->AddArc({ D2D1::Point2F(right - brR, bottom), D2D1::SizeF(brR, brR), 0.0f,
+                                       D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL });
+                    }
+                    sink->AddLine(D2D1::Point2F(left + blR, bottom));
+                    if (blR > 0.0f) {
+                        sink->AddArc({ D2D1::Point2F(left, bottom - blR), D2D1::SizeF(blR, blR), 0.0f,
+                                       D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL });
+                    }
+                    sink->AddLine(D2D1::Point2F(left, top + tlR));
+                    if (tlR > 0.0f) {
+                        sink->AddArc({ D2D1::Point2F(left + tlR, top), D2D1::SizeF(tlR, tlR), 0.0f,
+                                       D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL });
                     }
 
                     sink->EndFigure(D2D1_FIGURE_END_CLOSED);
@@ -1517,7 +1540,7 @@ void DrawerPanel::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
         }
     }
 
-    // 1. Fill Drawer Background with upper-left curve
+    // 1. Fill Drawer Background with outer rounded corners
     if (m_pDrawerBgGeometry) {
         pRT->FillGeometry(m_pDrawerBgGeometry.Get(), theme.brushDrawerBg.Get());
     } else {
@@ -1538,8 +1561,12 @@ void DrawerPanel::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
     const float minContentW = config.ScaleF(40.0f);
 
     if (currentDrawerW >= minContentW) {
-        D2D1_RECT_F clipRect = D2D1::RectF(railW, headerH, railW + currentDrawerW, clientHeight);
-        pRT->PushAxisAlignedClip(clipRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        if (m_pDrawerBgGeometry) {
+            pRT->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), m_pDrawerBgGeometry.Get()), nullptr);
+        } else {
+            D2D1_RECT_F clipRect = D2D1::RectF(railW, headerH, railW + currentDrawerW, clientHeight);
+            pRT->PushAxisAlignedClip(clipRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        }
 
         if (config.activeRailTab == 1) {
             RenderSearchPane(pRT, theme, config, clientHeight, currentDrawerW);
@@ -1553,7 +1580,11 @@ void DrawerPanel::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppCon
             RenderExplorerPane(pRT, theme, config, clientHeight, currentDrawerW);
         }
 
-        pRT->PopAxisAlignedClip();
+        if (m_pDrawerBgGeometry) {
+            pRT->PopLayer();
+        } else {
+            pRT->PopAxisAlignedClip();
+        }
 
         if (!deferCommitCard && config.activeRailTab == 2) {
             RenderCommitCard(pRT, theme, config, clientHeight, currentDrawerW);
@@ -7873,25 +7904,202 @@ bool DrawerPanel::CheckoutGitBranch(const std::wstring& branch, std::wstring& ou
     }
 }
 
-ID2D1Bitmap* DrawerPanel::GetOrFetchAvatar(ID2D1RenderTarget* pRT, Theme& theme, const GitCommitItem& ci) {
-    if (!pRT) return nullptr;
+namespace {
 
-    // 1. Determine GitHub username from commit author / email / repo origin
-    std::wstring username;
-    if (!ci.authorEmail.empty()) {
-        auto atPos = ci.authorEmail.find(L'@');
-        if (atPos != std::wstring::npos) {
-            std::wstring domain = ci.authorEmail.substr(atPos + 1);
-            if (domain == L"users.noreply.github.com") {
-                std::wstring userPart = ci.authorEmail.substr(0, atPos);
-                auto plusPos = userPart.find(L'+');
-                username = (plusPos != std::wstring::npos) ? userPart.substr(plusPos + 1) : userPart;
-            } else {
-                username = ci.authorEmail.substr(0, atPos);
+std::wstring ToLowerAsciiW(std::wstring s) {
+    for (auto& ch : s) {
+        if (ch >= L'A' && ch <= L'Z') ch = static_cast<wchar_t>(ch - L'A' + L'a');
+    }
+    return s;
+}
+
+std::wstring Fnv1aHexW(const std::wstring& s) {
+    uint64_t h = 14695981039346656037ULL;
+    for (wchar_t ch : s) {
+        h ^= static_cast<uint64_t>(ch);
+        h *= 1099511628211ULL;
+    }
+    wchar_t buf[17] = {0};
+    swprintf_s(buf, L"%016llx", static_cast<unsigned long long>(h));
+    return std::wstring(buf);
+}
+
+bool HttpGetBytesWinHttp(const std::wstring& url, std::string& outBody, DWORD& outStatus) {
+    outBody.clear();
+    outStatus = 0;
+
+    URL_COMPONENTS uc{};
+    uc.dwStructSize = sizeof(uc);
+    wchar_t hostBuf[256] = {0};
+    wchar_t pathBuf[2048] = {0};
+    uc.lpszHostName = hostBuf;
+    uc.dwHostNameLength = static_cast<DWORD>(std::size(hostBuf));
+    uc.lpszUrlPath = pathBuf;
+    uc.dwUrlPathLength = static_cast<DWORD>(std::size(pathBuf));
+    if (!WinHttpCrackUrl(url.c_str(), static_cast<DWORD>(url.length()), 0, &uc)) {
+        return false;
+    }
+
+    HINTERNET hSession = WinHttpOpen(L"phide-ide/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                                     WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!hSession) return false;
+    WinHttpSetTimeouts(hSession, 4000, 4000, 4000, 6000);
+
+    HINTERNET hConnect = WinHttpConnect(hSession, hostBuf, uc.nPort, 0);
+    if (!hConnect) {
+        WinHttpCloseHandle(hSession);
+        return false;
+    }
+
+    DWORD flags = (uc.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
+    HINTERNET hRequest = WinHttpOpenRequest(hConnect, L"GET", pathBuf, nullptr,
+                                            WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+    if (!hRequest) {
+        WinHttpCloseHandle(hConnect);
+        WinHttpCloseHandle(hSession);
+        return false;
+    }
+
+    DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+    WinHttpSetOption(hRequest, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
+
+    bool ok = false;
+    if (WinHttpSendRequest(hRequest, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+        WinHttpReceiveResponse(hRequest, nullptr)) {
+        DWORD statusLen = sizeof(outStatus);
+        WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                            WINHTTP_HEADER_NAME_BY_INDEX, &outStatus, &statusLen, WINHTTP_NO_HEADER_INDEX);
+        if (outStatus == 200) {
+            DWORD avail = 0;
+            while (WinHttpQueryDataAvailable(hRequest, &avail) && avail > 0) {
+                if (outBody.size() + avail > 4 * 1024 * 1024) break;
+                size_t cur = outBody.size();
+                outBody.resize(cur + avail);
+                DWORD readBytes = 0;
+                if (!WinHttpReadData(hRequest, outBody.data() + cur, avail, &readBytes)) {
+                    outBody.resize(cur);
+                    break;
+                }
+                outBody.resize(cur + readBytes);
             }
+            ok = !outBody.empty();
         }
     }
 
+    WinHttpCloseHandle(hRequest);
+    WinHttpCloseHandle(hConnect);
+    WinHttpCloseHandle(hSession);
+    return ok;
+}
+
+bool LooksLikeRasterImage(const std::string& bytes) {
+    if (bytes.size() < 12) return false;
+    const auto* u = reinterpret_cast<const unsigned char*>(bytes.data());
+    // PNG
+    if (u[0] == 0x89 && u[1] == 0x50 && u[2] == 0x4E && u[3] == 0x47) return true;
+    // JPEG
+    if (u[0] == 0xFF && u[1] == 0xD8 && u[2] == 0xFF) return true;
+    // GIF
+    if (bytes.rfind("GIF8", 0) == 0) return true;
+    // WEBP
+    if (bytes.rfind("RIFF", 0) == 0 && bytes.substr(8, 4) == "WEBP") return true;
+    return false;
+}
+
+std::wstring ExtractJsonFieldValue(const std::string& json, size_t startPos, const std::string& key) {
+    std::string pattern = "\"" + key + "\"";
+    size_t kPos = json.find(pattern, startPos);
+    if (kPos == std::string::npos) return L"";
+    size_t colon = json.find(':', kPos + pattern.size());
+    if (colon == std::string::npos) return L"";
+    size_t q1 = json.find('"', colon + 1);
+    if (q1 == std::string::npos) return L"";
+    size_t q2 = json.find('"', q1 + 1);
+    if (q2 == std::string::npos) return L"";
+    std::string val = json.substr(q1 + 1, q2 - q1 - 1);
+    if (val.empty()) return L"";
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, val.c_str(), static_cast<int>(val.size()), nullptr, 0);
+    if (wlen <= 0) return L"";
+    std::wstring wval(static_cast<size_t>(wlen), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, val.c_str(), static_cast<int>(val.size()), wval.data(), wlen);
+    return wval;
+}
+
+std::wstring ComputeEmailMd5W(const std::wstring& email) {
+    std::string utf8;
+    for (wchar_t c : ToLowerAsciiW(email)) {
+        if (c > L' ' && c < 128) utf8.push_back(static_cast<char>(c));
+    }
+    if (utf8.empty()) return L"";
+    BCRYPT_ALG_HANDLE hAlg = nullptr;
+    BCRYPT_HASH_HANDLE hHash = nullptr;
+    if (BCryptOpenAlgorithmProvider(&hAlg, BCRYPT_MD5_ALGORITHM, nullptr, 0) != 0) return L"";
+    std::wstring result;
+    if (BCryptCreateHash(hAlg, &hHash, nullptr, 0, nullptr, 0, 0) == 0) {
+        if (BCryptHashData(hHash, reinterpret_cast<PUCHAR>(utf8.data()), static_cast<ULONG>(utf8.size()), 0) == 0) {
+            UCHAR digest[16] = {0};
+            if (BCryptFinishHash(hHash, digest, sizeof(digest), 0) == 0) {
+                wchar_t hex[33] = {0};
+                for (int i = 0; i < 16; ++i) swprintf_s(hex + i * 2, 3, L"%02x", digest[i]);
+                result = hex;
+            }
+        }
+        BCryptDestroyHash(hHash);
+    }
+    BCryptCloseAlgorithmProvider(hAlg, 0);
+    return result;
+}
+
+std::wstring UrlEncodeAsciiW(const std::wstring& s) {
+    std::wstring out;
+    for (wchar_t ch : s) {
+        if ((ch >= L'a' && ch <= L'z') || (ch >= L'A' && ch <= L'Z') ||
+            (ch >= L'0' && ch <= L'9') || ch == L'-' || ch == L'_' || ch == L'.') {
+            out.push_back(ch);
+        } else if (ch < 128) {
+            wchar_t buf[4] = {0};
+            swprintf_s(buf, L"%%%02X", static_cast<unsigned int>(ch));
+            out += buf;
+        }
+    }
+    return out;
+}
+
+} // namespace
+
+ID2D1Bitmap* DrawerPanel::GetOrFetchAvatar(ID2D1RenderTarget* pRT, Theme& theme, const GitCommitItem& ci) {
+    (void)theme;
+    if (!pRT) return nullptr;
+
+    // 1. Build stable identity keys (email + author name) and candidate GitHub username
+    std::wstring emailLower = ToLowerAsciiW(ci.authorEmail);
+    std::wstring authorLower = ToLowerAsciiW(ci.author);
+    std::wstring primaryKey = !emailLower.empty() ? (L"email:" + emailLower)
+                            : (!authorLower.empty() ? (L"name:" + authorLower) : L"");
+    if (primaryKey.empty()) return nullptr;
+    std::wstring aliasKey = (!emailLower.empty() && !authorLower.empty()) ? (L"name:" + authorLower) : L"";
+
+    std::wstring noreplyLogin;
+    std::wstring emailLocal;
+    if (!emailLower.empty()) {
+        auto atPos = emailLower.find(L'@');
+        if (atPos != std::wstring::npos) {
+            std::wstring domain = emailLower.substr(atPos + 1);
+            std::wstring userPart = emailLower.substr(0, atPos);
+            if (domain == L"users.noreply.github.com") {
+                auto plusPos = userPart.find(L'+');
+                noreplyLogin = (plusPos != std::wstring::npos) ? userPart.substr(plusPos + 1) : userPart;
+            } else {
+                emailLocal = userPart;
+            }
+        } else {
+            // Some repos store GitHub handle directly in authorEmail (e.g. "bondaclent44-hub")
+            emailLocal = emailLower;
+        }
+    }
+
+    std::wstring repoOwner;
+    std::wstring repoName;
     std::wstring repoUrl = GetGitHubRepoUrl();
     if (!repoUrl.empty()) {
         size_t ghPos = repoUrl.find(L"github.com/");
@@ -7899,41 +8107,45 @@ ID2D1Bitmap* DrawerPanel::GetOrFetchAvatar(ID2D1RenderTarget* pRT, Theme& theme,
             std::wstring rest = repoUrl.substr(ghPos + 11);
             size_t slashPos = rest.find(L'/');
             if (slashPos != std::wstring::npos) {
-                std::wstring repoOwner = rest.substr(0, slashPos);
-                if (username.empty() || _wcsicmp(username.c_str(), repoOwner.c_str()) == 0) {
-                    username = repoOwner;
+                repoOwner = rest.substr(0, slashPos);
+                std::wstring afterOwner = rest.substr(slashPos + 1);
+                size_t endRepo = afterOwner.find_first_of(L"/#?");
+                repoName = (endRepo != std::wstring::npos) ? afterOwner.substr(0, endRepo) : afterOwner;
+                if (repoName.size() > 4 && repoName.substr(repoName.size() - 4) == L".git") {
+                    repoName = repoName.substr(0, repoName.size() - 4);
                 }
             }
         }
     }
 
-    if (username.empty()) {
-        for (wchar_t c : ci.author) {
-            if (iswalnum(c) || c == L'-' || c == L'_') username.push_back(c);
-        }
+    std::wstring username = !noreplyLogin.empty() ? noreplyLogin : emailLocal;
+    if (!repoOwner.empty() && (username.empty() || _wcsicmp(username.c_str(), repoOwner.c_str()) == 0)) {
+        username = repoOwner;
     }
 
-    if (username.empty()) return nullptr;
-
-    // 2. Check bounded LRU in-memory bitmap cache
+    // 2. Check bounded LRU in-memory bitmap cache (by primary key, alias key, or username)
     {
         std::lock_guard<std::recursive_mutex> lock(m_gitMutex);
-        auto it = m_avatarBitmaps.find(username);
-        if (it != m_avatarBitmaps.end() && it->second) {
-            m_avatarLruOrder.remove(username);
-            m_avatarLruOrder.push_front(username);
-            return it->second.Get();
+        const std::wstring* lookupKeys[3] = { &primaryKey, &aliasKey, &username };
+        for (const auto* k : lookupKeys) {
+            if (!k || k->empty()) continue;
+            auto it = m_avatarBitmaps.find(*k);
+            if (it != m_avatarBitmaps.end() && it->second) {
+                m_avatarLruOrder.remove(*k);
+                m_avatarLruOrder.push_front(*k);
+                return it->second.Get();
+            }
         }
-        if (m_checkedAvatars.find(username) != m_checkedAvatars.end()) {
+        if (m_checkedAvatars.find(primaryKey) != m_checkedAvatars.end()) {
             return nullptr;
         }
         if (m_checkedAvatars.size() > 256) {
             m_checkedAvatars.clear();
         }
-        m_checkedAvatars.insert(username);
+        m_checkedAvatars.insert(primaryKey);
     }
 
-    // 3. Locate disk cache path: %LOCALAPPDATA%\phide\avatars\<username>.png
+    // 3. Locate disk cache path: %LOCALAPPDATA%\phide\avatars\author_<hash>.png
     wchar_t localApp[MAX_PATH] = {0};
     if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA, NULL, 0, localApp))) {
         std::wstring phideDir = std::wstring(localApp) + L"\\phide";
@@ -7941,16 +8153,27 @@ ID2D1Bitmap* DrawerPanel::GetOrFetchAvatar(ID2D1RenderTarget* pRT, Theme& theme,
         std::wstring avatarDir = phideDir + L"\\avatars";
         CreateDirectoryW(avatarDir.c_str(), NULL);
 
-        std::wstring avatarPath = avatarDir + L"\\" + username + L".png";
+        std::wstring primaryPath = avatarDir + L"\\author_" + Fnv1aHexW(primaryKey) + L".png";
+        std::wstring aliasPath = !aliasKey.empty() ? (avatarDir + L"\\author_" + Fnv1aHexW(aliasKey) + L".png") : L"";
+        std::wstring userPath = !username.empty() ? (avatarDir + L"\\" + username + L".png") : L"";
 
         std::error_code ec;
-        if (std::filesystem::exists(avatarPath, ec) && std::filesystem::file_size(avatarPath, ec) > 0) {
+        std::wstring foundPath;
+        if (std::filesystem::exists(primaryPath, ec) && std::filesystem::file_size(primaryPath, ec) > 0) {
+            foundPath = primaryPath;
+        } else if (!aliasPath.empty() && std::filesystem::exists(aliasPath, ec) && std::filesystem::file_size(aliasPath, ec) > 0) {
+            foundPath = aliasPath;
+        } else if (!userPath.empty() && std::filesystem::exists(userPath, ec) && std::filesystem::file_size(userPath, ec) > 0) {
+            foundPath = userPath;
+        }
+
+        if (!foundPath.empty()) {
             if (!m_wicFactory) {
                 CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&m_wicFactory));
             }
             if (m_wicFactory) {
                 Microsoft::WRL::ComPtr<IWICBitmapDecoder> pDecoder;
-                if (SUCCEEDED(m_wicFactory->CreateDecoderFromFilename(avatarPath.c_str(), NULL, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &pDecoder))) {
+                if (SUCCEEDED(m_wicFactory->CreateDecoderFromFilename(foundPath.c_str(), NULL, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &pDecoder))) {
                     Microsoft::WRL::ComPtr<IWICBitmapFrameDecode> pFrame;
                     if (SUCCEEDED(pDecoder->GetFrame(0, &pFrame))) {
                         Microsoft::WRL::ComPtr<IWICFormatConverter> pConverter;
@@ -7959,9 +8182,12 @@ ID2D1Bitmap* DrawerPanel::GetOrFetchAvatar(ID2D1RenderTarget* pRT, Theme& theme,
                                 Microsoft::WRL::ComPtr<ID2D1Bitmap> pBmp;
                                 if (SUCCEEDED(pRT->CreateBitmapFromWicBitmap(pConverter.Get(), NULL, &pBmp)) && pBmp) {
                                     std::lock_guard<std::recursive_mutex> lock(m_gitMutex);
-                                    m_avatarLruOrder.remove(username);
-                                    m_avatarLruOrder.push_front(username);
-                                    m_avatarBitmaps[username] = pBmp;
+                                    m_avatarLruOrder.remove(primaryKey);
+                                    m_avatarLruOrder.push_front(primaryKey);
+                                    m_avatarBitmaps[primaryKey] = pBmp;
+                                    if (!aliasKey.empty()) {
+                                        m_avatarBitmaps[aliasKey] = pBmp;
+                                    }
                                     while (m_avatarLruOrder.size() > kMaxCachedAvatars) {
                                         std::wstring evictKey = m_avatarLruOrder.back();
                                         m_avatarLruOrder.pop_back();
@@ -7978,23 +8204,134 @@ ID2D1Bitmap* DrawerPanel::GetOrFetchAvatar(ID2D1RenderTarget* pRT, Theme& theme,
             bool shouldDownload = false;
             {
                 std::lock_guard<std::recursive_mutex> lock(m_gitMutex);
-                if (m_downloadingAvatars.find(username) == m_downloadingAvatars.end() && m_downloadingAvatars.size() < 16) {
-                    m_downloadingAvatars.insert(username);
+                if (m_downloadingAvatars.find(primaryKey) == m_downloadingAvatars.end() && m_downloadingAvatars.size() < 16) {
+                    m_downloadingAvatars.insert(primaryKey);
                     shouldDownload = true;
                 }
             }
             if (shouldDownload) {
-                std::wstring url = L"https://github.com/" + username + L".png";
+                HWND targetHwnd = nullptr;
+                Microsoft::WRL::ComPtr<ID2D1HwndRenderTarget> hwndRT;
+                if (SUCCEEDED(pRT->QueryInterface(IID_PPV_ARGS(&hwndRT))) && hwndRT) {
+                    targetHwnd = hwndRT->GetHwnd();
+                }
+
+                std::wstring commitHash = ci.hash;
+                std::wstring authorEmail = ci.authorEmail;
+                std::wstring authorName = ci.author;
+                std::wstring folderPath = m_openFolderPath;
                 auto alive = m_isAlive;
                 auto workers = m_activeWorkers;
                 if (workers) workers->fetch_add(1);
-                std::thread([this, alive, workers, username, url, avatarPath]() {
-                    HRESULT hr = URLDownloadToFileW(NULL, url.c_str(), avatarPath.c_str(), 0, NULL);
+                std::thread([this, alive, workers, targetHwnd, primaryKey, aliasKey, primaryPath, aliasPath,
+                             noreplyLogin, emailLocal, repoOwner, repoName, commitHash, authorEmail, authorName, folderPath]() {
+                    std::string imgBytes;
+                    auto tryDownloadImage = [&](const std::wstring& imgUrl) -> bool {
+                        if (imgUrl.empty()) return false;
+                        std::string body;
+                        DWORD status = 0;
+                        if (HttpGetBytesWinHttp(imgUrl, body, status) && LooksLikeRasterImage(body)) {
+                            imgBytes = std::move(body);
+                            return true;
+                        }
+                        return false;
+                    };
+
+                    // A. GitHub noreply email directly identifies the GitHub login
+                    if (!noreplyLogin.empty()) {
+                        tryDownloadImage(L"https://github.com/" + noreplyLogin + L".png?size=64");
+                    }
+
+                    // B. GitHub Commit API for pushed commits (gives exact author.avatar_url)
+                    if (imgBytes.empty() && !repoOwner.empty() && !repoName.empty() && !commitHash.empty()) {
+                        std::string commitJson;
+                        DWORD st = 0;
+                        std::wstring apiUrl = L"https://api.github.com/repos/" + repoOwner + L"/" + repoName + L"/commits/" + commitHash;
+                        if (HttpGetBytesWinHttp(apiUrl, commitJson, st)) {
+                            size_t authorObj = commitJson.find("\"author\":");
+                            if (authorObj != std::string::npos) {
+                                std::wstring avatarUrl = ExtractJsonFieldValue(commitJson, authorObj, "avatar_url");
+                                if (!avatarUrl.empty()) {
+                                    avatarUrl += (avatarUrl.find(L'?') == std::wstring::npos) ? L"?s=64" : L"&s=64";
+                                    tryDownloadImage(avatarUrl);
+                                }
+                            }
+                        }
+                    }
+
+                    // C. GitHub User Search by commit email (for unpushed/local commits with public email)
+                    if (imgBytes.empty() && authorEmail.find(L'@') != std::wstring::npos && noreplyLogin.empty()) {
+                        std::string searchJson;
+                        DWORD st = 0;
+                        std::wstring apiUrl = L"https://api.github.com/search/users?q=" + UrlEncodeAsciiW(authorEmail) + L"+in:email";
+                        if (HttpGetBytesWinHttp(apiUrl, searchJson, st)) {
+                            std::wstring avatarUrl = ExtractJsonFieldValue(searchJson, 0, "avatar_url");
+                            if (!avatarUrl.empty()) {
+                                avatarUrl += (avatarUrl.find(L'?') == std::wstring::npos) ? L"?s=64" : L"&s=64";
+                                tryDownloadImage(avatarUrl);
+                            }
+                        }
+                    }
+
+                    // D. Local git config + repoOwner fallback (handles unpushed local commits by the repo owner)
+                    if (imgBytes.empty() && !repoOwner.empty()) {
+                        bool matchesLocalAuthor = false;
+                        if (!folderPath.empty()) {
+                            auto cfgEmail = RunGitCmd(L"config user.email", folderPath);
+                            auto cfgName = RunGitCmd(L"config user.name", folderPath);
+                            auto trimW = [](std::wstring s) {
+                                while (!s.empty() && (s.back() == L'\r' || s.back() == L'\n' || s.back() == L' ')) s.pop_back();
+                                return s;
+                            };
+                            if ((!authorEmail.empty() && _wcsicmp(trimW(cfgEmail.output).c_str(), authorEmail.c_str()) == 0) ||
+                                (!authorName.empty() && _wcsicmp(trimW(cfgName.output).c_str(), authorName.c_str()) == 0)) {
+                                matchesLocalAuthor = true;
+                            }
+                        }
+                        if (matchesLocalAuthor || _wcsicmp(emailLocal.c_str(), repoOwner.c_str()) == 0 ||
+                            _wcsicmp(authorName.c_str(), repoOwner.c_str()) == 0) {
+                            tryDownloadImage(L"https://github.com/" + repoOwner + L".png?size=64");
+                        }
+                    }
+
+                    // E. Direct GitHub username guess from email local-part
+                    if (imgBytes.empty() && !emailLocal.empty()) {
+                        tryDownloadImage(L"https://github.com/" + emailLocal + L".png?size=64");
+                    }
+
+                    // F. Gravatar fallback by email MD5
+                    if (imgBytes.empty() && authorEmail.find(L'@') != std::wstring::npos) {
+                        std::wstring md5 = ComputeEmailMd5W(authorEmail);
+                        if (!md5.empty()) {
+                            tryDownloadImage(L"https://www.gravatar.com/avatar/" + md5 + L"?s=64&d=404");
+                        }
+                    }
+
+                    bool saved = false;
+                    if (!imgBytes.empty()) {
+                        std::ofstream out(primaryPath, std::ios::binary | std::ios::trunc);
+                        if (out.is_open()) {
+                            out.write(imgBytes.data(), static_cast<std::streamsize>(imgBytes.size()));
+                            out.close();
+                            saved = true;
+                        }
+                        if (saved && !aliasPath.empty()) {
+                            std::error_code copyEc;
+                            std::filesystem::copy_file(primaryPath, aliasPath, std::filesystem::copy_options::overwrite_existing, copyEc);
+                        }
+                    }
+
                     if (alive && alive->load()) {
-                        std::lock_guard<std::recursive_mutex> lock(m_gitMutex);
-                        m_downloadingAvatars.erase(username);
-                        if (SUCCEEDED(hr)) {
-                            m_checkedAvatars.erase(username);
+                        {
+                            std::lock_guard<std::recursive_mutex> lock(m_gitMutex);
+                            m_downloadingAvatars.erase(primaryKey);
+                            if (saved) {
+                                m_checkedAvatars.erase(primaryKey);
+                                if (!aliasKey.empty()) m_checkedAvatars.erase(aliasKey);
+                            }
+                        }
+                        if (saved && targetHwnd && IsWindow(targetHwnd)) {
+                            InvalidateRect(targetHwnd, nullptr, FALSE);
                         }
                     }
                     if (workers) workers->fetch_sub(1);

@@ -46,6 +46,8 @@
 #include "phide/ui/GitErrorModal.hpp"
 #include "phide/ui/GitLogManager.hpp"
 #include "phide/ui/DatabaseSettingsModal.hpp"
+#include "phide/ui/RunConfigModal.hpp"
+#include "phide/ui/AboutModal.hpp"
 #include "phide/ui/TerminalPanel.hpp"
 #include "phide/ui/ExtensionsPanel.hpp"
 #include "phide/ui/NotificationsPanel.hpp"
@@ -1059,6 +1061,13 @@ private:
     std::mutex m_gitErrorMutex;
     std::optional<PendingGitError> m_pendingGitError;
     ui::DatabaseSettingsModal m_dbSettingsModal;
+    ui::RunConfigModal m_runConfigModal;
+    ui::AboutModal m_aboutModal;
+    void ExecuteRunConfiguration(int cfgIdx);
+    std::vector<std::wstring> m_recentRunFiles;
+    std::wstring m_selectedRecentRunFile;
+    void RecordRecentRunFile(const std::wstring& filePath);
+    void LaunchDevContainerFromWorkspace();
     ui::TerminalPanel m_terminal;
     ui::ExtensionsPanel m_extensionsPanel;
     ui::NotificationsPanel m_notificationsPanel;
@@ -1146,6 +1155,9 @@ private:
     void StopPmaServer();
     void StartMysqlServer();
     void StopMysqlServer();
+    std::atomic<uint64_t> m_phpLaunchGeneration{0};
+    void LaunchPhpApplicationAsync(const std::wstring& filePath, const std::wstring& projectRoot, bool stopAllFirst);
+    void HandleAsyncPhpLaunchComplete(LPARAM lParam);
 
     server::LiveServer m_liveServer; // backwards compatibility / fallback
     D2D1_RECT_F m_liveServerPillBounds{};
@@ -1384,6 +1396,7 @@ private:
             OpenSshConfig,
             SetupSshKey,
             OpenDevContainer,
+            LaunchDevContainer,
             InstallWsl,
             ConnectSsh,
             AttachContainer,
@@ -1398,7 +1411,7 @@ private:
     int m_hoveredRemoteZoneIdx = -1;
     [[nodiscard]] bool IsBottomRemoteVisible() const noexcept {
         if (m_activeFloatingWindow) return false;
-        return !m_config.zenMode && m_bottomRemoteActive;
+        return !m_config.zenMode && (m_bottomRemoteActive || (m_isRemoteAnimating && m_remoteAnimProgress > 0.001f));
     }
     void ToggleBottomRemotePanel(bool forceOpen = false);
     void RenderBottomRemotePanel(ID2D1RenderTarget* pRT, float clientW, float clientH, float statusBarH, float railLeft);
@@ -1427,7 +1440,7 @@ private:
     D2D1_RECT_F m_rcLogcatLvlChips[4]{};
     [[nodiscard]] bool IsBottomLogcatVisible() const noexcept {
         if (m_activeFloatingWindow) return false;
-        return !m_config.zenMode && m_bottomLogcatActive;
+        return !m_config.zenMode && (m_bottomLogcatActive || (m_isLogcatAnimating && m_logcatAnimProgress > 0.001f));
     }
     void ToggleBottomLogcatPanel(bool forceOpen = false);
     void RenderBottomLogcatPanel(ID2D1RenderTarget* pRT, float clientW, float clientH, float statusBarH, float railLeft);
@@ -1446,12 +1459,19 @@ private:
         std::function<void()> action1;
         std::wstring action2Label;
         std::function<void()> action2;
+        std::vector<std::pair<std::wstring, std::function<void()>>> moreActions;
         ULONGLONG createdAtMs = 0;
+        float animProgress = 0.0f;
+        bool isClosing = false;
+        float closeProgress = 0.0f;
         D2D1_RECT_F cardBounds{};
         D2D1_RECT_F closeBounds{};
         D2D1_RECT_F action1Bounds{};
         D2D1_RECT_F action2Bounds{};
+        D2D1_RECT_F moreBounds{};
     };
+    uint64_t m_hoveredNotifId = 0;
+    int m_hoveredNotifZone = 0; // 1=close, 2=action1, 3=action2, 4=more
     std::vector<IdeNotificationCard> m_notifications;
     uint64_t m_nextNotificationId = 1;
     void PushNotification(int kind, const std::wstring& title, const std::wstring& body,
@@ -1655,6 +1675,14 @@ private:
     float m_targetTerminalProgress = 0.0f;
     bool  m_isTerminalAnimating    = false;
 
+    float m_remoteAnimProgress     = 0.0f;
+    float m_targetRemoteProgress   = 0.0f;
+    bool  m_isRemoteAnimating      = false;
+
+    float m_logcatAnimProgress     = 0.0f;
+    float m_targetLogcatProgress   = 0.0f;
+    bool  m_isLogcatAnimating      = false;
+
     float m_termFullScreenProgress    = 0.0f;
     float m_targetTermFullScreen      = 0.0f;
     bool  m_isTermFullScreenAnimating = false;
@@ -1685,10 +1713,10 @@ private:
             return (std::clamp)(m_problemsPanelHeight, m_config.ScaleF(130.0f), (std::max)(m_config.ScaleF(150.0f), clientH * 0.55f));
         }
         if (IsBottomRemoteVisible()) {
-            return (std::clamp)(m_remotePanelHeight, m_config.ScaleF(150.0f), (std::max)(m_config.ScaleF(170.0f), clientH * 0.55f));
+            return (std::clamp)(m_remotePanelHeight, m_config.ScaleF(150.0f), (std::max)(m_config.ScaleF(170.0f), clientH * 0.55f)) * m_remoteAnimProgress;
         }
         if (IsBottomLogcatVisible()) {
-            return (std::clamp)(m_logcatPanelHeight, m_config.ScaleF(150.0f), (std::max)(m_config.ScaleF(170.0f), clientH * 0.55f));
+            return (std::clamp)(m_logcatPanelHeight, m_config.ScaleF(150.0f), (std::max)(m_config.ScaleF(170.0f), clientH * 0.55f)) * m_logcatAnimProgress;
         }
         return GetCurrentTerminalHeight(clientH);
     }

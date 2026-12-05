@@ -726,7 +726,7 @@ public:
      * @param currentDrawerW Current animated drawer width.
      * @param deferCommitCard True when caller draws RenderCommitCard later unclipped.
      */
-    void Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfig& config, float clientHeight, float currentDrawerW, bool deferCommitCard = false);
+    void Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfig& config, float clientHeight, float currentDrawerW, bool deferCommitCard = false, bool roundBottomCorner = true);
     void RenderCommitCard(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfig& config, float clientHeight, float currentDrawerW);
 
     /**
@@ -1993,6 +1993,7 @@ private:
     float m_cachedDrawerW = -1.0f;
     float m_cachedClientH = -1.0f;
     bool  m_cachedSideBarOnRight = false;
+    bool  m_cachedRoundBottomCorner = true;
 
     // --- Remote Explorer Pane State ---
     void RenderRemotePane(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfig& config, float clientHeight, float currentDrawerW);

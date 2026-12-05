@@ -15,6 +15,7 @@
 #include <dwrite_3.h>
 #include <wrl/client.h>
 #include <string>
+#include <unordered_map>
 
 namespace phide::ui {
 
@@ -84,9 +85,9 @@ struct ThemeColors {
     D2D1_COLOR_F headerIcon      = D2D1::ColorF(0.82f, 0.82f, 0.86f, 1.0f);   // #D1D1DB Bright silver for header/rail on dark surfaces
 
     // Customized Tooltip Colors
-    D2D1_COLOR_F tooltipBg       = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f);       // White in darkmode
-    D2D1_COLOR_F tooltipBorder   = D2D1::ColorF(0.78f, 0.78f, 0.82f, 1.0f);     // Subtle border
-    D2D1_COLOR_F tooltipText     = D2D1::ColorF(0.08f, 0.08f, 0.08f, 1.0f);     // Black text in darkmode
+    D2D1_COLOR_F tooltipBg       = D2D1::ColorF(0.169f, 0.176f, 0.188f, 0.98f); // Dark slate in darkmode
+    D2D1_COLOR_F tooltipBorder   = D2D1::ColorF(0.285f, 0.295f, 0.320f, 1.0f);  // Subtle border
+    D2D1_COLOR_F tooltipText     = D2D1::ColorF(0.910f, 0.920f, 0.940f, 1.0f);  // Light text in darkmode
 
     // Dropdown / Popup Menu Colors
     D2D1_COLOR_F menuBg          = D2D1::ColorF(0.122f, 0.122f, 0.122f, 1.0f);  // #1F1F1F (100% Opaque)
@@ -341,6 +342,8 @@ public:
      */
     [[nodiscard]] SetiIconInfo GetSetiIcon(const std::wstring& filename, bool isFolder, bool isExpanded) const;
 
+    ID2D1Bitmap* GetAssetBitmap(ID2D1RenderTarget* pRT, const std::wstring& filename);
+
     /**
      * @brief Returns the solid color brush for rainbow bracket hierarchy at the given nesting depth.
      * depth % 3 == 0: Purple / Orchid
@@ -360,6 +363,8 @@ private:
     float m_dpiScale = 1.0f;
     std::wstring m_editorFontFamily = L"Koda Mono";
     float m_editorFontSize = 15.0f;
+    ID2D1RenderTarget* m_cachedAssetRT = nullptr;
+    std::unordered_map<std::wstring, ComPtr<ID2D1Bitmap>> m_assetBitmaps;
 };
 
 /**

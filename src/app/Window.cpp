@@ -1466,6 +1466,11 @@ void Window::SaveSessionStateNow() {
     out << L"  \"isTerminalOpen\": " << (m_terminal.IsOpen() ? L"true" : L"false") << L",\n";
     out << L"  \"terminalHeight\": " << m_terminal.GetHeight() << L",\n";
     out << L"  \"terminalRightWidth\": " << m_terminal.GetRightWidth() << L",\n";
+    out << L"  \"notificationsDockPos\": " << static_cast<int>(m_notificationsPanel.GetDockPos()) << L",\n";
+    out << L"  \"notificationsViewMode\": " << static_cast<int>(m_notificationsPanel.GetViewMode()) << L",\n";
+    out << L"  \"notificationsBellVisible\": " << (m_notificationsPanel.IsBellVisible() ? L"true" : L"false") << L",\n";
+    out << L"  \"notificationsOpen\": " << (m_notificationsPanel.IsOpen() ? L"true" : L"false") << L",\n";
+    out << L"  \"rightSidebarWidth\": " << m_config.rightSidebarWidth << L",\n";
     out << L"  \"gitSplitY\": " << m_drawer.GetGitSplitY() << L",\n";
     out << L"  \"gitSplitRatio\": " << m_drawer.GetGitSplitRatio() << L",\n";
     out << L"  \"themeMode\": " << static_cast<int>(m_theme.GetThemeMode()) << L",\n";
@@ -1875,6 +1880,11 @@ void Window::LoadSessionState() {
     bool savedIsTerminalOpen = false;
     float savedTerminalHeight = 360.0f;
     float savedTerminalRightWidth = 480.0f;
+    int savedNotifDockPos = static_cast<int>(ui::NotificationDockPos::RightTop);
+    int savedNotifViewMode = 0;
+    bool savedNotifBellVisible = true;
+    bool savedNotifOpen = false;
+    int savedRightSidebarWidth = 0;
     float savedGitSplitY = 380.0f;
     float savedGitSplitRatio = 0.50f;
     int themeMode = 0;
@@ -1937,6 +1947,25 @@ void Window::LoadSessionState() {
             auto colon = line.find(L':');
             if (colon != std::wstring::npos) {
                 savedTerminalRightWidth = static_cast<float>(_wtof(line.substr(colon + 1).c_str()));
+            }
+        } else if (line.find(L"\"notificationsDockPos\"") != std::wstring::npos) {
+            auto colon = line.find(L':');
+            if (colon != std::wstring::npos) {
+                savedNotifDockPos = _wtoi(line.substr(colon + 1).c_str());
+            }
+        } else if (line.find(L"\"notificationsViewMode\"") != std::wstring::npos) {
+            auto colon = line.find(L':');
+            if (colon != std::wstring::npos) {
+                savedNotifViewMode = _wtoi(line.substr(colon + 1).c_str());
+            }
+        } else if (line.find(L"\"notificationsBellVisible\"") != std::wstring::npos) {
+            savedNotifBellVisible = (line.find(L"true") != std::wstring::npos);
+        } else if (line.find(L"\"notificationsOpen\"") != std::wstring::npos) {
+            savedNotifOpen = (line.find(L"true") != std::wstring::npos);
+        } else if (line.find(L"\"rightSidebarWidth\"") != std::wstring::npos) {
+            auto colon = line.find(L':');
+            if (colon != std::wstring::npos) {
+                savedRightSidebarWidth = _wtoi(line.substr(colon + 1).c_str());
             }
         } else if (line.find(L"\"gitSplitY\"") != std::wstring::npos) {
             auto colon = line.find(L':');
@@ -2477,6 +2506,30 @@ void Window::LoadSessionState() {
         m_targetTerminalProgress = 0.0f;
         m_terminalAnimProgress = 0.0f;
         m_isTerminalAnimating = false;
+    }
+
+    if (savedRightSidebarWidth >= 200 && savedRightSidebarWidth <= 900) {
+        m_config.rightSidebarWidth = savedRightSidebarWidth;
+    }
+    {
+        auto notifPos = static_cast<ui::NotificationDockPos>((std::clamp)(savedNotifDockPos, 0, 5));
+        m_notificationsPanel.SetDockPos(notifPos);
+        m_notificationsPanel.SetViewMode(static_cast<ui::NotificationViewMode>((std::clamp)(savedNotifViewMode, 0, 3)));
+        m_notificationsPanel.SetBellVisible(savedNotifBellVisible);
+        m_header.SetNotificationsDockPos(static_cast<int>(notifPos));
+        m_header.SetShowNotificationsBell(savedNotifBellVisible);
+        if (savedNotifOpen) {
+            OpenNotificationsInDock(notifPos);
+            if (notifPos == ui::NotificationDockPos::LeftTop || notifPos == ui::NotificationDockPos::LeftBottom) {
+                m_drawerAnimProgress = 1.0f;
+                m_targetDrawerProgress = 1.0f;
+                m_isDrawerAnimating = false;
+            } else if (notifPos == ui::NotificationDockPos::RightBottom || notifPos == ui::NotificationDockPos::RightTop) {
+                m_rightSidebarAnimProgress = 1.0f;
+                m_targetRightSidebarProgress = 1.0f;
+                m_isRightSidebarAnimating = false;
+            }
+        }
     }
     if (savedTerminalHeight >= 50.0f) {
         m_terminal.SetHeight(savedTerminalHeight);
@@ -3461,9 +3514,6 @@ void Window::OpenFileDocument(const std::wstring& path, bool isPreview) {
                 UpdateDrawerErrorFiles();
                 RefreshActiveDocOutlineAndBreadcrumbs();
                 SaveSessionState();
-                if (!existingDoc.isFileLoading && m_config.enableMarkdownPreview && IsMarkdownFile(resolvedPath)) {
-                    OpenMarkdownPreviewSplit(resolvedPath);
-                }
                 if (m_hwnd) InvalidateRect(m_hwnd, nullptr, FALSE);
                 return;
             }
@@ -3907,10 +3957,6 @@ void Window::OpenFileDocument(const std::wstring& path, bool isPreview) {
     RefreshActiveDocOutlineAndBreadcrumbs();
     SaveSessionState();
 
-    if (m_config.enableMarkdownPreview && IsMarkdownFile(resolvedPath)) {
-        OpenMarkdownPreviewSplit(resolvedPath);
-    }
-
     if (m_hwnd) InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
@@ -4024,10 +4070,6 @@ void Window::ApplyPendingFileLoads() {
                     }
                     d.isFileLoading = false;
                     FinalizeOpenedTextDocument(d, res.resolvedPath, !d.isLargeBufferFile, true);
-                    if (checkActiveMarkdown && static_cast<int>(di) == grp.activeDocIdx &&
-                        m_config.enableMarkdownPreview && IsMarkdownFile(res.resolvedPath)) {
-                        openMarkdownPath = res.resolvedPath;
-                    }
                     anyApplied = true;
                     break;
                 }
@@ -4046,9 +4088,6 @@ void Window::ApplyPendingFileLoads() {
         UpdateDrawerErrorFiles();
         RefreshActiveDocOutlineAndBreadcrumbs();
         SaveSessionState();
-        if (!openMarkdownPath.empty()) {
-            OpenMarkdownPreviewSplit(openMarkdownPath);
-        }
         if (m_hwnd) InvalidateRect(m_hwnd, nullptr, FALSE);
         InvalidateFloatingWindows();
     }
@@ -6420,13 +6459,30 @@ void Window::SyncWorkspaceTrustState(const std::wstring& folderPath, bool openTr
     if (!m_isWorkspaceTrusted) {
         std::wstring fn = std::filesystem::path(folderPath).filename().wstring();
         if (fn.empty()) fn = folderPath;
-        m_notificationsPanel.AddNotification(
-            ui::NotificationLevel::Warning,
-            L"Restricted Mode: " + fn,
-            L"Editing, tasks, and debugging are disabled until this folder is trusted.",
-            { { L"Change Restriction", L"change_restriction" }, { L"Trust Folder", L"trust_folder" }, { L"Dismiss", L"dismiss" } },
-            true
-        );
+        std::wstring notifTitle = L"Restricted Mode: " + fn;
+        if (!m_notificationsPanel.HasNotificationWithTitle(notifTitle)) {
+            std::wstring notifBody = L"Editing, tasks, and debugging are disabled until this folder is trusted.";
+            m_notificationsPanel.AddNotification(
+                ui::NotificationLevel::Warning,
+                notifTitle,
+                notifBody,
+                { { L"Change Restriction", L"change_restriction" }, { L"Trust Folder", L"trust_folder" }, { L"Dismiss", L"dismiss" } },
+                true
+            );
+            PushNotification(
+                1,
+                notifTitle,
+                notifBody,
+                L"Trust Folder",
+                [this, folderPath]() {
+                    TrustWorkspaceFolder(folderPath);
+                },
+                L"Change Restriction",
+                [this]() {
+                    m_editor.OpenWorkspaceTrustModal();
+                }
+            );
+        }
     } else {
         m_editor.CloseWorkspaceTrustModal();
     }
@@ -10276,6 +10332,7 @@ void Window::OpenNotificationsInDock(ui::NotificationDockPos pos) {
         AnimateRightSidebarOpen();
     }
     UpdateEditorGroupBounds();
+    SaveSessionState();
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
@@ -10295,6 +10352,7 @@ void Window::CloseNotificationsAllDocks() {
         m_notificationsPanel.Close();
         AnimateRightSidebarClose();
     }
+    SaveSessionState();
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
@@ -13255,6 +13313,41 @@ void Window::DoOpenCommitEditMsg() {
     if (m_hwnd) InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
+void Window::ExecuteRunConfiguration(int cfgIdx) {
+    std::wstring wsRoot = m_drawer.HasOpenFolder() ? m_drawer.GetOpenFolderPath() : m_workspace.GetRootPath().wstring();
+    m_runConfigModal.LoadFromWorkspace(wsRoot);
+    const auto& cfgs = m_runConfigModal.GetSavedConfigs();
+    if (cfgIdx < 0 || cfgIdx >= static_cast<int>(cfgs.size())) {
+        DoRunActiveDocument();
+        return;
+    }
+    const auto& cfg = cfgs[static_cast<size_t>(cfgIdx)];
+    std::wstring runDir = cfg.cwd.empty() ? wsRoot : cfg.cwd;
+    m_terminal.Open(runDir);
+    AnimateTerminalOpen();
+
+    std::wstring cmd;
+    if (cfg.type == L"php") {
+        std::wstring phpExe = m_preferredPhpExe.empty() ? L"php" : (L"\"" + m_preferredPhpExe + L"\"");
+        cmd = phpExe + L" \"" + cfg.program + L"\"";
+    } else if (cfg.type == L"python") {
+        cmd = L"python \"" + cfg.program + L"\"";
+    } else if (cfg.type == L"node") {
+        cmd = L"node \"" + cfg.program + L"\"";
+    } else {
+        cmd = cfg.program;
+    }
+    if (!cfg.args.empty()) {
+        cmd += L" " + cfg.args;
+    }
+    if (!cmd.empty()) {
+        m_terminal.ExecuteCommandLine(cmd);
+    }
+    m_isTerminalFocused = true;
+    UpdateExecutionButtonStates();
+    if (m_hwnd) InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
 void Window::DoRunActiveDocument() {
     if (!m_isWorkspaceTrusted) {
         m_editor.OpenWorkspaceTrustModal();
@@ -13266,6 +13359,9 @@ void Window::DoRunActiveDocument() {
 
     std::filesystem::path p(pDoc->filePath);
     std::wstring filePath = pDoc->filePath;
+    if (!filePath.empty() && !pDoc->isSpecialView) {
+        RecordRecentRunFile(filePath);
+    }
     std::wstring fileName = p.filename().wstring();
     std::wstring ext = p.extension().wstring();
     for (auto& c : ext) c = static_cast<wchar_t>(towlower(c));
@@ -13535,6 +13631,7 @@ void Window::DoDebugActiveDocument() {
 }
 
 void Window::DoStopServer() {
+    ++m_phpLaunchGeneration;
     auto* activeDoc = GetActiveDoc();
     if (activeDoc && !activeDoc->filePath.empty() && m_terminal.IsCommandRunningForFile(activeDoc->filePath)) {
         m_terminal.StopCommandForFile(activeDoc->filePath);
@@ -13569,7 +13666,9 @@ void Window::DoStopServer() {
     }
 
     if (m_liveServer.IsRunning()) {
-        m_liveServer.Stop();
+        std::thread([this]() {
+            m_liveServer.Stop();
+        }).detach();
     }
     if (m_terminal.IsDebugActive()) {
         m_terminal.StopDebugSession();
@@ -13595,6 +13694,18 @@ void Window::DoRestartServer() {
     }
 
     m_header.SetRunErrorStopped(false);
+
+    if (activeDoc && !activeDoc->filePath.empty()) {
+        std::wstring projectRoot = m_drawer.HasOpenFolder()
+            ? m_drawer.GetOpenFolderPath()
+            : std::filesystem::path(activeDoc->filePath).parent_path().wstring();
+        ProjectDecision decision = DetectFramework(projectRoot, activeDoc->filePath);
+        if (decision.framework == ProjectFramework::Php) {
+            LaunchPhpApplicationAsync(activeDoc->filePath, projectRoot, /*stopAllFirst=*/true);
+            return;
+        }
+    }
+
     StopPhpServer();
     StopNginxServer();
     StopPmaServer();
@@ -13610,14 +13721,21 @@ void Window::DoRestartServer() {
         std::wstring fileName = srv->fileName;
         std::wstring filePath = srv->filePath;
         int port = srv->port;
+        auto* rawServer = srv->server.get();
 
-        srv->server->Stop();
-        srv->server->Start(rootDir, fileName, port);
-        std::wstring localUrl = srv->server->GetLocalUrl(fileName);
-        std::wstring networkUrl = srv->server->GetNetworkUrl(fileName);
-
-        m_terminal.StartLiveServerSession(localUrl, networkUrl, filePath, fileName);
-        ShellExecuteW(NULL, L"open", localUrl.c_str(), NULL, NULL, SW_SHOWNORMAL);
+        srv->progress = 0.05f;
+        srv->elapsedMs = 0.0f;
+        srv->isStarting = true;
+        srv->browserOpened = false;
+        m_terminal.StartLiveServerSession(srv->server->GetLocalUrl(fileName), srv->server->GetNetworkUrl(fileName), filePath, fileName);
+        HWND targetHwnd = GetMainPostHwnd();
+        std::thread([rawServer, rootDir, fileName, port, targetHwnd]() {
+            rawServer->Stop();
+            rawServer->Start(rootDir, fileName, port);
+            std::wstring localUrl = rawServer->GetLocalUrl(fileName);
+            ShellExecuteW(NULL, L"open", localUrl.c_str(), NULL, NULL, SW_SHOWNORMAL);
+            if (targetHwnd && IsWindow(targetHwnd)) InvalidateRect(targetHwnd, nullptr, FALSE);
+        }).detach();
     } else if (m_terminal.IsDebugActive()) {
         m_terminal.TriggerDebugAction(ui::DebugAction::Restart);
     } else {
@@ -13803,11 +13921,19 @@ void Window::StartPhpServer(const std::wstring& rootDir, int port) {
 void Window::StopPhpServer() {
     if (m_hPhpServerProcess) {
         PHIDE_LOG_INFO(Server, L"Stopping PHP dev server.");
-        DWORD pid = GetProcessId(m_hPhpServerProcess);
-        if (pid != 0) KillProcessTree(pid);
-        TerminateProcess(m_hPhpServerProcess, 0);
-        CloseHandle(m_hPhpServerProcess);
+        HANDLE hPhp = m_hPhpServerProcess;
         m_hPhpServerProcess = nullptr;
+        auto stopImpl = [hPhp]() {
+            DWORD pid = GetProcessId(hPhp);
+            if (pid != 0) KillProcessTree(pid);
+            TerminateProcess(hPhp, 0);
+            CloseHandle(hPhp);
+        };
+        if (m_isDestroying.load()) {
+            stopImpl();
+        } else {
+            std::thread(std::move(stopImpl)).detach();
+        }
     }
 }
 
@@ -14164,16 +14290,27 @@ void Window::StopMysqlServer() {
         } else {
             std::thread(std::move(stopMysqlImpl)).detach();
         }
-    } else if (m_sqlConsoleStartedMysqlPort > 0 &&
-               phide::db::SqlEngine::IsLocalMysqlListeningOnPort(m_sqlConsoleStartedMysqlPort)) {
-        phide::db::SqlConnectionProfile p;
-        p.dialect = phide::db::SqlDialect::MySQL;
-        p.host = L"127.0.0.1";
-        p.port = m_sqlConsoleStartedMysqlPort;
-        p.user = m_dbSettingsModal.GetUser();
-        p.password = m_dbSettingsModal.GetPass();
-        std::wstring stopMsg;
-        phide::db::SqlEngine::StopDatabaseServer(p, stopMsg);
+    } else if (m_sqlConsoleStartedMysqlPort > 0) {
+        int portToStop = m_sqlConsoleStartedMysqlPort;
+        std::wstring dbUser = m_dbSettingsModal.GetUser();
+        std::wstring dbPass = m_dbSettingsModal.GetPass();
+        auto stopConsoleMysqlImpl = [portToStop, dbUser, dbPass]() {
+            if (phide::db::SqlEngine::IsLocalMysqlListeningOnPort(portToStop)) {
+                phide::db::SqlConnectionProfile p;
+                p.dialect = phide::db::SqlDialect::MySQL;
+                p.host = L"127.0.0.1";
+                p.port = portToStop;
+                p.user = dbUser;
+                p.password = dbPass;
+                std::wstring stopMsg;
+                phide::db::SqlEngine::StopDatabaseServer(p, stopMsg);
+            }
+        };
+        if (m_isDestroying.load()) {
+            stopConsoleMysqlImpl();
+        } else {
+            std::thread(std::move(stopConsoleMysqlImpl)).detach();
+        }
     }
     m_sqlConsoleStartedMysqlPort = 0;
 }
@@ -14356,137 +14493,705 @@ void Window::StopPmaServer() {
     UpdateDatabaseModalRuntimeStatus();
 }
 
+namespace {
+
+struct AsyncPhpLaunchResult {
+    uint64_t generation = 0;
+    bool stopAllFirst = false;
+    std::wstring filePath;
+    std::wstring projectRoot;
+    std::wstring folder;
+    std::wstring targetFile;
+    std::wstring localUrl;
+    std::wstring networkUrl;
+
+    bool needServer = false;
+    bool needDb = false;
+    bool nginxStarted = false;
+    bool nginxNotFound = false;
+
+    bool hasPortConflict = false;
+    int conflictPort = 0;
+    DWORD conflictPid = 0;
+    std::wstring conflictProcName;
+    std::wstring conflictServerLabel;
+
+    HANDLE hMysql = nullptr;
+    bool mysqlPortUpdated = false;
+    int mysqlPort = 3306;
+
+    HANDLE hNginx = nullptr;
+    HANDLE hPma = nullptr;
+    int pmaPort = 8081;
+    bool pmaListening = false;
+
+    HANDLE hPhp = nullptr;
+    int phpPort = 8080;
+};
+
+} // namespace
+
 void Window::DoRunPhpApplication(const std::wstring& filePath, const std::wstring& projectRoot) {
+    LaunchPhpApplicationAsync(filePath, projectRoot, /*stopAllFirst=*/false);
+}
+
+void Window::LaunchPhpApplicationAsync(const std::wstring& filePath, const std::wstring& projectRoot, bool stopAllFirst) {
     // 0. Save any dirty open files so edits to config.php / index.php are immediately persisted on disk
     DoSaveAll();
 
     auto& srvCfg = m_header.GetServerDatabaseConfig();
+    const bool needServer = !srvCfg.dontRunServer && srvCfg.nginxEnabled;
+    const bool needDb = !srvCfg.dontRunDatabase && srvCfg.phpMyAdminEnabled;
 
-    // Only start MySQL if phpMyAdmin is enabled and database is not suppressed
-    if (!srvCfg.dontRunDatabase && srvCfg.phpMyAdminEnabled) {
-        StartMysqlServer();
-        if (m_portConflictModal.isOpen) {
-            m_header.SetDatabaseState(ui::DatabaseState::Stopped);
-            return;
-        }
-    }
-
-    // 1. Check Server (nginx)
-    bool needServer = !srvCfg.dontRunServer && srvCfg.nginxEnabled;
     if (needServer) {
         m_header.SetServerState(ui::ServerState::Starting);
         m_header.SetServerLogOpened(false);
-        StartNginxServer();
-        if (m_portConflictModal.isOpen) {
-            m_header.SetServerState(ui::ServerState::Stopped);
-            return;
-        }
-        if (m_header.GetServerState() != ui::ServerState::Running) {
-            m_header.SetServerState(ui::ServerState::Failed);
-            m_header.SetRunErrorStopped(true);
-            m_lastTerminalErrorText = L"nginx.exe not found or failed to initialize";
-            InvalidateRect(m_hwnd, nullptr, FALSE);
-            return; // Server failed: do not run database per user requirement!
-        }
+    } else if (stopAllFirst) {
+        m_header.SetServerState(ui::ServerState::Stopped);
     }
-
-    // 2. Check Database (phpMyAdmin)
-    bool needDb = !srvCfg.dontRunDatabase && srvCfg.phpMyAdminEnabled;
     if (needDb) {
         m_header.SetDatabaseState(ui::DatabaseState::Starting);
         m_header.SetDatabaseLogOpened(false);
-        StartPmaServer();
-        if (m_portConflictModal.isOpen) {
-            m_header.SetDatabaseState(ui::DatabaseState::Stopped);
-            return;
-        }
-        if (m_header.GetDatabaseState() != ui::DatabaseState::Running) {
-            // Auto retry up to 3 times
-            for (int r = 1; r <= 3; ++r) {
-                m_header.SetDatabaseRetryCount(r);
-                m_header.SetDatabaseState(ui::DatabaseState::Retrying);
-                StartPmaServer();
-                if (m_portConflictModal.isOpen) {
-                    m_header.SetDatabaseState(ui::DatabaseState::Stopped);
-                    return;
-                }
-                if (m_header.GetDatabaseState() == ui::DatabaseState::Running) break;
-            }
-            if (m_header.GetDatabaseState() != ui::DatabaseState::Running) {
-                m_header.SetDatabaseState(ui::DatabaseState::Failed);
-            }
-        }
+        m_header.SetDatabaseRetryCount(0);
+    } else if (stopAllFirst) {
+        m_header.SetDatabaseState(ui::DatabaseState::Stopped);
     }
+    m_header.SetRunErrorStopped(false);
 
-    // 2b. Auto-import database.sql if present in project directory so the schema & tables exist
-    std::error_code ec;
-    std::filesystem::path p(filePath);
-    std::wstring fileName = p.filename().wstring();
-    std::wstring folder = p.parent_path().wstring();
-    if (folder.empty()) folder = projectRoot;
-
-    std::wstring sqlFile = m_dbSettingsModal.GetSqlFileName();
-    if (sqlFile.empty()) sqlFile = L"database.sql";
-    std::filesystem::path sqlPath = std::filesystem::path(folder) / sqlFile;
-    if (!std::filesystem::exists(sqlPath, ec) && !projectRoot.empty()) {
-        sqlPath = std::filesystem::path(projectRoot) / sqlFile;
+    // Take ownership of any existing server handles so the background worker stops them
+    // cleanly BEFORE checking ports or spawning replacements (no false Port Conflict modal!).
+    HANDLE oldPhp = m_hPhpServerProcess;
+    m_hPhpServerProcess = nullptr;
+    HANDLE oldNginx = m_hNginxProcess;
+    m_hNginxProcess = nullptr;
+    HANDLE oldPma = nullptr;
+    HANDLE oldMysql = nullptr;
+    if (stopAllFirst || needDb) {
+        oldPma = m_hPmaProcess;
+        m_hPmaProcess = nullptr;
+        m_isPmaRunning = false;
     }
-    ResolvedMysqlBinaryInfo mysqlCliInfo = ResolveMysqlInstallation();
-    std::filesystem::path mysqlExe = mysqlCliInfo.mysqlDir.empty()
-        ? (GetPhideRoot() / L"runtimes" / L"mysql" / L"bin" / L"mysql.exe")
-        : (mysqlCliInfo.mysqlDir / L"bin" / L"mysql.exe");
-    if (needDb && !mysqlExe.empty() && std::filesystem::exists(mysqlExe, ec) && std::filesystem::exists(sqlPath, ec)) {
-        std::wstring importCmd = L"cmd.exe /c \"\"" + mysqlExe.wstring() + L"\" -u root --port=" + std::to_wstring(m_mysqlPort) + L" < \"" + sqlPath.wstring() + L"\"\"";
-        std::vector<wchar_t> cmdBuf(importCmd.begin(), importCmd.end());
-        cmdBuf.push_back(L'\0');
-        STARTUPINFOW si{};
-        si.cb = sizeof(si);
-        si.dwFlags = STARTF_USESHOWWINDOW;
-        si.wShowWindow = SW_HIDE;
-        PROCESS_INFORMATION pi{};
-        if (CreateProcessW(NULL, cmdBuf.data(), NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
-            WaitForSingleObject(pi.hProcess, 2500);
-            CloseHandle(pi.hProcess);
-            CloseHandle(pi.hThread);
+    if (stopAllFirst) {
+        oldMysql = m_hMysqlProcess;
+        m_hMysqlProcess = nullptr;
+    } else if (m_hMysqlProcess) {
+        DWORD ec = 0;
+        if (!GetExitCodeProcess(m_hMysqlProcess, &ec) || ec != STILL_ACTIVE) {
+            CloseHandle(m_hMysqlProcess);
+            m_hMysqlProcess = nullptr;
         }
     }
 
-    // 3. Open terminal tab for PHP Server and launch PHP process
-    StartPhpServer(folder, 8080);
-    if (m_portConflictModal.isOpen) return;
-    for (int attempt = 0; attempt < 25; ++attempt) {
-        if (IsPortListening(8080)) break;
-        Sleep(40);
-    }
+    int existingMysqlPort = m_mysqlPort;
+    bool mysqlAlreadyAlive = (m_hMysqlProcess != nullptr);
+    int candidateMysqlPort = 3306;
+    try {
+        int parsed = std::stoi(m_dbSettingsModal.GetPort());
+        if (parsed > 0 && parsed < 65536) candidateMysqlPort = parsed;
+    } catch (...) {}
 
-    // If user clicked Run while viewing config.php or db.php, open index.php in browser if index.php exists
-    std::wstring targetFile = fileName;
-    if ((_wcsicmp(fileName.c_str(), L"config.php") == 0 || _wcsicmp(fileName.c_str(), L"db.php") == 0) &&
-        std::filesystem::exists(std::filesystem::path(folder) / L"index.php", ec)) {
-        targetFile = L"index.php";
-    }
+    int nginxPortCfg = 80;
+    try {
+        int parsed = std::stoi(m_dbSettingsModal.GetNginxPort());
+        if (parsed > 0 && parsed < 65536) nginxPortCfg = parsed;
+    } catch (...) {}
 
+    int pmaPortCfg = 8081;
+    try {
+        int parsed = std::stoi(m_dbSettingsModal.GetPmaWebPort());
+        if (parsed > 0 && parsed < 65536) pmaPortCfg = parsed;
+    } catch (...) {}
+
+    std::wstring sqlFileName = m_dbSettingsModal.GetSqlFileName();
+    if (sqlFileName.empty()) sqlFileName = L"database.sql";
     std::wstring cfgHost = m_dbSettingsModal.GetHost();
     if (cfgHost.empty()) cfgHost = L"localhost";
 
-    std::wstring localUrl = L"http://" + cfgHost + L":8080/" + targetFile;
-    std::wstring networkUrl = L"http://192.168.1.105:8080/" + targetFile;
+    std::wstring preferredPhpExe = m_preferredPhpExe;
+    std::filesystem::path phideRoot = GetPhideRoot();
+    int skipPort = m_skipNextPortPromptPort;
+    m_skipNextPortPromptPort = 0;
 
-    m_terminal.Open(folder);
+    uint64_t gen = ++m_phpLaunchGeneration;
+    HWND postHwnd = GetMainPostHwnd();
+
+    if (postHwnd && IsWindow(postHwnd)) {
+        InvalidateRect(postHwnd, nullptr, FALSE);
+    }
+
+    std::thread([this, gen, stopAllFirst, filePath, projectRoot, needServer, needDb,
+                 oldPhp, oldNginx, oldPma, oldMysql, existingMysqlPort, mysqlAlreadyAlive,
+                 candidateMysqlPort, nginxPortCfg, pmaPortCfg, sqlFileName, cfgHost,
+                 preferredPhpExe, phideRoot, skipPort, postHwnd]() {
+        auto res = std::make_unique<AsyncPhpLaunchResult>();
+        res->generation = gen;
+        res->stopAllFirst = stopAllFirst;
+        res->filePath = filePath;
+        res->projectRoot = projectRoot;
+        res->needServer = needServer;
+        res->needDb = needDb;
+        res->mysqlPort = existingMysqlPort;
+
+        std::error_code ec;
+        std::filesystem::path nginxDir = phideRoot / L"include" / L"phide" / L"server" / L"nginx";
+        std::filesystem::path nginxExe = nginxDir / L"nginx.exe";
+
+        // 1. Cleanly stop previous server processes BEFORE port checks so Restart never races
+        if (oldPhp) {
+            DWORD pid = GetProcessId(oldPhp);
+            if (pid != 0) KillProcessTree(pid);
+            TerminateProcess(oldPhp, 0);
+            CloseHandle(oldPhp);
+        }
+        if (oldNginx || std::filesystem::exists(nginxDir / L"logs" / L"nginx.pid", ec)) {
+            if (std::filesystem::exists(nginxExe, ec)) {
+                std::wstring stopCmd = L"\"" + nginxExe.wstring() + L"\" -p \"" + nginxDir.wstring() + L"\" -s stop";
+                std::vector<wchar_t> stopBuf(stopCmd.begin(), stopCmd.end());
+                stopBuf.push_back(L'\0');
+                STARTUPINFOW si{};
+                si.cb = sizeof(si);
+                si.dwFlags = STARTF_USESHOWWINDOW;
+                si.wShowWindow = SW_HIDE;
+                PROCESS_INFORMATION pi{};
+                if (CreateProcessW(NULL, stopBuf.data(), NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, nginxDir.wstring().c_str(), &si, &pi)) {
+                    WaitForSingleObject(pi.hProcess, 450);
+                    CloseHandle(pi.hProcess);
+                    CloseHandle(pi.hThread);
+                }
+            }
+            if (oldNginx) {
+                DWORD pid = GetProcessId(oldNginx);
+                if (pid != 0) KillProcessTree(pid);
+                TerminateProcess(oldNginx, 0);
+                CloseHandle(oldNginx);
+            }
+            std::filesystem::remove(nginxDir / L"logs" / L"nginx.pid", ec);
+        }
+        if (oldPma) {
+            DWORD pid = GetProcessId(oldPma);
+            if (pid != 0) KillProcessTree(pid);
+            TerminateProcess(oldPma, 0);
+            CloseHandle(oldPma);
+        }
+        if (oldMysql) {
+            ResolvedMysqlBinaryInfo mysqlInfo = ResolveMysqlInstallation();
+            bool exited = false;
+            if (!mysqlInfo.mysqladminExe.empty() && std::filesystem::exists(mysqlInfo.mysqladminExe, ec)) {
+                std::wstring stopCmd = L"\"" + mysqlInfo.mysqladminExe.wstring() + L"\" -u root --port=" + std::to_wstring(existingMysqlPort) + L" shutdown";
+                std::vector<wchar_t> stopBuf(stopCmd.begin(), stopCmd.end());
+                stopBuf.push_back(L'\0');
+                STARTUPINFOW si{};
+                si.cb = sizeof(si);
+                si.dwFlags = STARTF_USESHOWWINDOW;
+                si.wShowWindow = SW_HIDE;
+                PROCESS_INFORMATION pi{};
+                if (CreateProcessW(NULL, stopBuf.data(), NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+                    CloseHandle(pi.hThread);
+                    exited = (WaitForSingleObject(oldMysql, 1200) == WAIT_OBJECT_0);
+                    CloseHandle(pi.hProcess);
+                }
+            }
+            if (!exited) {
+                TerminateProcess(oldMysql, 0);
+            }
+            CloseHandle(oldMysql);
+        }
+
+        auto checkPortWorker = [&](int port, const wchar_t* label) -> bool {
+            if (port <= 0 || port > 65535 || port == skipPort) return true;
+            auto findConflictPid = [&]() -> DWORD {
+                DWORD found = 0;
+                auto scanFamily = [&](ULONG family) {
+                    if (found != 0) return;
+                    DWORD size = 0;
+                    DWORD rc = GetExtendedTcpTable(nullptr, &size, FALSE, family, TCP_TABLE_OWNER_PID_LISTENER, 0);
+                    for (int retry = 0; retry < 4 && (rc == ERROR_INSUFFICIENT_BUFFER || rc == NO_ERROR) && size > 0; ++retry) {
+                        std::vector<BYTE> buf(size);
+                        rc = GetExtendedTcpTable(buf.data(), &size, FALSE, family, TCP_TABLE_OWNER_PID_LISTENER, 0);
+                        if (rc != NO_ERROR) continue;
+                        if (family == AF_INET) {
+                            auto* tbl = reinterpret_cast<MIB_TCPTABLE_OWNER_PID*>(buf.data());
+                            for (DWORD i = 0; i < tbl->dwNumEntries; ++i) {
+                                int lp = static_cast<int>(ntohs(static_cast<u_short>(tbl->table[i].dwLocalPort)));
+                                if (lp == port && tbl->table[i].dwOwningPid > 4 && tbl->table[i].dwOwningPid != GetCurrentProcessId()) {
+                                    found = tbl->table[i].dwOwningPid;
+                                    return;
+                                }
+                            }
+                        } else {
+                            auto* tbl6 = reinterpret_cast<MIB_TCP6TABLE_OWNER_PID*>(buf.data());
+                            for (DWORD i = 0; i < tbl6->dwNumEntries; ++i) {
+                                int lp = static_cast<int>(ntohs(static_cast<u_short>(tbl6->table[i].dwLocalPort)));
+                                if (lp == port && tbl6->table[i].dwOwningPid > 4 && tbl6->table[i].dwOwningPid != GetCurrentProcessId()) {
+                                    found = tbl6->table[i].dwOwningPid;
+                                    return;
+                                }
+                            }
+                        }
+                        return;
+                    }
+                };
+                scanFamily(AF_INET);
+                scanFamily(AF_INET6);
+                return found;
+            };
+
+            DWORD conflictPid = findConflictPid();
+            if (conflictPid == 0) return true;
+
+            std::wstring procName = L"external process";
+            std::wstring procFullPath;
+            HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, conflictPid);
+            if (hProc) {
+                wchar_t exePath[MAX_PATH] = {0};
+                DWORD len = MAX_PATH;
+                if (QueryFullProcessImageNameW(hProc, 0, exePath, &len) && len > 0) {
+                    procFullPath = exePath;
+                    procName = std::filesystem::path(exePath).filename().wstring();
+                }
+                CloseHandle(hProc);
+            }
+
+            // Never prompt for Phide's own bundled server processes (e.g. nginx.exe / php.exe)
+            if (!procFullPath.empty()) {
+                std::wstring fullLower = procFullPath;
+                std::wstring rootLower = phideRoot.wstring();
+                for (auto& c : fullLower) c = static_cast<wchar_t>(towlower(c));
+                for (auto& c : rootLower) c = static_cast<wchar_t>(towlower(c));
+                if (!rootLower.empty() && fullLower.rfind(rootLower, 0) == 0) {
+                    KillProcessTree(conflictPid);
+                    for (int w = 0; w < 10; ++w) {
+                        if (!IsPortListening(port)) return true;
+                        Sleep(40);
+                    }
+                    if (!IsPortListening(port)) return true;
+                }
+            }
+
+            res->hasPortConflict = true;
+            res->conflictPort = port;
+            res->conflictPid = conflictPid;
+            res->conflictProcName = procName;
+            res->conflictServerLabel = label;
+            return false;
+        };
+
+        auto resolvePhpBin = [&](std::wstring& outExe, std::wstring& outIni) {
+            outExe = L"php.exe";
+            outIni.clear();
+            wchar_t szLocalApp[MAX_PATH] = {0};
+            if (GetEnvironmentVariableW(L"LOCALAPPDATA", szLocalApp, MAX_PATH) > 0) {
+                std::filesystem::path phpRoot = std::filesystem::path(szLocalApp) / L"Programs" / L"PHP";
+                if (std::filesystem::exists(phpRoot, ec)) {
+                    for (const auto& entry : std::filesystem::directory_iterator(phpRoot, ec)) {
+                        if (entry.is_directory(ec) && std::filesystem::exists(entry.path() / L"php.exe", ec)) {
+                            outExe = (entry.path() / L"php.exe").wstring();
+                            if (std::filesystem::exists(entry.path() / L"php.ini", ec)) {
+                                outIni = (entry.path() / L"php.ini").wstring();
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            std::filesystem::path bundledPhp = phideRoot / L"runtimes" / L"php" / L"php.exe";
+            if (std::filesystem::exists(bundledPhp, ec)) {
+                outExe = bundledPhp.wstring();
+                std::filesystem::path bundledIni = phideRoot / L"runtimes" / L"php" / L"php.ini";
+                if (std::filesystem::exists(bundledIni, ec)) {
+                    outIni = bundledIni.wstring();
+                }
+            }
+            if (!preferredPhpExe.empty() && std::filesystem::exists(preferredPhpExe, ec)) {
+                outExe = preferredPhpExe;
+                std::filesystem::path selIni = std::filesystem::path(preferredPhpExe).parent_path() / L"php.ini";
+                if (std::filesystem::exists(selIni, ec)) {
+                    outIni = selIni.wstring();
+                }
+            }
+        };
+
+        auto postResult = [&]() {
+            if (postHwnd && IsWindow(postHwnd) && !m_isDestroying.load()) {
+                if (!PostMessageW(postHwnd, WM_USER + 247, 0, reinterpret_cast<LPARAM>(res.get()))) {
+                    return;
+                }
+                res.release();
+            } else {
+                if (res->hMysql) CloseHandle(res->hMysql);
+                if (res->hNginx) CloseHandle(res->hNginx);
+                if (res->hPma) CloseHandle(res->hPma);
+                if (res->hPhp) CloseHandle(res->hPhp);
+            }
+        };
+
+        // 2. Start MySQL if needed
+        std::filesystem::path pmaDir = phideRoot / L"include" / L"phide" / L"db" / L"phpMyAdmin";
+        if (needDb && (!mysqlAlreadyAlive || stopAllFirst)) {
+            int candPort = candidateMysqlPort;
+            wchar_t envMysqlBuf[32] = {0};
+            const bool hasEnvMysqlPort = (GetEnvironmentVariableW(L"PHIDE_MYSQL_PORT", envMysqlBuf, 32) > 0 && envMysqlBuf[0] != 0);
+            if (phide::db::SqlEngine::IsLocalMysqlListeningOnPort(candPort)) {
+                res->mysqlPort = candPort;
+                res->mysqlPortUpdated = true;
+                PersistMysqlPortSafe(res->mysqlPort, pmaDir);
+            } else if (!hasEnvMysqlPort && !phide::db::SqlEngine::GetListeningMysqlPorts().empty()) {
+                res->mysqlPort = phide::db::SqlEngine::GetListeningMysqlPorts().front();
+                res->mysqlPortUpdated = true;
+                PersistMysqlPortSafe(res->mysqlPort, pmaDir);
+            } else {
+                ResolvedMysqlBinaryInfo mysqlInfo = ResolveMysqlInstallation();
+                if (!mysqlInfo.mysqldExe.empty() && std::filesystem::exists(mysqlInfo.mysqldExe, ec)) {
+                    std::filesystem::path pidDir = mysqlInfo.mysqlDir / L"data";
+                    std::filesystem::path appDataPhide;
+                    wchar_t localApp[MAX_PATH] = {0};
+                    if (GetEnvironmentVariableW(L"LOCALAPPDATA", localApp, MAX_PATH) > 0 && localApp[0] != 0) {
+                        appDataPhide = std::filesystem::path(localApp) / L"phide";
+                        std::filesystem::create_directories(appDataPhide, ec);
+                        if (std::filesystem::exists(appDataPhide, ec)) pidDir = appDataPhide;
+                    }
+                    std::filesystem::path dataDir = mysqlInfo.mysqlDir / L"data";
+                    if (!std::filesystem::exists(dataDir, ec) && std::filesystem::exists(mysqlInfo.mysqlDir / L"initial_data", ec)) {
+                        std::filesystem::copy(mysqlInfo.mysqlDir / L"initial_data", dataDir, std::filesystem::copy_options::recursive, ec);
+                    }
+                    bool xamppDataLocked = (!mysqlInfo.isBundled && IsMysqlProcessRunning());
+                    if ((xamppDataLocked || !IsDirectoryWritableProbe(dataDir)) && !appDataPhide.empty()) {
+                        std::filesystem::path localData = appDataPhide / L"mysql_data";
+                        if (!std::filesystem::exists(localData / L"mysql", ec)) {
+                            std::filesystem::create_directories(localData, ec);
+                            if (std::filesystem::exists(mysqlInfo.mysqlDir / L"initial_data", ec)) {
+                                std::filesystem::copy(mysqlInfo.mysqlDir / L"initial_data", localData, std::filesystem::copy_options::recursive, ec);
+                            } else if (!mysqlInfo.isBundled && std::filesystem::exists(mysqlInfo.mysqlDir / L"backup", ec)) {
+                                std::filesystem::copy(mysqlInfo.mysqlDir / L"backup", localData, std::filesystem::copy_options::recursive, ec);
+                            } else if (std::filesystem::exists(dataDir, ec)) {
+                                std::filesystem::copy(dataDir, localData, std::filesystem::copy_options::recursive, ec);
+                            }
+                        }
+                        if (std::filesystem::exists(localData, ec)) dataDir = localData;
+                    }
+                    while (candPort < 65535 && !phide::db::SqlEngine::IsPortAvailableForBind(candPort)) {
+                        candPort++;
+                    }
+                    if (candPort < 65535) {
+                        res->mysqlPort = candPort;
+                        res->mysqlPortUpdated = true;
+                        PersistMysqlPortSafe(res->mysqlPort, pmaDir);
+
+                        std::filesystem::path pidFile = pidDir / (L"mysql_" + std::to_wstring(res->mysqlPort) + L".pid");
+                        std::wstring cmd = L"\"" + mysqlInfo.mysqldExe.wstring() + L"\"";
+                        if (!mysqlInfo.myIni.empty() && std::filesystem::exists(mysqlInfo.myIni, ec)) {
+                            cmd += L" --defaults-file=\"" + mysqlInfo.myIni.wstring() + L"\"";
+                        }
+                        cmd += L" --port=" + std::to_wstring(res->mysqlPort);
+                        cmd += L" --pid-file=\"" + pidFile.wstring() + L"\"";
+                        cmd += L" --skip-grant-tables --standalone --console";
+                        if (!dataDir.empty() && std::filesystem::exists(dataDir, ec)) {
+                            cmd += L" --datadir=\"" + dataDir.wstring() + L"\"";
+                            cmd += L" --innodb-data-home-dir=\"" + dataDir.wstring() + L"\"";
+                            cmd += L" --innodb-log-group-home-dir=\"" + dataDir.wstring() + L"\"";
+                        }
+                        if (!mysqlInfo.mysqlDir.empty()) {
+                            cmd += L" --basedir=\"" + mysqlInfo.mysqlDir.wstring() + L"\"";
+                        }
+                        std::vector<wchar_t> cmdBuf(cmd.begin(), cmd.end());
+                        cmdBuf.push_back(L'\0');
+                        STARTUPINFOW si{};
+                        si.cb = sizeof(si);
+                        si.dwFlags = STARTF_USESHOWWINDOW;
+                        si.wShowWindow = SW_HIDE;
+                        PROCESS_INFORMATION pi{};
+                        if (CreateProcessW(NULL, cmdBuf.data(), NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, mysqlInfo.mysqlDir.wstring().c_str(), &si, &pi)) {
+                            res->hMysql = pi.hProcess;
+                            CloseHandle(pi.hThread);
+                            for (int attempt = 0; attempt < 40 && !m_isDestroying.load(); ++attempt) {
+                                if (IsPortListening(res->mysqlPort)) break;
+                                if (WaitForSingleObject(res->hMysql, 0) == WAIT_OBJECT_0) break;
+                                Sleep(50);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Start Nginx if needed
+        if (needServer) {
+            if (!std::filesystem::exists(nginxExe, ec)) {
+                res->nginxNotFound = true;
+                postResult();
+                return;
+            }
+            int nginxPort = nginxPortCfg;
+            std::filesystem::path nginxConf = nginxDir / L"conf" / L"nginx.conf";
+            {
+                std::ifstream confIn(nginxConf, std::ios::binary);
+                if (confIn.is_open()) {
+                    std::string confText((std::istreambuf_iterator<char>(confIn)), std::istreambuf_iterator<char>());
+                    std::smatch lm;
+                    std::regex listenRe(R"(\blisten\s+(?:\*:|127\.0\.0\.1:|0\.0\.0\.0:)?(\d{1,5})\s*;)");
+                    if (std::regex_search(confText, lm, listenRe) && lm.size() >= 2) {
+                        int parsedConf = std::atoi(lm[1].str().c_str());
+                        if (parsedConf > 0 && parsedConf < 65536) nginxPort = parsedConf;
+                    }
+                }
+            }
+            if (!checkPortWorker(nginxPort, L"Nginx Web Server")) {
+                postResult();
+                return;
+            }
+            std::filesystem::remove(nginxDir / L"logs" / L"nginx.pid", ec);
+            std::filesystem::create_directories(nginxDir / L"logs", ec);
+            std::wstring cmd = L"\"" + nginxExe.wstring() + L"\" -p \"" + nginxDir.wstring() + L"\"";
+            std::vector<wchar_t> cmdBuf(cmd.begin(), cmd.end());
+            cmdBuf.push_back(L'\0');
+            STARTUPINFOW si{};
+            si.cb = sizeof(si);
+            si.dwFlags = STARTF_USESHOWWINDOW;
+            si.wShowWindow = SW_HIDE;
+            PROCESS_INFORMATION pi{};
+            if (CreateProcessW(NULL, cmdBuf.data(), NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, nginxDir.wstring().c_str(), &si, &pi)) {
+                res->hNginx = pi.hProcess;
+                CloseHandle(pi.hThread);
+                res->nginxStarted = true;
+            } else {
+                res->nginxNotFound = true;
+                postResult();
+                return;
+            }
+        }
+
+        // 4. Start phpMyAdmin if needed
+        std::wstring phpExe, phpIni;
+        resolvePhpBin(phpExe, phpIni);
+        std::wstring iniArg = (!phpIni.empty() && std::filesystem::exists(phpIni, ec)) ? (L" -c \"" + phpIni + L"\"") : L"";
+
+        if (needDb && std::filesystem::exists(pmaDir, ec)) {
+            int pmaPort = pmaPortCfg;
+            while (pmaPort < 65535 && !phide::db::SqlEngine::IsPortAvailableForBind(pmaPort)) {
+                pmaPort++;
+            }
+            res->pmaPort = pmaPort;
+            std::wstring pmaCmd = L"\"" + phpExe + L"\"" + iniArg +
+                L" -d opcache.enable=0 -d opcache.enable_cli=0" +
+                L" -d mysqli.default_port=" + std::to_wstring(res->mysqlPort) +
+                L" -d mysql.default_port=" + std::to_wstring(res->mysqlPort) +
+                L" -d upload_max_filesize=128M -d post_max_size=128M -d memory_limit=512M" +
+                L" -S 0.0.0.0:" + std::to_wstring(pmaPort) +
+                L" -t \"" + pmaDir.wstring() + L"\"";
+            std::vector<wchar_t> cmdBuf(pmaCmd.begin(), pmaCmd.end());
+            cmdBuf.push_back(L'\0');
+            STARTUPINFOW si{};
+            si.cb = sizeof(si);
+            si.dwFlags = STARTF_USESHOWWINDOW;
+            si.wShowWindow = SW_HIDE;
+            PROCESS_INFORMATION pi{};
+            if (CreateProcessW(NULL, cmdBuf.data(), NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, pmaDir.wstring().c_str(), &si, &pi)) {
+                res->hPma = pi.hProcess;
+                CloseHandle(pi.hThread);
+                for (int attempt = 0; attempt < 25 && !m_isDestroying.load(); ++attempt) {
+                    Sleep(40);
+                    if (WaitForSingleObject(res->hPma, 0) == WAIT_OBJECT_0) break;
+                    if (IsPortListening(pmaPort)) {
+                        res->pmaListening = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        // 5. Auto-import database.sql off the UI thread
+        std::filesystem::path p(filePath);
+        std::wstring fileName = p.filename().wstring();
+        std::wstring folder = p.parent_path().wstring();
+        if (folder.empty()) folder = projectRoot;
+        res->folder = folder;
+
+        std::filesystem::path sqlPath = std::filesystem::path(folder) / sqlFileName;
+        if (!std::filesystem::exists(sqlPath, ec) && !projectRoot.empty()) {
+            sqlPath = std::filesystem::path(projectRoot) / sqlFileName;
+        }
+        ResolvedMysqlBinaryInfo mysqlCliInfo = ResolveMysqlInstallation();
+        std::filesystem::path mysqlExe = mysqlCliInfo.mysqlDir.empty()
+            ? (phideRoot / L"runtimes" / L"mysql" / L"bin" / L"mysql.exe")
+            : (mysqlCliInfo.mysqlDir / L"bin" / L"mysql.exe");
+        if (needDb && !mysqlExe.empty() && std::filesystem::exists(mysqlExe, ec) && std::filesystem::exists(sqlPath, ec)) {
+            std::wstring importCmd = L"cmd.exe /c \"\"" + mysqlExe.wstring() + L"\" -u root --port=" + std::to_wstring(res->mysqlPort) + L" < \"" + sqlPath.wstring() + L"\"\"";
+            std::vector<wchar_t> cmdBuf(importCmd.begin(), importCmd.end());
+            cmdBuf.push_back(L'\0');
+            STARTUPINFOW si{};
+            si.cb = sizeof(si);
+            si.dwFlags = STARTF_USESHOWWINDOW;
+            si.wShowWindow = SW_HIDE;
+            PROCESS_INFORMATION pi{};
+            if (CreateProcessW(NULL, cmdBuf.data(), NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+                WaitForSingleObject(pi.hProcess, 2500);
+                CloseHandle(pi.hProcess);
+                CloseHandle(pi.hThread);
+            }
+        }
+
+        // 6. Start PHP dev server on port 8080
+        res->phpPort = 8080;
+        if (!checkPortWorker(res->phpPort, L"PHP Server")) {
+            postResult();
+            return;
+        }
+
+        std::filesystem::path prependPath = phideRoot / L"include" / L"phide" / L"server" / L"phide_prepend.php";
+        std::filesystem::path appendPath = phideRoot / L"include" / L"phide" / L"server" / L"phide_append.php";
+        std::wstring liveReloadArgs = L" -d opcache.enable=0 -d output_buffering=4096";
+        if (std::filesystem::exists(prependPath, ec) && std::filesystem::exists(appendPath, ec)) {
+            std::wstring prepFwd = prependPath.wstring();
+            std::wstring appFwd = appendPath.wstring();
+            for (auto& ch : prepFwd) if (ch == L'\\') ch = L'/';
+            for (auto& ch : appFwd) if (ch == L'\\') ch = L'/';
+            liveReloadArgs += L" -d \"auto_prepend_file=" + prepFwd + L"\" -d \"auto_append_file=" + appFwd + L"\"";
+        }
+        std::wstring mysqlPortArgs = L" -d mysqli.default_port=" + std::to_wstring(res->mysqlPort) +
+                                     L" -d mysql.default_port=" + std::to_wstring(res->mysqlPort);
+        SetEnvironmentVariableW(L"PHIDE_MYSQL_PORT", std::to_wstring(res->mysqlPort).c_str());
+
+        std::wstring phpCmd = L"\"" + phpExe + L"\"" + iniArg + liveReloadArgs + mysqlPortArgs +
+                              L" -S 0.0.0.0:" + std::to_wstring(res->phpPort) + L" -t \"" + folder + L"\"";
+        {
+            std::vector<wchar_t> cmdBuf(phpCmd.begin(), phpCmd.end());
+            cmdBuf.push_back(L'\0');
+            STARTUPINFOW si{};
+            si.cb = sizeof(si);
+            si.dwFlags = STARTF_USESHOWWINDOW;
+            si.wShowWindow = SW_HIDE;
+            PROCESS_INFORMATION pi{};
+            if (CreateProcessW(NULL, cmdBuf.data(), NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, folder.c_str(), &si, &pi)) {
+                res->hPhp = pi.hProcess;
+                CloseHandle(pi.hThread);
+                for (int attempt = 0; attempt < 25 && !m_isDestroying.load(); ++attempt) {
+                    if (IsPortListening(res->phpPort)) break;
+                    if (WaitForSingleObject(res->hPhp, 0) == WAIT_OBJECT_0) break;
+                    Sleep(40);
+                }
+            }
+        }
+
+        std::wstring targetFile = fileName;
+        if ((_wcsicmp(fileName.c_str(), L"config.php") == 0 || _wcsicmp(fileName.c_str(), L"db.php") == 0) &&
+            std::filesystem::exists(std::filesystem::path(folder) / L"index.php", ec)) {
+            targetFile = L"index.php";
+        }
+        res->targetFile = targetFile;
+        res->localUrl = L"http://" + cfgHost + L":" + std::to_wstring(res->phpPort) + L"/" + targetFile;
+        res->networkUrl = L"http://192.168.1.105:" + std::to_wstring(res->phpPort) + L"/" + targetFile;
+
+        postResult();
+    }).detach();
+}
+
+void Window::HandleAsyncPhpLaunchComplete(LPARAM lParam) {
+    std::unique_ptr<AsyncPhpLaunchResult> res(reinterpret_cast<AsyncPhpLaunchResult*>(lParam));
+    if (!res) return;
+
+    if (res->generation != m_phpLaunchGeneration.load() || m_isDestroying.load()) {
+        if (res->hMysql) { TerminateProcess(res->hMysql, 0); CloseHandle(res->hMysql); }
+        if (res->hNginx) { TerminateProcess(res->hNginx, 0); CloseHandle(res->hNginx); }
+        if (res->hPma) { TerminateProcess(res->hPma, 0); CloseHandle(res->hPma); }
+        if (res->hPhp) { TerminateProcess(res->hPhp, 0); CloseHandle(res->hPhp); }
+        return;
+    }
+
+    if (res->hMysql) {
+        if (m_hMysqlProcess) CloseHandle(m_hMysqlProcess);
+        m_hMysqlProcess = res->hMysql;
+    }
+    if (res->mysqlPortUpdated) {
+        m_mysqlPort = res->mysqlPort;
+        m_dbSettingsModal.SetPort(std::to_wstring(m_mysqlPort));
+        m_editor.UpdateMysqlProfilesPort(m_mysqlPort);
+        RefreshDatabaseSchemaAsync();
+    }
+    if (res->hNginx) {
+        if (m_hNginxProcess) CloseHandle(m_hNginxProcess);
+        m_hNginxProcess = res->hNginx;
+    }
+    if (res->hPma) {
+        if (m_hPmaProcess) CloseHandle(m_hPmaProcess);
+        m_hPmaProcess = res->hPma;
+        m_dbSettingsModal.SetPmaWebPort(std::to_wstring(res->pmaPort));
+    }
+    if (res->hPhp) {
+        if (m_hPhpServerProcess) CloseHandle(m_hPhpServerProcess);
+        m_hPhpServerProcess = res->hPhp;
+    }
+
+    if (res->needServer) {
+        if (res->nginxStarted) {
+            m_header.SetServerState(ui::ServerState::Running);
+        } else if (res->nginxNotFound) {
+            m_header.SetServerState(ui::ServerState::Failed);
+            m_header.SetRunErrorStopped(true);
+            m_lastTerminalErrorText = L"nginx.exe not found or failed to initialize";
+            UpdateExecutionButtonStates();
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+            return;
+        } else {
+            m_header.SetServerState(ui::ServerState::Stopped);
+        }
+    }
+
+    if (res->needDb) {
+        m_isPmaRunning = res->pmaListening;
+        m_header.SetDatabaseState(res->pmaListening ? ui::DatabaseState::Running : ui::DatabaseState::Failed);
+        m_dbSettingsModal.SetCopiedFeedback(res->pmaListening ? L"phpMyAdmin Running" : L"phpMyAdmin Failed");
+        UpdateDatabaseModalRuntimeStatus();
+    }
+
+    if (res->hasPortConflict) {
+        if (res->conflictServerLabel == L"Nginx Web Server") m_header.SetServerState(ui::ServerState::Stopped);
+        std::wstring fp = res->filePath;
+        std::wstring pr = res->projectRoot;
+        int cPort = res->conflictPort;
+        std::wstring sLabel = res->conflictServerLabel;
+        m_portConflictModal.isOpen = true;
+        m_portConflictModal.port = cPort;
+        m_portConflictModal.pid = res->conflictPid;
+        m_portConflictModal.processName = res->conflictProcName;
+        m_portConflictModal.serverLabel = sLabel;
+        m_portConflictModal.onProceedWithPort = [this, fp, pr, sLabel, cPort](int chosenPort) {
+            if (sLabel == L"Nginx Web Server" && chosenPort != cPort) {
+                std::filesystem::path nginxConf = GetPhideRoot() / L"include" / L"phide" / L"server" / L"nginx" / L"conf" / L"nginx.conf";
+                std::ifstream confIn(nginxConf, std::ios::binary);
+                if (confIn.is_open()) {
+                    std::string confText((std::istreambuf_iterator<char>(confIn)), std::istreambuf_iterator<char>());
+                    confIn.close();
+                    std::regex listenRe(R"((\blisten\s+(?:\*:|127\.0\.0\.1:|0\.0\.0\.0:)?)\d{1,5}(\s*;))");
+                    std::string replaced = std::regex_replace(confText, listenRe, "${1}" + std::to_string(chosenPort) + "${2}", std::regex_constants::format_first_only);
+                    std::ofstream confOut(nginxConf, std::ios::binary | std::ios::trunc);
+                    if (confOut.is_open()) {
+                        confOut << replaced;
+                        confOut.close();
+                    }
+                }
+                m_dbSettingsModal.SetNginxPort(std::to_wstring(chosenPort));
+            }
+            LaunchPhpApplicationAsync(fp, pr, /*stopAllFirst=*/false);
+        };
+        UpdateExecutionButtonStates();
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+        return;
+    }
+
+    m_terminal.Open(res->folder);
     AnimateTerminalOpen();
-    m_terminal.StartLiveServerSession(localUrl, networkUrl, filePath, targetFile);
+    m_terminal.StartLiveServerSession(res->localUrl, res->networkUrl, res->filePath, res->targetFile);
 
-    // Reuse existing PHP Server entry or add a new one
     bool updatedExisting = false;
     for (auto& srv : m_activeLiveServers) {
-        if (srv.framework == L"PHP Server" || _wcsicmp(srv.rootDir.c_str(), folder.c_str()) == 0) {
-            srv.filePath = filePath;
-            srv.fileName = targetFile;
-            srv.rootDir = folder;
-            srv.port = 8080;
+        if (srv.framework == L"PHP Server" || _wcsicmp(srv.rootDir.c_str(), res->folder.c_str()) == 0) {
+            srv.filePath = res->filePath;
+            srv.fileName = res->targetFile;
+            srv.rootDir = res->folder;
+            srv.port = res->phpPort;
             srv.framework = L"PHP Server";
             srv.title = L"PHP Server";
-            srv.customUrl = localUrl;
+            srv.customUrl = res->localUrl;
             srv.progress = 0.05f;
             srv.progressDurationMs = 1200.0f;
             srv.elapsedMs = 0.0f;
@@ -14500,13 +15205,13 @@ void Window::DoRunPhpApplication(const std::wstring& filePath, const std::wstrin
     }
     if (!updatedExisting) {
         ActiveLiveServer entry;
-        entry.filePath = filePath;
-        entry.fileName = targetFile;
-        entry.rootDir = folder;
-        entry.port = 8080;
+        entry.filePath = res->filePath;
+        entry.fileName = res->targetFile;
+        entry.rootDir = res->folder;
+        entry.port = res->phpPort;
         entry.framework = L"PHP Server";
         entry.title = L"PHP Server";
-        entry.customUrl = localUrl;
+        entry.customUrl = res->localUrl;
         entry.progress = 0.05f;
         entry.progressDurationMs = 1200.0f;
         entry.elapsedMs = 0.0f;
@@ -14516,10 +15221,11 @@ void Window::DoRunPhpApplication(const std::wstring& filePath, const std::wstrin
     }
 
     m_isProjectRunning = true;
-    m_runningProjectRoot = projectRoot;
+    m_runningProjectRoot = res->projectRoot;
     m_header.SetLiveServerRunning(true);
     m_isTerminalFocused = false;
 
+    UpdateExecutionButtonStates();
     SetTimer(m_hwnd, m_animTimerId, 16, nullptr);
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
@@ -15852,6 +16558,7 @@ bool Window::Create(HINSTANCE hInstance, int nCmdShow) {
             m_config.rightSidebarWidth = (delta == 0) ? 320 : (std::clamp)(m_config.rightSidebarWidth + delta * 60, 240, 600);
             UpdateEditorGroupBounds();
         }
+        SaveSessionState();
         InvalidateRect(m_hwnd, nullptr, FALSE);
     });
     m_notificationsPanel.SetOnAction([this](uint64_t notifId, const std::wstring& actionId) {
@@ -16991,9 +17698,9 @@ void Window::OnPaint() {
         }
         if (m_notificationsLeftOpen && m_notificationsPanel.IsOpen()) {
             const float notifLeft = m_config.sideBarOnRight ? dRailW : dLeft;
-            m_notificationsPanel.Render(m_pRenderTarget.Get(), m_theme, m_config, notifLeft, headerH, currentDrawerW, (std::max)(50.0f, drawerH - headerH), false);
+            m_notificationsPanel.Render(m_pRenderTarget.Get(), m_theme, m_config, notifLeft, headerH, currentDrawerW, (std::max)(50.0f, drawerH - headerH), !hasBottomDock && !m_config.zenMode);
         } else {
-            m_drawer.Render(m_pRenderTarget.Get(), m_theme, m_config, drawerH, currentDrawerW, true);
+            m_drawer.Render(m_pRenderTarget.Get(), m_theme, m_config, drawerH, currentDrawerW, true, !hasBottomDock && !m_config.zenMode);
         }
         if (drawerDx != 0.0f) {
             m_pRenderTarget->SetTransform(prevXf);
@@ -17398,7 +18105,140 @@ void Window::OnPaint() {
     }
     RenderWave2Overlays(m_pRenderTarget.Get(), clientW, clientH);
 
-    // 8. Render Floating Drag-and-Drop Ghost Pill
+    // 8. Render Floating Drag-and-Drop Ghost Pill & Unclipped Tab Detach Live Preview
+    if (m_isDraggingTab && m_tabSnapZone == editor::TabSnapZone::FloatingWindow && !m_activeFloatingWindow) {
+        const float pw = m_config.ScaleF(340.0f);
+        const float ph = m_config.ScaleF(216.0f);
+        const float px = std::clamp(static_cast<float>(m_dragTabCurrentPt.x) - pw * 0.5f, m_config.ScaleF(8.0f),
+                                    (std::max)(m_config.ScaleF(8.0f), clientW - pw - m_config.ScaleF(8.0f)));
+        const float py = std::clamp(static_cast<float>(m_dragTabCurrentPt.y) + m_config.ScaleF(12.0f), m_config.ScaleF(8.0f),
+                                    (std::max)(m_config.ScaleF(8.0f), clientH - ph - m_config.ScaleF(8.0f)));
+        D2D1_RECT_F rcCard = D2D1::RectF(px, py, px + pw, py + ph);
+        const float r = m_config.ScaleF(8.0f);
+        const bool dark = m_theme.IsDarkMode();
+
+        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> shBr, cardBg, cardBdr, gutBg, gutTxt, codeTxt, mapBg, mapBar, tabHdrBg;
+        m_pRenderTarget->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.50f), &shBr);
+        m_pRenderTarget->CreateSolidColorBrush(dark ? D2D1::ColorF(0.118f, 0.122f, 0.133f, 0.98f) : D2D1::ColorF(0.98f, 0.98f, 0.99f, 0.98f), &cardBg);
+        m_pRenderTarget->CreateSolidColorBrush(dark ? D2D1::ColorF(0.28f, 0.30f, 0.34f, 1.0f) : D2D1::ColorF(0.75f, 0.78f, 0.84f, 1.0f), &cardBdr);
+        m_pRenderTarget->CreateSolidColorBrush(dark ? D2D1::ColorF(0.105f, 0.108f, 0.118f, 1.0f) : D2D1::ColorF(0.94f, 0.95f, 0.97f, 1.0f), &tabHdrBg);
+        m_pRenderTarget->CreateSolidColorBrush(dark ? D2D1::ColorF(0.42f, 0.45f, 0.50f, 0.85f) : D2D1::ColorF(0.45f, 0.48f, 0.54f, 0.85f), &gutTxt);
+        m_pRenderTarget->CreateSolidColorBrush(dark ? D2D1::ColorF(0.84f, 0.86f, 0.90f, 0.92f) : D2D1::ColorF(0.16f, 0.18f, 0.22f, 0.92f), &codeTxt);
+        m_pRenderTarget->CreateSolidColorBrush(dark ? D2D1::ColorF(0.14f, 0.15f, 0.17f, 0.65f) : D2D1::ColorF(0.92f, 0.93f, 0.95f, 0.65f), &mapBg);
+        m_pRenderTarget->CreateSolidColorBrush(dark ? D2D1::ColorF(0.55f, 0.58f, 0.64f, 0.55f) : D2D1::ColorF(0.45f, 0.48f, 0.54f, 0.45f), &mapBar);
+
+        if (shBr) {
+            m_pRenderTarget->FillRoundedRectangle(
+                D2D1::RoundedRect(D2D1::RectF(px + 3.0f, py + 6.0f, px + pw + 3.0f, py + ph + 8.0f), r, r),
+                shBr.Get());
+        }
+
+        Microsoft::WRL::ComPtr<ID2D1Factory> pFac;
+        m_pRenderTarget->GetFactory(&pFac);
+        Microsoft::WRL::ComPtr<ID2D1RoundedRectangleGeometry> pCardGeo;
+        if (pFac) pFac->CreateRoundedRectangleGeometry(D2D1::RoundedRect(rcCard, r, r), &pCardGeo);
+        if (pCardGeo) m_pRenderTarget->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), pCardGeo.Get()), nullptr);
+
+        if (cardBg) m_pRenderTarget->FillRectangle(rcCard, cardBg.Get());
+
+        // Mini tab header bar
+        const float hdrH = m_config.ScaleF(22.0f);
+        D2D1_RECT_F rcHdr = D2D1::RectF(px, py, px + pw, py + hdrH);
+        if (tabHdrBg) m_pRenderTarget->FillRectangle(rcHdr, tabHdrBg.Get());
+        if (cardBdr) m_pRenderTarget->DrawLine(D2D1::Point2F(px, py + hdrH), D2D1::Point2F(px + pw, py + hdrH), cardBdr.Get(), 0.8f);
+
+        const editor::OpenDocument* pDragDoc = nullptr;
+        if (m_dragTabGroup >= 0 && m_dragTabGroup < static_cast<int>(m_editorGroups.size())) {
+            const auto& grp = m_editorGroups[static_cast<size_t>(m_dragTabGroup)];
+            if (m_dragTabIdx >= 0 && m_dragTabIdx < static_cast<int>(grp.docs.size())) {
+                pDragDoc = &grp.docs[static_cast<size_t>(m_dragTabIdx)];
+            }
+        }
+        std::wstring titleTxt = pDragDoc ? pDragDoc->fileName : L"Untitled";
+        if (m_theme.fontHint && codeTxt) {
+            DWRITE_PARAGRAPH_ALIGNMENT prevPA = m_theme.fontHint->GetParagraphAlignment();
+            m_theme.fontHint->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            m_pRenderTarget->DrawText(titleTxt.c_str(), static_cast<UINT32>(titleTxt.size()), m_theme.fontHint.Get(),
+                                      D2D1::RectF(px + m_config.ScaleF(10.0f), py, px + pw - m_config.ScaleF(10.0f), py + hdrH),
+                                      codeTxt.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            m_theme.fontHint->SetParagraphAlignment(prevPA);
+        }
+
+        // Real scaled-down live code preview from OpenDocument::buffer
+        const float bodyTop = py + hdrH;
+        const float gutW = m_config.ScaleF(24.0f);
+        const float mapW = m_config.ScaleF(26.0f);
+        if (mapBg) {
+            m_pRenderTarget->FillRectangle(D2D1::RectF(px + pw - mapW, bodyTop, px + pw, py + ph), mapBg.Get());
+        }
+
+        IDWriteTextFormat* codeFmt = m_theme.fontCode ? m_theme.fontCode.Get() : m_theme.fontBody.Get();
+        if (pDragDoc && codeFmt && codeTxt && gutTxt) {
+            const float scale = 0.44f;
+            const float invScale = 1.0f / scale;
+            const float lineStep = m_config.ScaleF(8.2f);
+            const size_t totalLines = pDragDoc->buffer.GetLineCount();
+            const size_t startLine = (pDragDoc->scrollLine < totalLines) ? pDragDoc->scrollLine : 0;
+
+            D2D1_RECT_F rcBodyClip = D2D1::RectF(px + m_config.ScaleF(2.0f), bodyTop + m_config.ScaleF(2.0f),
+                                                 px + pw - mapW - m_config.ScaleF(4.0f), py + ph - m_config.ScaleF(4.0f));
+            m_pRenderTarget->PushAxisAlignedClip(rcBodyClip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+
+            D2D1_MATRIX_3X2_F prevXf = D2D1::Matrix3x2F::Identity();
+            m_pRenderTarget->GetTransform(&prevXf);
+            m_pRenderTarget->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale, D2D1::Point2F(px, bodyTop)) * prevXf);
+
+            DWRITE_WORD_WRAPPING prevWW = codeFmt->GetWordWrapping();
+            codeFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+
+            const float scaledCodeX = px + (gutW + m_config.ScaleF(4.0f)) * invScale;
+            const float scaledGutR  = px + (gutW - m_config.ScaleF(2.0f)) * invScale;
+            const float scaledRight = px + (pw - mapW - m_config.ScaleF(6.0f)) * invScale;
+            const float scaledLineH = lineStep * invScale;
+
+            for (size_t li = 0; li < 24 && (startLine + li) < totalLines; ++li) {
+                const float ly = bodyTop + (m_config.ScaleF(4.0f) + static_cast<float>(li) * lineStep) * invScale;
+                std::wstring numStr = std::to_wstring(startLine + li + 1);
+                DWRITE_TEXT_ALIGNMENT prevA = codeFmt->GetTextAlignment();
+                codeFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+                m_pRenderTarget->DrawText(numStr.c_str(), static_cast<UINT32>(numStr.size()), codeFmt,
+                                          D2D1::RectF(px + m_config.ScaleF(4.0f), ly, scaledGutR, ly + scaledLineH),
+                                          gutTxt.Get());
+                codeFmt->SetTextAlignment(prevA);
+
+                const auto& lineTxt = pDragDoc->buffer.GetLine(startLine + li);
+                if (!lineTxt.empty()) {
+                    UINT32 drawLen = static_cast<UINT32>((std::min)(lineTxt.size(), static_cast<size_t>(120)));
+                    m_pRenderTarget->DrawText(lineTxt.c_str(), drawLen, codeFmt,
+                                              D2D1::RectF(scaledCodeX, ly, scaledRight, ly + scaledLineH),
+                                              codeTxt.Get());
+                }
+            }
+            codeFmt->SetWordWrapping(prevWW);
+            m_pRenderTarget->SetTransform(prevXf);
+            m_pRenderTarget->PopAxisAlignedClip();
+
+            // Minimap proportional bars
+            if (mapBar) {
+                for (size_t li = 0; li < 42 && (startLine + li) < totalLines; ++li) {
+                    const float my = bodyTop + m_config.ScaleF(4.0f) + static_cast<float>(li) * m_config.ScaleF(4.2f);
+                    if (my + m_config.ScaleF(2.0f) > py + ph - m_config.ScaleF(4.0f)) break;
+                    size_t len = pDragDoc->buffer.GetLine(startLine + li).size();
+                    if (len == 0) continue;
+                    float frac = (std::min)(1.0f, static_cast<float>(len) / 90.0f);
+                    float mw = (std::max)(m_config.ScaleF(3.0f), (mapW - m_config.ScaleF(6.0f)) * frac);
+                    m_pRenderTarget->FillRectangle(
+                        D2D1::RectF(px + pw - mapW + m_config.ScaleF(3.0f), my,
+                                    px + pw - mapW + m_config.ScaleF(3.0f) + mw, my + m_config.ScaleF(2.0f)),
+                        mapBar.Get());
+                }
+            }
+        }
+
+        if (pCardGeo) m_pRenderTarget->PopLayer();
+        if (cardBdr) m_pRenderTarget->DrawRoundedRectangle(D2D1::RoundedRect(rcCard, r, r), cardBdr.Get(), 1.0f);
+    }
+
     if (m_isDraggingExplorerFile && !m_dragCandidateName.empty()) {
         float ghostX = static_cast<float>(m_dragCurrentPt.x) + 14.0f;
         float ghostY = static_cast<float>(m_dragCurrentPt.y) + 14.0f;
@@ -17495,6 +18335,12 @@ void Window::OnPaint() {
     // 9.5. Render Database & phpMyAdmin / Nginx Server Settings Modal Overlay (Images 3 & 4)
     if (m_dbSettingsModal.IsOpen()) {
         m_dbSettingsModal.Render(m_pRenderTarget.Get(), m_theme, m_config, clientW, clientH);
+    }
+    if (m_runConfigModal.IsOpen()) {
+        m_runConfigModal.Render(m_pRenderTarget.Get(), m_theme, m_config, m_rail.GetLucide(), clientW, clientH);
+    }
+    if (m_aboutModal.IsOpen()) {
+        m_aboutModal.Render(m_pRenderTarget.Get(), m_theme, m_config, clientW, clientH);
     }
 
     // 10. Render Confirm Discard / Restore / Unsaved Settings Modal Overlay (on top of Settings modals)
@@ -20081,7 +20927,8 @@ bool Window::HitTestRightSidebarSplitter(POINT pt) const {
     float currentRightW = fullRightW * m_rightSidebarAnimProgress;
     float dLeft = 0.0f, dW = 0.0f, rLeft = 0.0f, rW = 0.0f;
     GetPrimarySidebarRect(clientW, dLeft, dW, rLeft, rW);
-    float primaryRightReserved = (m_config.sideBarOnRight && !m_config.zenMode) ? (rW + dW) : 0.0f;
+    const float rightChromeRailW = (!m_config.zenMode && !m_config.sideBarOnRight) ? m_config.ScaleF(static_cast<float>(m_config.captionBtnWidth)) : 0.0f;
+    float primaryRightReserved = ((m_config.sideBarOnRight && !m_config.zenMode) ? (rW + dW) : 0.0f) + rightChromeRailW;
     float rightEdgeX = clientW - primaryRightReserved - currentRightW;
     float hitTolerance = m_config.ScaleF(5.0f);
     float headerH = EffectiveHeaderHeight();
@@ -20343,6 +21190,18 @@ void Window::HandleMouseMove(POINT clientPt, WPARAM wParam) {
         if (m_dbSettingsModal.IsOpen()) {
             m_dbSettingsModal.OnMouseMove(clientPt);
             InvalidateRect(m_hwnd, nullptr, FALSE);
+            return;
+        }
+        if (m_runConfigModal.IsOpen()) {
+            if (m_runConfigModal.HandleMouseMove(clientPt)) {
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+            }
+            return;
+        }
+        if (m_aboutModal.IsOpen()) {
+            if (m_aboutModal.HandleMouseMove(clientPt)) {
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+            }
             return;
         }
 
@@ -20727,9 +21586,15 @@ void Window::HandleMouseMove(POINT clientPt, WPARAM wParam) {
             m_tabSnapZone = editor::TabSnapZone::None;
             m_tabSnapPreviewRect = {};
 
-            // Detect dragging a tab outside the window (undock to new floating window) or back over the main IDE window
+            // Detect dragging a tab outside the editor area (undock to new floating window) or back over the main IDE window
             const bool dragOutsideWindow = (clientPt.x < -16 || clientPt.y < -16 ||
                                             clientPt.x > clientRc.right + 16 || clientPt.y > clientRc.bottom + 16);
+            const bool dragOutsideEditor = (!m_activeFloatingWindow &&
+                                            (dragOutsideWindow ||
+                                             clientPt.x < canvasLeft - m_config.ScaleF(10.0f) ||
+                                             clientPt.x > canvasLeft + canvasWidth + m_config.ScaleF(10.0f) ||
+                                             clientPt.y < headerH - m_config.ScaleF(6.0f) ||
+                                             clientPt.y > editorH + m_config.ScaleF(10.0f)));
             bool dragOverMainWindow = false;
             if (m_activeFloatingWindow && m_mainHwnd && IsWindow(m_mainHwnd)) {
                 POINT scrPt = clientPt;
@@ -20741,7 +21606,7 @@ void Window::HandleMouseMove(POINT clientPt, WPARAM wParam) {
                 }
             }
             const bool triggerFloatingSnap =
-                (!m_activeFloatingWindow && dragOutsideWindow) ||
+                dragOutsideEditor ||
                 (m_activeFloatingWindow && (dragOverMainWindow ||
                     (dragOutsideWindow && m_dragTabGroup >= 0 &&
                      m_dragTabGroup < static_cast<int>(m_editorGroups.size()) &&
@@ -21224,6 +22089,38 @@ void Window::HandleMouseMove(POINT clientPt, WPARAM wParam) {
         }
     }
 
+    // Check Popup Menu hover first if open (owned by active HWND) so open dropdowns block background tab/editor/gutter hover
+    if (m_popupMenu.IsOpen() && (m_popupMenuOwnerHwnd == nullptr || m_popupMenuOwnerHwnd == m_hwnd.load())) {
+        RECT rc;
+        GetClientRect(m_hwnd, &rc);
+        float clientW = static_cast<float>(rc.right - rc.left);
+        float clientH = static_cast<float>(rc.bottom - rc.top);
+        if (m_popupMenu.HandleMouseMove(clientPt, m_config, clientW, clientH)) {
+            needRepaint = true;
+        }
+        if (m_popupMenu.HitTestMenuArea(clientPt)) {
+            m_hoverDwellPending = false;
+            m_lspHoverGen.fetch_add(1);
+            if (m_editor.IsHoverCardVisible()) {
+                m_editor.DismissHoverCard();
+                needRepaint = true;
+            }
+            if (pActiveDoc && pActiveDoc->hoveredBlameLine != static_cast<size_t>(-1)) {
+                pActiveDoc->hoveredBlameLine = static_cast<size_t>(-1);
+                needRepaint = true;
+            }
+            if (!m_activeFloatingWindow) {
+                if (m_drawer.SetHoveredIndex(-1)) needRepaint = true;
+                m_rail.SetHoveredTab(ui::RailTabId::None);
+                if (m_editor.SetHoveredStickyIndex(-1)) needRepaint = true;
+            }
+            if (needRepaint) {
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+            }
+            return;
+        }
+    }
+
     if (pActiveDoc && !pActiveDoc->isSpecialView && !pActiveDoc->isDiffView &&
         (m_config.enableGitLens || m_config.gitShowInlineBlame || m_config.showGutterBlame) && !pActiveDoc->gitBlameMap.empty()) {
         size_t prevBlameHover = pActiveDoc->hoveredBlameLine;
@@ -21247,28 +22144,6 @@ void Window::HandleMouseMove(POINT clientPt, WPARAM wParam) {
         }
         if (pActiveDoc->hoveredBlameLine != prevBlameHover) {
             needRepaint = true;
-        }
-    }
-
-    // Check Popup Menu hover first if open (owned by active HWND) so open dropdowns block background tab/editor hover
-    if (m_popupMenu.IsOpen() && (m_popupMenuOwnerHwnd == nullptr || m_popupMenuOwnerHwnd == m_hwnd.load())) {
-        RECT rc;
-        GetClientRect(m_hwnd, &rc);
-        float clientW = static_cast<float>(rc.right - rc.left);
-        float clientH = static_cast<float>(rc.bottom - rc.top);
-        if (m_popupMenu.HandleMouseMove(clientPt, m_config, clientW, clientH)) {
-            needRepaint = true;
-        }
-        if (m_popupMenu.HitTestMenuArea(clientPt)) {
-            if (!m_activeFloatingWindow) {
-                if (m_drawer.SetHoveredIndex(-1)) needRepaint = true;
-                m_rail.SetHoveredTab(ui::RailTabId::None);
-                if (m_editor.SetHoveredStickyIndex(-1)) needRepaint = true;
-            }
-            if (needRepaint) {
-                InvalidateRect(m_hwnd, nullptr, FALSE);
-            }
-            return;
         }
     }
 
@@ -21694,6 +22569,27 @@ void Window::HandleMouseMove(POINT clientPt, WPARAM wParam) {
     if (m_rail.SetHoveredTab(hoveredRail)) needRepaint = true;
     if (m_rail.SetHoveredNotifications(m_rail.HitTestNotifications(clientPt))) needRepaint = true;
     if (m_editor.SetHoveredSplitTrayBtn(clientPt)) needRepaint = true;
+    {
+        uint64_t hovId = 0;
+        int hovZone = 0;
+        for (const auto& n : m_notifications) {
+            if (!PtInRectF(clientPt, n.cardBounds)) continue;
+            hovId = n.id;
+            if (PtInRectF(clientPt, n.closeBounds)) hovZone = 1;
+            else if (PtInRectF(clientPt, n.action1Bounds)) hovZone = 2;
+            else if (PtInRectF(clientPt, n.action2Bounds)) hovZone = 3;
+            else if (PtInRectF(clientPt, n.moreBounds)) hovZone = 4;
+            break;
+        }
+        if (hovId != m_hoveredNotifId || hovZone != m_hoveredNotifZone) {
+            m_hoveredNotifId = hovId;
+            m_hoveredNotifZone = hovZone;
+            needRepaint = true;
+        }
+    }
+    if (m_header.NeedsTooltipTimer() || m_rail.NeedsTooltipTimer() || m_editor.NeedsTooltipTimer()) {
+        SetTimer(m_hwnd, m_animTimerId, 16, nullptr);
+    }
 
     // Check Drawer hover
     RECT wndRc;
@@ -22260,9 +23156,31 @@ bool Window::HandlePopupMenuClick(POINT clientPt) {
                         m_editor.GetGraphView().ResetAndRelayout();
                         InvalidateRect(m_hwnd, nullptr, FALSE);
                         break;
+                    case ui::MenuActionId::GraphZoomIn:
+                        m_editor.GetGraphView().SetZoom(m_editor.GetGraphView().GetZoom() * 1.2f);
+                        InvalidateRect(m_hwnd, nullptr, FALSE);
+                        break;
+                    case ui::MenuActionId::GraphZoomOut:
+                        m_editor.GetGraphView().SetZoom(m_editor.GetGraphView().GetZoom() / 1.2f);
+                        InvalidateRect(m_hwnd, nullptr, FALSE);
+                        break;
+                    case ui::MenuActionId::GraphZoomReset:
+                        m_editor.GetGraphView().SetZoom(1.0f);
+                        InvalidateRect(m_hwnd, nullptr, FALSE);
+                        break;
                     case ui::MenuActionId::ToggleMarkdownPreview:
                         ToggleMarkdownPreview();
                         break;
+                    case ui::MenuActionId::TabMarkdownSplit:
+                    case ui::MenuActionId::TabMarkdownPreview:
+                    case ui::MenuActionId::TabMarkdownCode: {
+                        if (auto* pDoc = GetActiveDoc()) {
+                            pDoc->markdownViewMode = (action == ui::MenuActionId::TabMarkdownSplit) ? 1
+                                                   : (action == ui::MenuActionId::TabMarkdownPreview ? 2 : 0);
+                            InvalidateRect(m_hwnd, nullptr, FALSE);
+                        }
+                        break;
+                    }
                     case ui::MenuActionId::ToggleCodeLens:
                         ToggleCodeLens();
                         break;
@@ -22882,10 +23800,8 @@ bool Window::HandlePopupMenuClick(POINT clientPt) {
                         ShellExecuteW(nullptr, L"open", L"https://discord.gg/t2UEppVgbN", nullptr, nullptr, SW_SHOWNORMAL);
                         break;
                     case ui::MenuActionId::HelpAbout:
-                        MessageBoxW(m_hwnd,
-                            L"Phide - Web Development IDE\nVersion 2026 Bougainvillea (Direct2D Native Desktop)\n\nFast, lightweight, native C++ desktop IDE for Web & PHP development.\n\nAuthor: John David Laniohan Perez\nEmail: john12david12perez@gmail.com",
-                            L"About Phide - Web Development IDE",
-                            MB_OK | MB_ICONINFORMATION);
+                        m_aboutModal.Open();
+                        InvalidateRect(m_hwnd, nullptr, FALSE);
                         break;
                     case ui::MenuActionId::ViewMonitor:
                         OpenSpecialView(L"monitor", L"Performance Monitor");
@@ -22941,16 +23857,52 @@ bool Window::HandlePopupMenuClick(POINT clientPt) {
                         InvalidateRect(m_hwnd, nullptr, FALSE);
                         break;
                     case ui::MenuActionId::RunTargetActiveFile:
-                        m_header.SetRunTarget(0, L"Active File");
+                        m_selectedRecentRunFile.clear();
+                        m_header.SetRunTarget(0, L"Current File");
                         break;
-                    case ui::MenuActionId::RunTargetDevServer:
-                        m_header.SetRunTarget(1, L"Dev Server");
+                    case ui::MenuActionId::RunTargetRecent0:
+                    case ui::MenuActionId::RunTargetRecent1:
+                    case ui::MenuActionId::RunTargetRecent2: {
+                        int rIdx = static_cast<int>(action) - static_cast<int>(ui::MenuActionId::RunTargetRecent0);
+                        if (rIdx >= 0 && rIdx < static_cast<int>(m_recentRunFiles.size())) {
+                            m_selectedRecentRunFile = m_recentRunFiles[static_cast<size_t>(rIdx)];
+                            std::wstring fn = std::filesystem::path(m_selectedRecentRunFile).filename().wstring();
+                            m_header.SetRunTarget(100 + rIdx, fn);
+                        }
                         break;
-                    case ui::MenuActionId::RunTargetTaskRunner:
-                        m_header.SetRunTarget(2, L"Task Runner");
+                    }
+                    case ui::MenuActionId::RunTargetEditConfigs: {
+                        std::wstring wsRoot = m_drawer.HasOpenFolder() ? m_drawer.GetOpenFolderPath() : m_workspace.GetRootPath().wstring();
+                        m_runConfigModal.LoadFromWorkspace(wsRoot);
+                        int curIdx = m_header.GetSelectedRunTargetIdx();
+                        m_runConfigModal.Open(wsRoot, m_lastRunnableFileName, curIdx >= 1 ? curIdx - 1 : 0);
+                        InvalidateRect(m_hwnd, nullptr, FALSE);
                         break;
+                    }
+                    case ui::MenuActionId::RunTargetConfig0:
+                    case ui::MenuActionId::RunTargetConfig1:
+                    case ui::MenuActionId::RunTargetConfig2:
+                    case ui::MenuActionId::RunTargetConfig3:
+                    case ui::MenuActionId::RunTargetConfig4:
+                    case ui::MenuActionId::RunTargetConfig5:
+                    case ui::MenuActionId::RunTargetConfig6:
+                    case ui::MenuActionId::RunTargetConfig7: {
+                        int cfgIdx = static_cast<int>(action) - static_cast<int>(ui::MenuActionId::RunTargetConfig0);
+                        const auto& cfgs = m_runConfigModal.GetSavedConfigs();
+                        if (cfgIdx >= 0 && cfgIdx < static_cast<int>(cfgs.size())) {
+                            m_header.SetRunTarget(cfgIdx + 1, cfgs[static_cast<size_t>(cfgIdx)].name);
+                        }
+                        break;
+                    }
                     case ui::MenuActionId::MoreRunDebug:
                         DoDebugActiveDocument();
+                        break;
+                    case ui::MenuActionId::SettingsChangeRestriction:
+                        m_editor.OpenWorkspaceTrustModal();
+                        InvalidateRect(m_hwnd, nullptr, FALSE);
+                        break;
+                    case ui::MenuActionId::SettingsOpenSettings:
+                        DoOpenSettings();
                         break;
                     case ui::MenuActionId::Problems:
                         ToggleProblemsPanel();
@@ -23727,7 +24679,36 @@ void Window::HandleLButtonDown(POINT clientPt) {
         return;
     }
 
-    // Check Too Many Changes Toast Notification Clicks (Image 3)
+    if (m_runConfigModal.IsOpen()) {
+        auto act = m_runConfigModal.HandleLButtonDown(clientPt);
+        if (act == ui::RunConfigModalAction::Ok || act == ui::RunConfigModalAction::Apply) {
+            const auto& cfgs = m_runConfigModal.GetSavedConfigs();
+            int sel = m_runConfigModal.GetSelectedIdx();
+            if (sel >= 0 && sel < static_cast<int>(cfgs.size())) {
+                m_header.SetRunTarget(sel + 1, cfgs[static_cast<size_t>(sel)].name);
+            } else if (m_header.GetSelectedRunTargetIdx() > static_cast<int>(cfgs.size())) {
+                m_header.SetRunTarget(0, L"Current File");
+            }
+        } else if (act == ui::RunConfigModalAction::RunSelected) {
+            const auto& cfgs = m_runConfigModal.GetSavedConfigs();
+            int sel = m_runConfigModal.GetSelectedIdx();
+            if (sel >= 0 && sel < static_cast<int>(cfgs.size())) {
+                m_header.SetRunTarget(sel + 1, cfgs[static_cast<size_t>(sel)].name);
+                ExecuteRunConfiguration(sel);
+            }
+        }
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+        return;
+    }
+
+    if (m_aboutModal.IsOpen()) {
+        auto act = m_aboutModal.HandleLButtonDown(clientPt);
+        if (act == ui::AboutModalAction::CopyInfo) {
+            SetClipboardText(m_hwnd, L"Phide - Web Development IDE\nVersion 2026 Bougainvillea (Direct2D Native Desktop)");
+        }
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+        return;
+    }
     if (m_drawer.HasTooManyChangesToast()) {
         POINT pt = { clientPt.x, clientPt.y };
         if (m_drawer.HandleToastMouseDown(pt)) {
@@ -24303,11 +25284,13 @@ void Window::HandleLButtonDown(POINT clientPt) {
     if (execHit != ui::HeaderExecId::None) {
         if (execHit == ui::HeaderExecId::Run) {
             int rtIdx = m_header.GetSelectedRunTargetIdx();
-            if (rtIdx == 1) {
-                DoRestartServer();
-            } else if (rtIdx == 2) {
-                RefreshWorkspaceTasks();
-                OpenSpecialView(L"task_runner", L"Task Runner");
+            if (rtIdx >= 100) {
+                if (!m_selectedRecentRunFile.empty()) {
+                    OpenFileDocument(m_selectedRecentRunFile, false);
+                    DoRunActiveDocument();
+                }
+            } else if (rtIdx >= 1) {
+                ExecuteRunConfiguration(rtIdx - 1);
             } else {
                 DoRunActiveDocument();
             }
@@ -24408,9 +25391,17 @@ void Window::HandleLButtonDown(POINT clientPt) {
         return;
     }
 
-    // 3c2. Settings Gear Button Click (top-right header)
+    // 3c2. Settings Gear Button Click (top-right header -> dropdown)
     if (m_header.HitTestSettings(clientPt)) {
-        DoOpenSettings();
+        RECT crc{};
+        GetClientRect(m_hwnd, &crc);
+        float cW = static_cast<float>(crc.right - crc.left);
+        float cH = static_cast<float>(crc.bottom - crc.top);
+        D2D1_RECT_F rcSet = m_header.GetSettingsBounds();
+        m_popupMenu.OpenHeaderSettingsMenu(rcSet.right, rcSet.bottom + 2.0f, m_config,
+                                           m_header.IsSplitEditorEnabled(), cW, cH);
+        m_popupMenuOwnerHwnd = m_hwnd.load();
+        InvalidateRect(m_hwnd, nullptr, FALSE);
         return;
     }
 
@@ -24420,9 +25411,13 @@ void Window::HandleLButtonDown(POINT clientPt) {
         GetClientRect(m_hwnd, &crc);
         float cW = static_cast<float>(crc.right - crc.left);
         float cH = static_cast<float>(crc.bottom - crc.top);
+        std::wstring wsRoot = m_drawer.HasOpenFolder() ? m_drawer.GetOpenFolderPath() : m_workspace.GetRootPath().wstring();
+        m_runConfigModal.LoadFromWorkspace(wsRoot);
+        std::vector<std::wstring> cfgNames;
+        for (const auto& c : m_runConfigModal.GetSavedConfigs()) cfgNames.push_back(c.name);
         D2D1_RECT_F rcRT = m_header.GetRunTargetBounds();
         m_popupMenu.OpenRunTargetMenu(rcRT.left, rcRT.bottom + 2.0f, m_config,
-                                      m_header.GetSelectedRunTargetIdx(), m_lastRunnableFileName, cW, cH);
+                                      m_header.GetSelectedRunTargetIdx(), m_lastRunnableFileName, cfgNames, m_recentRunFiles, cW, cH);
         m_popupMenuOwnerHwnd = m_hwnd.load();
         InvalidateRect(m_hwnd, nullptr, FALSE);
         return;
@@ -24631,6 +25626,48 @@ void Window::HandleLButtonDown(POINT clientPt) {
                 SwapSplitPanes();
                 return;
             }
+            {
+                int clickedMoreGroup = -1;
+                if (m_editor.HitTestTabMoreBtn(clientPt, clickedMoreGroup)) {
+                    int gIdx = (clickedMoreGroup >= 0 && clickedMoreGroup < static_cast<int>(m_editorGroups.size()))
+                        ? clickedMoreGroup : targetGroup;
+                    if (gIdx >= 0 && gIdx < static_cast<int>(m_editorGroups.size())) {
+                        m_focusedGroupIdx = gIdx;
+                    }
+                    auto& mGroup = m_editorGroups[m_focusedGroupIdx];
+                    const D2D1_RECT_F rcBtn = (clickedMoreGroup >= 0)
+                        ? m_editor.GetTabMoreBtnBounds() : m_editor.GetTabMoreBtnBounds();
+                    const auto* pActive = (mGroup.activeDocIdx >= 0 && mGroup.activeDocIdx < static_cast<int>(mGroup.docs.size()))
+                        ? &mGroup.docs[mGroup.activeDocIdx]
+                        : nullptr;
+                    bool isMd = false;
+                    int mdMode = 0;
+                    bool hasDoc = (pActive != nullptr);
+                    bool isPinned = hasDoc && pActive->isPinned;
+                    if (pActive && !pActive->isSpecialView) {
+                        std::wstring p = pActive->filePath.empty() ? pActive->fileName : pActive->filePath;
+                        if (IsMarkdownFile(p)) {
+                            isMd = true;
+                            mdMode = pActive->markdownViewMode;
+                        }
+                    }
+                    RECT rcClient{};
+                    GetClientRect(m_hwnd, &rcClient);
+                    m_tabContextGroupIdx = m_focusedGroupIdx;
+                    m_tabContextDocIdx = mGroup.activeDocIdx;
+                    m_popupMenu.OpenTabMoreMenu(
+                        static_cast<float>(clientPt.x) + m_config.ScaleF(12.0f),
+                        mGroup.bounds.top + EffectiveTabBarHeight() + m_config.ScaleF(2.0f),
+                        m_config,
+                        isMd, mdMode, hasDoc, isPinned,
+                        static_cast<float>(rcClient.right),
+                        static_cast<float>(rcClient.bottom));
+                    (void)rcBtn;
+                    m_popupMenuOwnerHwnd = m_hwnd.load();
+                    InvalidateRect(m_hwnd, nullptr, FALSE);
+                    return;
+                }
+            }
 
             // 4b. Tab Close Button Click in this group
             int closeIdx = m_editor.HitTestTabClose(clientPt, group.docs);
@@ -24666,14 +25703,6 @@ void Window::HandleLButtonDown(POINT clientPt) {
                 m_isDraggingTab = false;
                 SetCapture(m_hwnd);
                 SetCursor(LoadCursor(nullptr, IDC_HAND));
-
-                // If user selected a markdown tab in group 0, update or open the preview in group 1 if enabled
-                if (m_config.enableMarkdownPreview && targetGroup == 0) {
-                    const auto& clickedDoc = group.docs[tabHitIdx];
-                    if (!clickedDoc.isSpecialView && !clickedDoc.filePath.empty() && IsMarkdownFile(clickedDoc.filePath)) {
-                        OpenMarkdownPreviewSplit(clickedDoc.filePath);
-                    }
-                }
 
                 InvalidateRect(m_hwnd, nullptr, FALSE);
                 return;
@@ -27831,6 +28860,37 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                     SetCursor(LoadCursor(nullptr, IDC_ARROW));
                     return TRUE;
                 }
+                if (m_runConfigModal.IsOpen()) {
+                    if (m_runConfigModal.HitTestHand(pt)) {
+                        SetCursor(LoadCursor(nullptr, IDC_HAND));
+                        return TRUE;
+                    }
+                    if (m_runConfigModal.HitTestIBeam(pt)) {
+                        SetCursor(LoadCursor(nullptr, IDC_IBEAM));
+                        return TRUE;
+                    }
+                    SetCursor(LoadCursor(nullptr, IDC_ARROW));
+                    return TRUE;
+                }
+                if (m_aboutModal.IsOpen()) {
+                    if (m_aboutModal.HitTestHand(pt)) {
+                        SetCursor(LoadCursor(nullptr, IDC_HAND));
+                        return TRUE;
+                    }
+                    SetCursor(LoadCursor(nullptr, IDC_ARROW));
+                    return TRUE;
+                }
+                for (const auto& n : m_notifications) {
+                    if (PtInRectF(pt, n.cardBounds)) {
+                        if (PtInRectF(pt, n.closeBounds) || PtInRectF(pt, n.action1Bounds) ||
+                            PtInRectF(pt, n.action2Bounds) || PtInRectF(pt, n.moreBounds)) {
+                            SetCursor(LoadCursor(nullptr, IDC_HAND));
+                            return TRUE;
+                        }
+                        SetCursor(LoadCursor(nullptr, IDC_ARROW));
+                        return TRUE;
+                    }
+                }
 
                 // 0a. Remote Window Quick Pick Modal
                 if (m_remoteModal.IsOpen()) {
@@ -28252,7 +29312,8 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                     PtInRectF(pt, m_editor.GetGutterConfigGearBounds()) ||
                     m_editor.HitTestMarkdownModeButton(pt) >= 0 ||
                     PtInRectF(pt, m_editor.GetSplitLockScrollBtnBounds()) ||
-                    PtInRectF(pt, m_editor.GetSplitSwapPanesBtnBounds())) {
+                    PtInRectF(pt, m_editor.GetSplitSwapPanesBtnBounds()) ||
+                    [&]() { int dg = -1; return m_editor.HitTestTabMoreBtn(pt, dg); }()) {
                     SetCursor(LoadCursor(nullptr, IDC_HAND));
                     return TRUE;
                 }
@@ -29328,6 +30389,12 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                     }
                     return 0;
                 }
+                if (m_runConfigModal.IsOpen()) {
+                    if (m_runConfigModal.OnChar(static_cast<wchar_t>(wParam))) {
+                        InvalidateRect(m_hwnd, nullptr, FALSE);
+                    }
+                    return 0;
+                }
 
                 if (IsBottomProblemsVisible() && m_problemsSearchFocused) {
                     if (HandleProblemsPanelChar(static_cast<wchar_t>(wParam))) {
@@ -30121,6 +31188,28 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                         InvalidateRect(m_hwnd, nullptr, FALSE);
                         return 0;
                     }
+                }
+                if (m_runConfigModal.IsOpen()) {
+                    ui::RunConfigModalAction rcAct = ui::RunConfigModalAction::None;
+                    if (m_runConfigModal.OnKeyDown(wParam, rcAct)) {
+                        if (rcAct == ui::RunConfigModalAction::Ok) {
+                            const auto& cfgs = m_runConfigModal.GetSavedConfigs();
+                            int sel = m_runConfigModal.GetSelectedIdx();
+                            if (sel >= 0 && sel < static_cast<int>(cfgs.size())) {
+                                m_header.SetRunTarget(sel + 1, cfgs[static_cast<size_t>(sel)].name);
+                            }
+                        }
+                        InvalidateRect(m_hwnd, nullptr, FALSE);
+                        return 0;
+                    }
+                }
+                if (m_aboutModal.IsOpen()) {
+                    if (wParam == VK_ESCAPE || wParam == VK_RETURN) {
+                        m_aboutModal.Close();
+                        InvalidateRect(m_hwnd, nullptr, FALSE);
+                        return 0;
+                    }
+                    return 0;
                 }
             }
 
@@ -32366,6 +33455,9 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                 if (m_dbSettingsModal.IsOpen()) {
                     m_dbSettingsModal.ToggleCaret();
                 }
+                if (m_runConfigModal.IsOpen()) {
+                    m_runConfigModal.ToggleCaret();
+                }
                 InvalidateRect(m_hwnd, nullptr, FALSE);
                 InvalidateFloatingWindows();
             } else if (wParam == m_throttleTimerId) {
@@ -32642,20 +33734,37 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                     m_rail.SetGitLoading(false);
                 }
             } else if (wParam == m_animTimerId) {
+                static ULONGLONG s_lastPanelAnimUs = 0;
+                LARGE_INTEGER qpcFreq{}, qpcNow{};
+                QueryPerformanceFrequency(&qpcFreq);
+                QueryPerformanceCounter(&qpcNow);
+                const ULONGLONG nowUs = (qpcFreq.QuadPart > 0)
+                    ? static_cast<ULONGLONG>((qpcNow.QuadPart * 1000000ULL) / qpcFreq.QuadPart)
+                    : (GetTickCount64() * 1000ULL);
+                const float dtSec = (s_lastPanelAnimUs > 0 && nowUs >= s_lastPanelAnimUs)
+                    ? (std::clamp)(static_cast<float>(nowUs - s_lastPanelAnimUs) / 1000000.0f, 0.004f, 0.050f)
+                    : 0.016f;
+                s_lastPanelAnimUs = nowUs;
+
                 bool keepAnimating = false;
-                const float speed = 0.22f; // Smooth, quick sliding animation
+                bool needAnimRepaint = false;
+                // Time-normalized exponential ease-out (~250ms total) so panel slides never drag or stutter on slow ticks
+                const float speed = 1.0f - std::exp(-20.0f * dtSec);
 
                 float diffDrawer = m_targetDrawerProgress - m_drawerAnimProgress;
                 if (std::abs(diffDrawer) < 0.005f) {
+                    if (m_drawerAnimProgress != m_targetDrawerProgress) needAnimRepaint = true;
                     m_drawerAnimProgress = m_targetDrawerProgress;
                     m_isDrawerAnimating = false;
                 } else {
                     m_drawerAnimProgress += diffDrawer * speed;
                     keepAnimating = true;
+                    needAnimRepaint = true;
                 }
 
                 float diffTerm = m_targetTerminalProgress - m_terminalAnimProgress;
                 if (std::abs(diffTerm) < 0.005f) {
+                    if (m_terminalAnimProgress != m_targetTerminalProgress) needAnimRepaint = true;
                     m_terminalAnimProgress = m_targetTerminalProgress;
                     m_isTerminalAnimating = false;
                     if (m_terminalAnimProgress <= 0.001f && m_terminal.IsOpen() && m_terminal.GetDockPosition() == 0) {
@@ -32664,22 +33773,26 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                 } else {
                     m_terminalAnimProgress += diffTerm * speed;
                     keepAnimating = true;
+                    needAnimRepaint = true;
                 }
 
                 // Smoothly animate terminal maximize / minimize full screen progress (User requirement)
                 float diffFs = m_targetTermFullScreen - m_termFullScreenProgress;
                 if (std::abs(diffFs) < 0.005f) {
+                    if (m_termFullScreenProgress != m_targetTermFullScreen) needAnimRepaint = true;
                     m_termFullScreenProgress = m_targetTermFullScreen;
                     m_isTermFullScreenAnimating = false;
                 } else {
                     m_termFullScreenProgress += diffFs * speed;
                     keepAnimating = true;
+                    needAnimRepaint = true;
                 }
                 m_terminal.SetFullScreenProgress(m_termFullScreenProgress);
 
                 // Smoothly animate right sidebar slide in / out
                 float diffRightSidebar = m_targetRightSidebarProgress - m_rightSidebarAnimProgress;
                 if (std::abs(diffRightSidebar) < 0.005f) {
+                    if (m_rightSidebarAnimProgress != m_targetRightSidebarProgress) needAnimRepaint = true;
                     m_rightSidebarAnimProgress = m_targetRightSidebarProgress;
                     m_isRightSidebarAnimating = false;
                     if (m_rightSidebarAnimProgress <= 0.001f) {
@@ -32691,6 +33804,41 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                 } else {
                     m_rightSidebarAnimProgress += diffRightSidebar * speed;
                     keepAnimating = true;
+                    needAnimRepaint = true;
+                }
+
+                // Smoothly animate Remote Explorer bottom panel slide up / down
+                if (m_isRemoteAnimating) {
+                    float diffRemote = m_targetRemoteProgress - m_remoteAnimProgress;
+                    if (std::abs(diffRemote) < 0.005f) {
+                        m_remoteAnimProgress = m_targetRemoteProgress;
+                        m_isRemoteAnimating = false;
+                        needAnimRepaint = true;
+                        if (m_remoteAnimProgress <= 0.001f && m_targetRemoteProgress <= 0.001f) {
+                            m_bottomRemoteActive = false;
+                        }
+                    } else {
+                        m_remoteAnimProgress += diffRemote * speed;
+                        keepAnimating = true;
+                        needAnimRepaint = true;
+                    }
+                }
+
+                // Smoothly animate Logcat / Logs bottom panel slide up / down
+                if (m_isLogcatAnimating) {
+                    float diffLogcat = m_targetLogcatProgress - m_logcatAnimProgress;
+                    if (std::abs(diffLogcat) < 0.005f) {
+                        m_logcatAnimProgress = m_targetLogcatProgress;
+                        m_isLogcatAnimating = false;
+                        needAnimRepaint = true;
+                        if (m_logcatAnimProgress <= 0.001f && m_targetLogcatProgress <= 0.001f) {
+                            m_bottomLogcatActive = false;
+                        }
+                    } else {
+                        m_logcatAnimProgress += diffLogcat * speed;
+                        keepAnimating = true;
+                        needAnimRepaint = true;
+                    }
                 }
 
                 if (m_isRightSidebarAnimating) {
@@ -32836,10 +33984,49 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                     keepAnimating = true;
                 }
 
-                if (!keepAnimating && !m_isDrawerAnimating && !m_isTerminalAnimating && !m_isTermFullScreenAnimating && !m_isRightSidebarAnimating) {
+                {
+                    const ULONGLONG nowTipMs = GetTickCount64();
+                    if (m_header.UpdateTooltipAnim(nowTipMs)) { keepAnimating = true; needAnimRepaint = true; }
+                    if (m_rail.UpdateTooltipAnim(nowTipMs)) { keepAnimating = true; needAnimRepaint = true; }
+                    if (m_editor.UpdateTooltipAnim(nowTipMs)) { keepAnimating = true; needAnimRepaint = true; }
+                    if (m_header.NeedsTooltipTimer() || m_rail.NeedsTooltipTimer() || m_editor.NeedsTooltipTimer()) {
+                        keepAnimating = true;
+                    }
+                }
+                if (!m_notifications.empty()) {
+                    bool anyNotifRemoved = false;
+                    for (auto& n : m_notifications) {
+                        if (!n.isClosing && n.animProgress < 1.0f) {
+                            n.animProgress = (std::min)(1.0f, n.animProgress + 0.12f);
+                            keepAnimating = true;
+                            needAnimRepaint = true;
+                        }
+                        if (n.isClosing && n.closeProgress < 1.0f) {
+                            n.closeProgress = (std::min)(1.0f, n.closeProgress + 0.18f);
+                            keepAnimating = true;
+                            needAnimRepaint = true;
+                        }
+                    }
+                    m_notifications.erase(
+                        std::remove_if(m_notifications.begin(), m_notifications.end(),
+                                       [&](const IdeNotificationCard& c) {
+                                           if (c.isClosing && c.closeProgress >= 1.0f) {
+                                               anyNotifRemoved = true;
+                                               return true;
+                                           }
+                                           return false;
+                                       }),
+                        m_notifications.end());
+                    if (anyNotifRemoved) needAnimRepaint = true;
+                }
+
+                if (!keepAnimating && !m_isDrawerAnimating && !m_isTerminalAnimating && !m_isTermFullScreenAnimating && !m_isRightSidebarAnimating && !m_isRemoteAnimating && !m_isLogcatAnimating) {
+                    s_lastPanelAnimUs = 0;
                     KillTimer(m_hwnd, m_animTimerId);
                 }
-                InvalidateRect(m_hwnd, nullptr, FALSE);
+                if (needAnimRepaint || keepAnimating) {
+                    InvalidateRect(m_hwnd, nullptr, FALSE);
+                }
             } else if (wParam == m_scrollTimerId) {
                 LARGE_INTEGER qpcFreq{}, qpcNow{};
                 QueryPerformanceFrequency(&qpcFreq);
@@ -33280,7 +34467,11 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
             if (!pDoc || pDoc->isSpecialView) return 0;
             std::wstring docPath = pDoc->filePath.empty() ? pDoc->fileName : pDoc->filePath;
             if (!AreRecentPathsEqual(docPath, res->filePath)) return 0;
-            m_editor.SetLightbulbState(!res->actions.empty(), res->line);
+            if (pDoc->buffer.GetCursor().line == res->line || res->openMenu) {
+                m_editor.SetLightbulbState(!res->actions.empty(), res->line);
+            } else {
+                m_editor.SetLightbulbState(false, 0);
+            }
             if (res->openMenu) {
                 m_editorOverlayOwnerHwnd = m_hwnd.load();
                 if (!res->actions.empty()) {
@@ -33847,6 +35038,11 @@ LRESULT Window::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
 
         case WM_USER + 246: {
             HandleAsyncHttpBlockComplete(lParam);
+            return 0;
+        }
+
+        case WM_USER + 247: {
+            HandleAsyncPhpLaunchComplete(lParam);
             return 0;
         }
 
@@ -35558,10 +36754,13 @@ void Window::SetupRemoteCallbacks() {
     modalCbs.onBrowseSshFolder = [this](const ui::remote::SshHostEntry& host, const std::wstring& remotePath) {
         m_bottomProblemsActive = false;
         m_bottomRemoteActive = true;
+        m_targetRemoteProgress = 1.0f;
+        m_isRemoteAnimating = true;
         m_drawer.OpenRemoteExplorer();
         m_drawer.BrowseRemoteSshPathAsync(host, remotePath);
         SyncRemoteModalTargetCache();
         if (m_hwnd) {
+            SetTimer(m_hwnd, m_animTimerId, 16, nullptr);
             InvalidateRect(m_hwnd, nullptr, FALSE);
         }
     };
@@ -35964,6 +37163,75 @@ void Window::OpenOrCreateDevContainerConfig() {
     }
     OpenFileDocument(cfgPath, false);
     m_drawer.RefreshRemoteTargetsAsync();
+}
+
+void Window::RecordRecentRunFile(const std::wstring& filePath) {
+    if (filePath.empty()) return;
+    std::erase_if(m_recentRunFiles, [&](const std::wstring& existing) {
+        return _wcsicmp(existing.c_str(), filePath.c_str()) == 0;
+    });
+    m_recentRunFiles.insert(m_recentRunFiles.begin(), filePath);
+    if (m_recentRunFiles.size() > 3) {
+        m_recentRunFiles.resize(3);
+    }
+}
+
+void Window::LaunchDevContainerFromWorkspace() {
+    std::wstring wsRoot = m_drawer.HasOpenFolder() ? m_drawer.GetOpenFolderPath() : m_workspace.GetRootPath().wstring();
+    if (wsRoot.empty()) return;
+
+    std::filesystem::path dcPath = std::filesystem::path(wsRoot) / L".devcontainer" / L"devcontainer.json";
+    if (!std::filesystem::exists(dcPath)) {
+        dcPath = std::filesystem::path(wsRoot) / L".devcontainer.json";
+    }
+    if (!std::filesystem::exists(dcPath)) {
+        OpenOrCreateDevContainerConfig();
+        return;
+    }
+
+    if (!ui::remote::HasDockerTool()) {
+        PushNotification(
+            1,
+            L"Docker Desktop Required",
+            L"Docker CLI was not detected on PATH. Install Docker Desktop to launch this Dev Container.",
+            L"Download Docker",
+            []() {
+                ShellExecuteW(nullptr, L"open", L"https://www.docker.com/products/docker-desktop/", nullptr, nullptr, SW_SHOWNORMAL);
+            },
+            L"Open .devcontainer",
+            [this]() { OpenOrCreateDevContainerConfig(); });
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+        return;
+    }
+
+    std::wstring imageName = L"mcr.microsoft.com/devcontainers/base:ubuntu";
+    {
+        std::ifstream in(dcPath, std::ios::binary);
+        if (in.is_open()) {
+            std::string json((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            auto pos = json.find("\"image\"");
+            if (pos != std::string::npos) {
+                auto colon = json.find(':', pos + 7);
+                auto q1 = (colon != std::string::npos) ? json.find('"', colon + 1) : std::string::npos;
+                auto q2 = (q1 != std::string::npos) ? json.find('"', q1 + 1) : std::string::npos;
+                if (q1 != std::string::npos && q2 != std::string::npos && q2 > q1 + 1) {
+                    std::string img = json.substr(q1 + 1, q2 - q1 - 1);
+                    int wlen = MultiByteToWideChar(CP_UTF8, 0, img.c_str(), static_cast<int>(img.size()), nullptr, 0);
+                    if (wlen > 0) {
+                        imageName.resize(static_cast<size_t>(wlen));
+                        MultiByteToWideChar(CP_UTF8, 0, img.c_str(), static_cast<int>(img.size()), imageName.data(), wlen);
+                    }
+                }
+            }
+        }
+    }
+
+    std::wstring cmd = L"docker run -it --rm -v \"" + wsRoot + L":/workspace\" -w /workspace \"" + imageName + L"\" /bin/bash";
+    m_terminal.Open(wsRoot);
+    AnimateTerminalOpen();
+    m_terminal.ExecuteCommandLine(cmd);
+    m_isTerminalFocused = true;
+    InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
 // =============================================================================
@@ -37089,14 +38357,34 @@ bool Window::CheckPortBeforeServerStart(int port, const std::wstring& serverLabe
     }
 
     std::wstring procName = L"external process";
+    std::wstring procFullPath;
     HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, conflictPid);
     if (hProc) {
         wchar_t exePath[MAX_PATH] = { 0 };
         DWORD len = MAX_PATH;
         if (QueryFullProcessImageNameW(hProc, 0, exePath, &len) && len > 0) {
+            procFullPath = exePath;
             procName = std::filesystem::path(exePath).filename().wstring();
         }
         CloseHandle(hProc);
+    }
+
+    // If the port is held by Phide's own bundled server process (e.g. nginx.exe / php.exe
+    // finishing a stop/restart), terminate it cleanly instead of showing a Port Conflict modal.
+    if (!procFullPath.empty()) {
+        std::wstring phideRoot = GetPhideRoot().wstring();
+        std::wstring fullLower = procFullPath;
+        std::wstring rootLower = phideRoot;
+        for (auto& c : fullLower) c = static_cast<wchar_t>(towlower(c));
+        for (auto& c : rootLower) c = static_cast<wchar_t>(towlower(c));
+        if (!rootLower.empty() && fullLower.rfind(rootLower, 0) == 0) {
+            KillProcessTree(conflictPid);
+            for (int w = 0; w < 8; ++w) {
+                if (!IsPortListening(port)) return true;
+                Sleep(40);
+            }
+            if (!IsPortListening(port)) return true;
+        }
     }
 
     m_portConflictModal.isOpen = true;
@@ -38080,7 +39368,9 @@ void Window::ToggleProblemsPanel(bool forceOpen) {
     }
     if (forceOpen || !IsBottomProblemsVisible()) {
         m_bottomRemoteActive = false;
+        m_remoteAnimProgress = 0.0f; m_targetRemoteProgress = 0.0f; m_isRemoteAnimating = false;
         m_bottomLogcatActive = false;
+        m_logcatAnimProgress = 0.0f; m_targetLogcatProgress = 0.0f; m_isLogcatAnimating = false;
         m_problemsPanelOpen = true;
         m_bottomProblemsActive = true;
         m_isTerminalFocused = false;
@@ -38115,7 +39405,9 @@ void Window::CloseProblemsPanel() {
 void Window::SwitchBottomDockToTerminal() {
     m_bottomProblemsActive = false;
     m_bottomRemoteActive = false;
+    m_remoteAnimProgress = 0.0f; m_targetRemoteProgress = 0.0f; m_isRemoteAnimating = false;
     m_bottomLogcatActive = false;
+    m_logcatAnimProgress = 0.0f; m_targetLogcatProgress = 0.0f; m_isLogcatAnimating = false;
     m_problemsSearchFocused = false;
     if (!m_terminal.IsOpen()) {
         DoCreateTerminal();
@@ -38141,6 +39433,7 @@ void Window::ToggleBottomDebugPanel() {
 
     m_bottomProblemsActive = false;
     m_bottomRemoteActive = false;
+    m_remoteAnimProgress = 0.0f; m_targetRemoteProgress = 0.0f; m_isRemoteAnimating = false;
     m_bottomLogcatActive = false;
     m_problemsSearchFocused = false;
     if (m_terminal.GetDockPosition() != 0) {
@@ -38158,20 +39451,30 @@ void Window::ToggleBottomDebugPanel() {
 }
 
 void Window::ToggleBottomRemotePanel(bool forceOpen) {
-    if (!forceOpen && IsBottomRemoteVisible()) {
-        m_bottomRemoteActive = false;
+    if (!forceOpen && m_bottomRemoteActive && m_targetRemoteProgress > 0.5f) {
+        m_targetRemoteProgress = 0.0f;
+        m_isRemoteAnimating = true;
         m_isResizingRemotePanel = false;
-        InvalidateRect(m_hwnd, nullptr, FALSE);
+        if (m_hwnd) {
+            SetTimer(m_hwnd, m_animTimerId, 16, nullptr);
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+        }
         return;
     }
     m_bottomProblemsActive = false;
     m_bottomLogcatActive = false;
+    m_logcatAnimProgress = 0.0f; m_targetLogcatProgress = 0.0f; m_isLogcatAnimating = false;
     m_problemsSearchFocused = false;
     m_bottomRemoteActive = true;
+    m_targetRemoteProgress = 1.0f;
+    m_isRemoteAnimating = true;
     m_isTerminalFocused = false;
     m_drawer.OpenRemoteExplorer();
     SyncRemoteModalTargetCache();
-    InvalidateRect(m_hwnd, nullptr, FALSE);
+    if (m_hwnd) {
+        SetTimer(m_hwnd, m_animTimerId, 16, nullptr);
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+    }
 }
 
 static Microsoft::WRL::ComPtr<ID2D1PathGeometry> CreateBottomRoundedRectGeometryWin(
@@ -38210,7 +39513,9 @@ static Microsoft::WRL::ComPtr<ID2D1PathGeometry> CreateBottomRoundedRectGeometry
 void Window::RenderBottomRemotePanel(ID2D1RenderTarget* pRT, float clientW, float clientH, float statusBarH, float railLeft) {
     if (!pRT || !IsBottomRemoteVisible()) return;
 
-    float panelH = (std::clamp)(m_remotePanelHeight, m_config.ScaleF(150.0f), (std::max)(m_config.ScaleF(170.0f), clientH * 0.55f));
+    float fullPanelH = (std::clamp)(m_remotePanelHeight, m_config.ScaleF(150.0f), (std::max)(m_config.ScaleF(170.0f), clientH * 0.55f));
+    float panelH = fullPanelH * m_remoteAnimProgress;
+    if (panelH <= 1.0f) return;
     float panelBottom = clientH - statusBarH;
     float panelTop = panelBottom - panelH;
     float panelRight = clientW;
@@ -38437,6 +39742,13 @@ void Window::RenderBottomRemotePanel(ID2D1RenderTarget* pRT, float clientW, floa
                     cy += rowH + m_config.ScaleF(2.0f);
                 }
             }
+            std::wstring wsRoot = m_drawer.HasOpenFolder() ? m_drawer.GetOpenFolderPath() : m_workspace.GetRootPath().wstring();
+            bool hasDevCfg = !wsRoot.empty() &&
+                             (std::filesystem::exists(std::filesystem::path(wsRoot) / L".devcontainer" / L"devcontainer.json") ||
+                              std::filesystem::exists(std::filesystem::path(wsRoot) / L".devcontainer.json"));
+            if (hasDevCfg) {
+                drawActionBtn(L"Reopen in Dev Container (.devcontainer)", BottomRemoteHitZone::Kind::LaunchDevContainer, 0);
+            }
             drawActionBtn(L"Open / Create .devcontainer", BottomRemoteHitZone::Kind::OpenDevContainer, 0);
         } else {
             if (wslDistros.empty()) {
@@ -38497,8 +39809,10 @@ bool Window::HandleBottomRemoteMouseDown(POINT pt) {
     if (!PtInRectF(pt, m_rcRemotePanel)) return false;
 
     if (PtInRectF(pt, m_rcRemoteCloseBtn)) {
-        m_bottomRemoteActive = false;
+        m_targetRemoteProgress = 0.0f;
+        m_isRemoteAnimating = true;
         m_isResizingRemotePanel = false;
+        if (m_hwnd) SetTimer(m_hwnd, m_animTimerId, 16, nullptr);
         return true;
     }
     if (PtInRectF(pt, m_rcRemoteRefreshBtn)) {
@@ -38537,6 +39851,9 @@ bool Window::HandleBottomRemoteMouseDown(POINT pt) {
                 return true;
             case BottomRemoteHitZone::Kind::OpenDevContainer:
                 OpenOrCreateDevContainerConfig();
+                return true;
+            case BottomRemoteHitZone::Kind::LaunchDevContainer:
+                LaunchDevContainerFromWorkspace();
                 return true;
             case BottomRemoteHitZone::Kind::InstallWsl:
                 InstallWslInTerminal();
@@ -38588,25 +39905,37 @@ bool Window::HandleBottomRemoteMouseWheel(POINT pt, short delta) {
 }
 
 void Window::ToggleBottomLogcatPanel(bool forceOpen) {
-    if (!forceOpen && IsBottomLogcatVisible()) {
-        m_bottomLogcatActive = false;
+    if (!forceOpen && m_bottomLogcatActive && m_targetLogcatProgress > 0.5f) {
+        m_targetLogcatProgress = 0.0f;
+        m_isLogcatAnimating = true;
         m_isResizingLogcatPanel = false;
         m_logcatFilterFocused = false;
-        InvalidateRect(m_hwnd, nullptr, FALSE);
+        if (m_hwnd) {
+            SetTimer(m_hwnd, m_animTimerId, 16, nullptr);
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+        }
         return;
     }
     m_bottomProblemsActive = false;
     m_bottomRemoteActive = false;
+    m_remoteAnimProgress = 0.0f; m_targetRemoteProgress = 0.0f; m_isRemoteAnimating = false;
     m_problemsSearchFocused = false;
     m_bottomLogcatActive = true;
+    m_targetLogcatProgress = 1.0f;
+    m_isLogcatAnimating = true;
     m_isTerminalFocused = false;
-    InvalidateRect(m_hwnd, nullptr, FALSE);
+    if (m_hwnd) {
+        SetTimer(m_hwnd, m_animTimerId, 16, nullptr);
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+    }
 }
 
 void Window::RenderBottomLogcatPanel(ID2D1RenderTarget* pRT, float clientW, float clientH, float statusBarH, float railLeft) {
     if (!pRT || !IsBottomLogcatVisible()) return;
 
-    float panelH = (std::clamp)(m_logcatPanelHeight, m_config.ScaleF(150.0f), (std::max)(m_config.ScaleF(170.0f), clientH * 0.55f));
+    float fullPanelH = (std::clamp)(m_logcatPanelHeight, m_config.ScaleF(150.0f), (std::max)(m_config.ScaleF(170.0f), clientH * 0.55f));
+    float panelH = fullPanelH * m_logcatAnimProgress;
+    if (panelH <= 1.0f) return;
     float panelBottom = clientH - statusBarH;
     float panelTop = panelBottom - panelH;
     float panelRight = clientW;
@@ -38920,8 +40249,11 @@ bool Window::HandleBottomLogcatMouseDown(POINT pt) {
     if (!PtInRectF(pt, m_rcLogcatPanel)) return false;
 
     if (PtInRectF(pt, m_rcLogcatCloseBtn)) {
-        m_bottomLogcatActive = false;
+        m_targetLogcatProgress = 0.0f;
+        m_isLogcatAnimating = true;
+        m_isResizingLogcatPanel = false;
         m_logcatFilterFocused = false;
+        if (m_hwnd) SetTimer(m_hwnd, m_animTimerId, 16, nullptr);
         return true;
     }
     if (PtInRectF(pt, m_rcLogcatClearBtn)) {
@@ -38999,19 +40331,32 @@ void Window::PushNotification(int kind, const std::wstring& title, const std::ws
     card.action2Label = act2Lbl;
     card.action2 = std::move(act2);
     card.createdAtMs = GetTickCount64();
+    card.animProgress = 0.0f;
+    card.isClosing = false;
+    card.closeProgress = 0.0f;
     m_notifications.push_back(std::move(card));
     if (m_notifications.size() > 4) {
         m_notifications.erase(m_notifications.begin());
     }
-    if (m_hwnd) InvalidateRect(m_hwnd, nullptr, FALSE);
+    if (m_hwnd) {
+        SetTimer(m_hwnd, m_animTimerId, 16, nullptr);
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+    }
 }
 
 void Window::DismissNotification(uint64_t id) {
-    m_notifications.erase(
-        std::remove_if(m_notifications.begin(), m_notifications.end(),
-                       [id](const IdeNotificationCard& c) { return c.id == id; }),
-        m_notifications.end());
-    if (m_hwnd) InvalidateRect(m_hwnd, nullptr, FALSE);
+    bool found = false;
+    for (auto& c : m_notifications) {
+        if (c.id == id && !c.isClosing) {
+            c.isClosing = true;
+            c.closeProgress = 0.0f;
+            found = true;
+        }
+    }
+    if (found && m_hwnd) {
+        SetTimer(m_hwnd, m_animTimerId, 16, nullptr);
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+    }
 }
 
 void Window::RenderNotifications(ID2D1RenderTarget* pRT, float clientW, float clientH, float statusBarH) {
@@ -39023,42 +40368,111 @@ void Window::RenderNotifications(ID2D1RenderTarget* pRT, float clientW, float cl
     ID2D1Brush* textPrimary = m_theme.brushTextPrimary ? m_theme.brushTextPrimary.Get() : m_theme.brushTextWhite.Get();
     ID2D1Brush* textMuted = m_theme.brushTextSecondary ? m_theme.brushTextSecondary.Get() : textPrimary;
 
-    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> cardBg, cardBorder, infoCol, warnCol, errCol, linkCol;
-    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.145f, 0.155f, 0.180f, 0.97f) : D2D1::ColorF(0.99f, 0.99f, 1.0f, 0.98f), &cardBg);
-    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.25f, 0.27f, 0.32f, 0.90f) : D2D1::ColorF(0.78f, 0.81f, 0.88f, 0.95f), &cardBorder);
-    pRT->CreateSolidColorBrush(D2D1::ColorF(0.28f, 0.62f, 0.98f, 1.0f), &infoCol);
-    pRT->CreateSolidColorBrush(D2D1::ColorF(0.95f, 0.72f, 0.20f, 1.0f), &warnCol);
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> shadowBg, cardBg, cardBorder, btnHoverBg, btnBorder, infoCol, warnCol, errCol, linkCol, whiteCol;
+    pRT->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, dark ? 0.42f : 0.14f), &shadowBg);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.169f, 0.176f, 0.188f, 0.98f) : D2D1::ColorF(0.99f, 0.99f, 1.0f, 0.98f), &cardBg);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.265f, 0.278f, 0.300f, 1.0f) : D2D1::ColorF(0.78f, 0.81f, 0.88f, 0.95f), &cardBorder);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.220f, 0.230f, 0.248f, 1.0f) : D2D1::ColorF(0.91f, 0.92f, 0.95f, 1.0f), &btnHoverBg);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.305f, 0.318f, 0.345f, 1.0f) : D2D1::ColorF(0.72f, 0.75f, 0.82f, 1.0f), &btnBorder);
+    pRT->CreateSolidColorBrush(D2D1::ColorF(0.23f, 0.56f, 0.98f, 1.0f), &infoCol);
+    pRT->CreateSolidColorBrush(D2D1::ColorF(0.95f, 0.70f, 0.20f, 1.0f), &warnCol);
     pRT->CreateSolidColorBrush(D2D1::ColorF(0.92f, 0.34f, 0.36f, 1.0f), &errCol);
-    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.38f, 0.68f, 0.98f, 1.0f) : D2D1::ColorF(0.08f, 0.42f, 0.82f, 1.0f), &linkCol);
+    pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(0.36f, 0.65f, 0.98f, 1.0f) : D2D1::ColorF(0.08f, 0.42f, 0.82f, 1.0f), &linkCol);
+    pRT->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), &whiteCol);
 
-    const float cardW = m_config.ScaleF(340.0f);
+    IDWriteFactory* pDwFactory = m_theme.dwriteFactory.Get();
+    const float cardW = m_config.ScaleF(352.0f);
     const float marginR = m_config.ScaleF(16.0f);
-    const float gap = m_config.ScaleF(8.0f);
+    const float gap = m_config.ScaleF(10.0f);
+    const float leftIcoPad = m_config.ScaleF(36.0f);
+    const float rightPad = m_config.ScaleF(14.0f);
     float curBottom = clientH - statusBarH - m_config.ScaleF(12.0f);
+
+    auto measureText = [&](const std::wstring& txt, IDWriteTextFormat* fmt, float maxW, bool wrap, float& outW, float& outH) {
+        outW = static_cast<float>(txt.size()) * m_config.ScaleF(7.0f);
+        outH = m_config.ScaleF(18.0f);
+        if (!pDwFactory || !fmt || txt.empty()) return;
+        DWRITE_WORD_WRAPPING prevW = fmt->GetWordWrapping();
+        fmt->SetWordWrapping(wrap ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
+        Microsoft::WRL::ComPtr<IDWriteTextLayout> pLayout;
+        if (SUCCEEDED(pDwFactory->CreateTextLayout(txt.c_str(), static_cast<UINT32>(txt.size()), fmt, maxW, 600.0f, &pLayout))) {
+            DWRITE_TEXT_METRICS tm{};
+            if (SUCCEEDED(pLayout->GetMetrics(&tm))) {
+                outW = tm.widthIncludingTrailingWhitespace;
+                outH = tm.height;
+            }
+        }
+        fmt->SetWordWrapping(prevW);
+    };
 
     for (int idx = static_cast<int>(m_notifications.size()) - 1; idx >= 0; --idx) {
         auto& n = m_notifications[static_cast<size_t>(idx)];
-        bool hasActions = !n.action1Label.empty();
-        float cardH = m_config.ScaleF(hasActions ? 86.0f : 66.0f);
-        D2D1_RECT_F rcCard = D2D1::RectF(clientW - marginR - cardW, curBottom - cardH, clientW - marginR, curBottom);
+        bool hasActions = !n.action1Label.empty() || !n.action2Label.empty() || !n.moreActions.empty();
+
+        float bodyW = cardW - leftIcoPad - rightPad;
+        float measuredBodyW = 0.0f, measuredBodyH = 0.0f;
+        if (!n.body.empty()) {
+            measureText(n.body, uiFmt, bodyW, true, measuredBodyW, measuredBodyH);
+        }
+        const float topPad = m_config.ScaleF(12.0f);
+        const float titleH = m_config.ScaleF(20.0f);
+        const float titleBodyGap = n.body.empty() ? 0.0f : m_config.ScaleF(4.0f);
+        const float bodyAreaH = n.body.empty() ? 0.0f : (std::max)(m_config.ScaleF(18.0f), measuredBodyH + m_config.ScaleF(2.0f));
+        const float actionRowH = hasActions ? m_config.ScaleF(36.0f) : 0.0f;
+        const float bottomPad = m_config.ScaleF(12.0f);
+        const float cardH = topPad + titleH + titleBodyGap + bodyAreaH + actionRowH + bottomPad;
+
+        const float easeIn = 1.0f - (1.0f - n.animProgress) * (1.0f - n.animProgress);
+        const float slideX = (1.0f - easeIn) * m_config.ScaleF(56.0f);
+        const float slideY = n.isClosing ? (n.closeProgress * m_config.ScaleF(18.0f)) : 0.0f;
+        const float cardOpacity = (std::clamp)(easeIn * (1.0f - n.closeProgress), 0.0f, 1.0f);
+
+        D2D1_RECT_F rcCard = D2D1::RectF(clientW - marginR - cardW + slideX, curBottom - cardH + slideY,
+                                          clientW - marginR + slideX, curBottom + slideY);
         n.cardBounds = rcCard;
 
-        D2D1_ROUNDED_RECT rrc = D2D1::RoundedRect(rcCard, m_config.ScaleF(8.0f), m_config.ScaleF(8.0f));
+        pRT->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), nullptr,
+                                             D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                             D2D1::IdentityMatrix(), cardOpacity),
+                       nullptr);
+
+        const float r = m_config.ScaleF(8.0f);
+        if (shadowBg) {
+            D2D1_RECT_F rcSh = D2D1::RectF(rcCard.left + 2.0f, rcCard.top + 4.0f, rcCard.right + 2.0f, rcCard.bottom + 6.0f);
+            pRT->FillRoundedRectangle(D2D1::RoundedRect(rcSh, r, r), shadowBg.Get());
+        }
+        D2D1_ROUNDED_RECT rrc = D2D1::RoundedRect(rcCard, r, r);
         if (cardBg) pRT->FillRoundedRectangle(rrc, cardBg.Get());
         if (cardBorder) pRT->DrawRoundedRectangle(rrc, cardBorder.Get(), 1.0f);
 
-        // Status icon dot/triangle on left
+        // Status icon circle on left with i / ! glyph
         ID2D1Brush* stBrush = (n.kind == 1) ? warnCol.Get() : (n.kind == 2 ? errCol.Get() : infoCol.Get());
-        float icoX = rcCard.left + m_config.ScaleF(16.0f);
-        float icoY = rcCard.top + m_config.ScaleF(18.0f);
+        float icoX = rcCard.left + m_config.ScaleF(18.0f);
+        float icoY = rcCard.top + topPad + titleH * 0.5f;
+        float icoR = m_config.ScaleF(7.0f);
         if (stBrush) {
-            pRT->FillEllipse(D2D1::Ellipse(D2D1::Point2F(icoX, icoY), m_config.ScaleF(6.0f), m_config.ScaleF(6.0f)), stBrush);
+            pRT->FillEllipse(D2D1::Ellipse(D2D1::Point2F(icoX, icoY), icoR, icoR), stBrush);
+            if (uiFmt && whiteCol) {
+                const wchar_t* glyph = (n.kind == 0) ? L"i" : L"!";
+                DWRITE_TEXT_ALIGNMENT prevA = uiFmt->GetTextAlignment();
+                DWRITE_PARAGRAPH_ALIGNMENT prevPA = uiFmt->GetParagraphAlignment();
+                uiFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                uiFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                pRT->DrawText(glyph, 1, uiFmt,
+                              D2D1::RectF(icoX - icoR, icoY - icoR, icoX + icoR, icoY + icoR),
+                              whiteCol.Get());
+                uiFmt->SetTextAlignment(prevA);
+                uiFmt->SetParagraphAlignment(prevPA);
+            }
         }
 
         // Dismiss 'x' button
-        float xSz = m_config.ScaleF(18.0f);
-        n.closeBounds = D2D1::RectF(rcCard.right - xSz - m_config.ScaleF(8.0f), rcCard.top + m_config.ScaleF(8.0f),
-                                    rcCard.right - m_config.ScaleF(8.0f), rcCard.top + m_config.ScaleF(8.0f) + xSz);
+        float xSz = m_config.ScaleF(20.0f);
+        n.closeBounds = D2D1::RectF(rcCard.right - xSz - m_config.ScaleF(8.0f), rcCard.top + m_config.ScaleF(10.0f),
+                                    rcCard.right - m_config.ScaleF(8.0f), rcCard.top + m_config.ScaleF(10.0f) + xSz);
+        if (m_hoveredNotifId == n.id && m_hoveredNotifZone == 1 && btnHoverBg) {
+            pRT->FillRoundedRectangle(D2D1::RoundedRect(n.closeBounds, 4.0f, 4.0f), btnHoverBg.Get());
+        }
         if (textMuted) {
             float cx = (n.closeBounds.left + n.closeBounds.right) * 0.5f;
             float cy = (n.closeBounds.top + n.closeBounds.bottom) * 0.5f;
@@ -39067,34 +40481,87 @@ void Window::RenderNotifications(ID2D1RenderTarget* pRT, float clientW, float cl
             pRT->DrawLine(D2D1::Point2F(cx + xr, cy - xr), D2D1::Point2F(cx - xr, cy + xr), textMuted, 1.2f);
         }
 
-        float textL = rcCard.left + m_config.ScaleF(32.0f);
+        float textL = rcCard.left + leftIcoPad;
         float textR = n.closeBounds.left - m_config.ScaleF(6.0f);
+        float titleTop = rcCard.top + topPad;
         if (titleFmt && textPrimary) {
+            DWRITE_PARAGRAPH_ALIGNMENT prevPA = titleFmt->GetParagraphAlignment();
+            titleFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             pRT->DrawText(n.title.c_str(), static_cast<UINT32>(n.title.size()), titleFmt,
-                          D2D1::RectF(textL, rcCard.top + m_config.ScaleF(10.0f), textR, rcCard.top + m_config.ScaleF(28.0f)),
+                          D2D1::RectF(textL, titleTop, textR, titleTop + titleH),
                           textPrimary, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            titleFmt->SetParagraphAlignment(prevPA);
         }
-        if (uiFmt && textMuted) {
+        float bodyTop = titleTop + titleH + titleBodyGap;
+        if (!n.body.empty() && uiFmt && textMuted) {
+            DWRITE_WORD_WRAPPING prevWrap = uiFmt->GetWordWrapping();
+            DWRITE_PARAGRAPH_ALIGNMENT prevPA = uiFmt->GetParagraphAlignment();
+            uiFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+            uiFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
             pRT->DrawText(n.body.c_str(), static_cast<UINT32>(n.body.size()), uiFmt,
-                          D2D1::RectF(textL, rcCard.top + m_config.ScaleF(30.0f), rcCard.right - m_config.ScaleF(12.0f), rcCard.top + m_config.ScaleF(58.0f)),
+                          D2D1::RectF(textL, bodyTop, rcCard.right - rightPad, bodyTop + bodyAreaH),
                           textMuted, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            uiFmt->SetWordWrapping(prevWrap);
+            uiFmt->SetParagraphAlignment(prevPA);
         }
 
         n.action1Bounds = {};
         n.action2Bounds = {};
-        if (hasActions && uiFmt && linkCol) {
-            float ay1 = rcCard.bottom - m_config.ScaleF(26.0f);
-            float ay2 = rcCard.bottom - m_config.ScaleF(6.0f);
-            float w1 = m_config.ScaleF(static_cast<float>(n.action1Label.size()) * 7.2f + 8.0f);
-            n.action1Bounds = D2D1::RectF(textL, ay1, textL + w1, ay2);
-            pRT->DrawText(n.action1Label.c_str(), static_cast<UINT32>(n.action1Label.size()), uiFmt, n.action1Bounds, linkCol.Get());
-            if (!n.action2Label.empty()) {
-                float w2 = m_config.ScaleF(static_cast<float>(n.action2Label.size()) * 7.2f + 8.0f);
-                n.action2Bounds = D2D1::RectF(n.action1Bounds.right + m_config.ScaleF(12.0f), ay1, n.action1Bounds.right + m_config.ScaleF(12.0f) + w2, ay2);
-                pRT->DrawText(n.action2Label.c_str(), static_cast<UINT32>(n.action2Label.size()), uiFmt, n.action2Bounds, linkCol.Get());
+        n.moreBounds = {};
+        if (hasActions && uiFmt) {
+            float btnH = m_config.ScaleF(26.0f);
+            float ay2 = rcCard.bottom - bottomPad;
+            float ay1 = ay2 - btnH;
+            float curActX = textL;
+
+            if (!n.action1Label.empty()) {
+                float tw = 0.0f, th = 0.0f;
+                measureText(n.action1Label, uiFmt, 300.0f, false, tw, th);
+                float w1 = (std::max)(m_config.ScaleF(72.0f), tw + m_config.ScaleF(22.0f));
+                n.action1Bounds = D2D1::RectF(curActX, ay1, curActX + w1, ay2);
+                D2D1_ROUNDED_RECT rrcBtn = D2D1::RoundedRect(n.action1Bounds, m_config.ScaleF(5.0f), m_config.ScaleF(5.0f));
+                // Flat outlined button (only subtle fill on hover, matching JetBrains style)
+                if (m_hoveredNotifId == n.id && m_hoveredNotifZone == 2 && btnHoverBg) {
+                    pRT->FillRoundedRectangle(rrcBtn, btnHoverBg.Get());
+                }
+                if (btnBorder) pRT->DrawRoundedRectangle(rrcBtn, btnBorder.Get(), 1.0f);
+                if (textPrimary) {
+                    DWRITE_TEXT_ALIGNMENT prevA = uiFmt->GetTextAlignment();
+                    DWRITE_PARAGRAPH_ALIGNMENT prevPA = uiFmt->GetParagraphAlignment();
+                    uiFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                    uiFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                    pRT->DrawText(n.action1Label.c_str(), static_cast<UINT32>(n.action1Label.size()), uiFmt,
+                                  n.action1Bounds, textPrimary);
+                    uiFmt->SetTextAlignment(prevA);
+                    uiFmt->SetParagraphAlignment(prevPA);
+                }
+                curActX = n.action1Bounds.right + m_config.ScaleF(14.0f);
+            }
+
+            if (!n.action2Label.empty() && linkCol) {
+                float tw2 = 0.0f, th2 = 0.0f;
+                measureText(n.action2Label, uiFmt, 240.0f, false, tw2, th2);
+                float w2 = tw2 + m_config.ScaleF(8.0f);
+                n.action2Bounds = D2D1::RectF(curActX, ay1, curActX + w2, ay2);
+                DWRITE_PARAGRAPH_ALIGNMENT prevPA = uiFmt->GetParagraphAlignment();
+                uiFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                pRT->DrawText(n.action2Label.c_str(), static_cast<UINT32>(n.action2Label.size()), uiFmt,
+                              n.action2Bounds, linkCol.Get());
+                uiFmt->SetParagraphAlignment(prevPA);
+                curActX = n.action2Bounds.right + m_config.ScaleF(10.0f);
+            }
+
+            if (!n.moreActions.empty()) {
+                float moreSz = btnH;
+                n.moreBounds = D2D1::RectF(rcCard.right - rightPad - moreSz, ay1, rcCard.right - rightPad, ay2);
+                if (m_hoveredNotifId == n.id && m_hoveredNotifZone == 4 && btnHoverBg) {
+                    pRT->FillRoundedRectangle(D2D1::RoundedRect(n.moreBounds, 4.0f, 4.0f), btnHoverBg.Get());
+                }
+                if (textMuted) m_rail.GetLucide().DrawMoreHorizontal(pRT, n.moreBounds, textMuted);
             }
         }
-        curBottom = rcCard.top - gap;
+        pRT->PopLayer();
+        curBottom = (curBottom - cardH) - gap;
     }
 }
 
@@ -39115,6 +40582,12 @@ bool Window::HandleNotificationMouseDown(POINT pt) {
             auto cb = n.action2;
             DismissNotification(n.id);
             cb();
+            return true;
+        }
+        if (PtInRectF(pt, n.moreBounds) && !n.moreActions.empty()) {
+            auto cb = n.moreActions.front().second;
+            DismissNotification(n.id);
+            if (cb) cb();
             return true;
         }
         return true;

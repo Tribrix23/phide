@@ -120,6 +120,7 @@ public:
 
     /** @brief Returns true if there are any unread notifications. */
     [[nodiscard]] bool HasUnread() const noexcept;
+    [[nodiscard]] bool HasNotificationWithTitle(const std::wstring& title) const noexcept;
 
     /** @brief Formats a timestamp as "HH:MM" (today), "Yesterday", "Last week", or date. */
     [[nodiscard]] static std::wstring FormatRelativeTimestamp(std::chrono::system_clock::time_point tp);

@@ -8,11 +8,23 @@ Write-Host "====================================================================
 Write-Host " Staging payload for phide all-in-one offline installer"
 Write-Host "======================================================================"
 
+function Copy-DirTree($src, $dst, [bool]$mirror = $true) {
+    New-Item -ItemType Directory -Path $dst -Force | Out-Null
+    $mode = if ($mirror) { "/MIR" } else { "/E" }
+    & robocopy $src $dst $mode /NFL /NDL /NJH /NJS /NC /NS | Out-Null
+    if ($LASTEXITCODE -gt 7) {
+        throw "robocopy failed copying $src to $dst (exit code $LASTEXITCODE)"
+    }
+}
+
 # 1. Clean and initialize payload directories
 if (Test-Path $payload) {
-    Remove-Item -Recurse -Force $payload
+    cmd /c "attrib -r -s -h `"$payload\*.*`" /s /d >nul 2>&1 & rmdir /s /q `"$payload`" >nul 2>&1"
+    if (Test-Path $payload) {
+        Remove-Item -Recurse -Force $payload -ErrorAction SilentlyContinue
+    }
 }
-New-Item -ItemType Directory -Path "$payload\assets", "$payload\include\phide", "$payload\runtimes\php", "$payload\runtimes\mysql\bin", "$payload\runtimes\mysql\data", "$payload\runtimes\mysql\initial_data", "$payload\runtimes\mysql\share" -Force | Out-Null
+New-Item -ItemType Directory -Path "$payload\assets", "$payload\include", "$payload\runtimes\mysql\bin", "$payload\runtimes\mysql\data", "$payload\runtimes\mysql\initial_data" -Force | Out-Null
 
 # 2. Copy main application files
 Write-Host "[1/6] Staging phide.exe and snippets..."
@@ -23,11 +35,11 @@ if (Test-Path "$repoRoot\snippets.json") {
 
 # 3. Copy assets (fonts, icons, extensions, learning hub)
 Write-Host "[2/6] Staging assets directory..."
-Copy-Item "$repoRoot\assets\*" "$payload\assets\" -Recurse -Force
+Copy-DirTree "$repoRoot\assets" "$payload\assets"
 
 # 4. Copy include\phide (Nginx and phpMyAdmin)
 Write-Host "[3/6] Staging server (Nginx) and database (phpMyAdmin)..."
-Copy-Item "$repoRoot\include\phide\*" "$payload\include\phide\" -Recurse -Force
+Copy-DirTree "$repoRoot\include\phide" "$payload\include\phide"
 
 # Clean any stale logs and temp files from staged Nginx
 if (Test-Path "$payload\include\phide\server\nginx\logs") {
@@ -41,7 +53,7 @@ if (Test-Path "$payload\include\phide\server\nginx\temp") {
 Write-Host "[4/6] Staging bundled PHP 8.5 runtime and Composer..."
 $phpSource = "C:\Users\Administrator\AppData\Local\Programs\PHP\v8.5"
 if (Test-Path $phpSource) {
-    Copy-Item "$phpSource\*" "$payload\runtimes\php\" -Recurse -Force
+    Copy-DirTree $phpSource "$payload\runtimes\php"
     # Make php.ini relative and portable without BOM
     $phpIniPath = "$payload\runtimes\php\php.ini"
     if (Test-Path $phpIniPath) {
@@ -62,7 +74,7 @@ Write-Host "[5/6] Staging bundled MariaDB / MySQL runtime and user databases..."
 $mysqlSource = "C:\xampp\mysql"
 if (Test-Path $mysqlSource) {
     Copy-Item "$mysqlSource\bin\mysqld.exe", "$mysqlSource\bin\mysql.exe", "$mysqlSource\bin\mysqladmin.exe", "$mysqlSource\bin\*.dll" "$payload\runtimes\mysql\bin\" -Force
-    Copy-Item "$mysqlSource\share\*" "$payload\runtimes\mysql\share\" -Recurse -Force
+    Copy-DirTree "$mysqlSource\share" "$payload\runtimes\mysql\share"
     
     # Copy full database directory (including user databases auth, crud, student_crud, public, phpmyadmin, mysql, user_test, user_sd, etc.)
     # Exclude transient files: mysql.pid, ibtmp1, *.log, *.dmp, *.err
@@ -105,7 +117,7 @@ if (Test-Path $gitSource) {
     New-Item -ItemType Directory -Path "$payload\runtimes\git\mingw64\libexec", "$payload\runtimes\git\usr" -Force | Out-Null
     foreach ($gitSub in @("cmd", "bin", "etc", "mingw64\bin", "mingw64\etc", "mingw64\libexec\git-core", "usr\bin", "usr\ssl")) {
         if (Test-Path "$gitSource\$gitSub") {
-            Copy-Item "$gitSource\$gitSub" "$payload\runtimes\git\$gitSub" -Recurse -Force
+            Copy-DirTree "$gitSource\$gitSub" "$payload\runtimes\git\$gitSub"
         }
     }
 } else {
@@ -114,8 +126,8 @@ if (Test-Path $gitSource) {
 
 $ghSource = "C:\Program Files\GitHub CLI"
 if (Test-Path $ghSource) {
+    Copy-DirTree $ghSource "$payload\runtimes\gh"
     New-Item -ItemType Directory -Path "$payload\runtimes\gh\bin" -Force | Out-Null
-    Copy-Item "$ghSource\*" "$payload\runtimes\gh\" -Recurse -Force
     if ((Test-Path "$ghSource\gh.exe") -and !(Test-Path "$payload\runtimes\gh\bin\gh.exe")) {
         Copy-Item "$ghSource\gh.exe" "$payload\runtimes\gh\bin\gh.exe" -Force
     }

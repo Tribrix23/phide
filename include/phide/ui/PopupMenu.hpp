@@ -382,7 +382,33 @@ enum class MenuActionId {
     // Run Target Selector Actions
     RunTargetActiveFile,
     RunTargetDevServer,
-    RunTargetTaskRunner
+    RunTargetTaskRunner,
+    RunTargetEditConfigs,
+    RunTargetConfig0,
+    RunTargetConfig1,
+    RunTargetConfig2,
+    RunTargetConfig3,
+    RunTargetConfig4,
+    RunTargetConfig5,
+    RunTargetConfig6,
+    RunTargetConfig7,
+    RunTargetRecent0,
+    RunTargetRecent1,
+    RunTargetRecent2,
+
+    // Editor Tab Bar More Actions (Markdown view modes)
+    TabMarkdownSplit,
+    TabMarkdownPreview,
+    TabMarkdownCode,
+
+    // Extra Network Graph Layout entries
+    GraphZoomIn,
+    GraphZoomOut,
+    GraphZoomReset,
+
+    // Header Settings Gear Dropdown
+    SettingsChangeRestriction,
+    SettingsOpenSettings
 };
 
 enum class MenuIconKind {
@@ -424,7 +450,10 @@ enum class MenuIconKind {
     SplitEditor,
     WindowIcon,
     Book,
-    LogDoc
+    LogDoc,
+    Eye,
+    Code,
+    AuditShield
 };
 
 /**
@@ -551,8 +580,13 @@ public:
      */
     void OpenMoreActionsMenu(float x, float y, const app::AppConfig& config, float clientW = 0.0f, float clientH = 0.0f);
 
+    void OpenHeaderSettingsMenu(float x, float y, const app::AppConfig& config,
+                                bool canSplit, float clientW = 0.0f, float clientH = 0.0f);
+
     void OpenRunTargetMenu(float x, float y, const app::AppConfig& config,
                            int selectedIdx, const std::wstring& activeFileName,
+                           const std::vector<std::wstring>& recentFiles,
+                           const std::vector<std::wstring>& configNames,
                            float clientW = 0.0f, float clientH = 0.0f);
 
     /**
@@ -601,6 +635,10 @@ public:
                             bool canCloseSaved, bool canToggleStructured,
                             float clientW = 0.0f, float clientH = 0.0f,
                             bool isFloatingWindow = false);
+    void OpenTabMoreMenu(float x, float y, const app::AppConfig& config,
+                         bool isMarkdown, int markdownViewMode,
+                         bool hasDoc, bool isPinned,
+                         float clientW = 0.0f, float clientH = 0.0f);
 
     /**
      * @brief Closes the popup menu and any open submenus.

@@ -122,6 +122,13 @@ bool NotificationsPanel::HasUnread() const noexcept {
     return false;
 }
 
+bool NotificationsPanel::HasNotificationWithTitle(const std::wstring& title) const noexcept {
+    for (const auto& it : m_items) {
+        if (it.title == title) return true;
+    }
+    return false;
+}
+
 std::wstring NotificationsPanel::FormatRelativeTimestamp(std::chrono::system_clock::time_point tp) {
     auto now = std::chrono::system_clock::now();
     std::time_t ttNow = std::chrono::system_clock::to_time_t(now);
@@ -154,9 +161,53 @@ std::wstring NotificationsPanel::FormatRelativeTimestamp(std::chrono::system_clo
     return std::wstring(buf);
 }
 
+static Microsoft::WRL::ComPtr<ID2D1PathGeometry> CreateNotifRoundedRectGeometry(
+    ID2D1RenderTarget* pRT, const D2D1_RECT_F& rc,
+    float topLeftR, float topRightR, float bottomRightR, float bottomLeftR) {
+    if (!pRT || (topLeftR <= 0.0f && topRightR <= 0.0f && bottomRightR <= 0.0f && bottomLeftR <= 0.0f)) {
+        return nullptr;
+    }
+    Microsoft::WRL::ComPtr<ID2D1Factory> pFactory;
+    pRT->GetFactory(&pFactory);
+    Microsoft::WRL::ComPtr<ID2D1PathGeometry> pPath;
+    Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
+    if (!pFactory || FAILED(pFactory->CreatePathGeometry(&pPath)) || FAILED(pPath->Open(&sink))) {
+        return nullptr;
+    }
+    const float maxR = (std::min)((rc.right - rc.left) * 0.5f, (rc.bottom - rc.top) * 0.5f);
+    const float tl = (maxR > 0.0f) ? (std::min)(topLeftR, maxR) : 0.0f;
+    const float tr = (maxR > 0.0f) ? (std::min)(topRightR, maxR) : 0.0f;
+    const float br = (maxR > 0.0f) ? (std::min)(bottomRightR, maxR) : 0.0f;
+    const float bl = (maxR > 0.0f) ? (std::min)(bottomLeftR, maxR) : 0.0f;
+
+    sink->BeginFigure(D2D1::Point2F(rc.left + tl, rc.top), D2D1_FIGURE_BEGIN_FILLED);
+    sink->AddLine(D2D1::Point2F(rc.right - tr, rc.top));
+    if (tr > 0.0f) {
+        sink->AddArc({ D2D1::Point2F(rc.right, rc.top + tr), D2D1::SizeF(tr, tr), 0.0f,
+                       D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL });
+    }
+    sink->AddLine(D2D1::Point2F(rc.right, rc.bottom - br));
+    if (br > 0.0f) {
+        sink->AddArc({ D2D1::Point2F(rc.right - br, rc.bottom), D2D1::SizeF(br, br), 0.0f,
+                       D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL });
+    }
+    sink->AddLine(D2D1::Point2F(rc.left + bl, rc.bottom));
+    if (bl > 0.0f) {
+        sink->AddArc({ D2D1::Point2F(rc.left, rc.bottom - bl), D2D1::SizeF(bl, bl), 0.0f,
+                       D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL });
+    }
+    sink->AddLine(D2D1::Point2F(rc.left, rc.top + tl));
+    if (tl > 0.0f) {
+        sink->AddArc({ D2D1::Point2F(rc.left + tl, rc.top), D2D1::SizeF(tl, tl), 0.0f,
+                       D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL });
+    }
+    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+    sink->Close();
+    return pPath;
+}
+
 void NotificationsPanel::Render(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfig& config,
                                   float x, float y, float width, float height, bool roundBottomCorner) {
-    (void)roundBottomCorner;
     if (!pRT || width < 20.0f || height < 20.0f) return;
 
     m_panelBounds = D2D1::RectF(x, y, x + width, y + height);
@@ -176,7 +227,23 @@ void NotificationsPanel::Render(ID2D1RenderTarget* pRT, Theme& theme, const app:
     pRT->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, dark ? 0.44f : 0.16f), &shadowBr);
     pRT->CreateSolidColorBrush(dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.22f) : D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.20f), &btnBorderBr);
 
-    pRT->PushAxisAlignedClip(m_panelBounds, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    float tlR = 0.0f, trR = 0.0f, brR = 0.0f, blR = 0.0f;
+    if (m_dockPos == NotificationDockPos::LeftTop || m_dockPos == NotificationDockPos::LeftBottom) {
+        tlR = config.ScaleF(14.0f);
+        blR = roundBottomCorner ? config.ScaleF(8.0f) : 0.0f;
+    } else if (m_dockPos == NotificationDockPos::BottomLeft || m_dockPos == NotificationDockPos::BottomRight) {
+        blR = config.ScaleF(8.0f);
+        brR = config.ScaleF(8.0f);
+    } else {
+        trR = config.ScaleF(14.0f);
+        brR = roundBottomCorner ? config.ScaleF(8.0f) : 0.0f;
+    }
+    auto pClipGeo = CreateNotifRoundedRectGeometry(pRT, m_panelBounds, tlR, trR, brR, blR);
+    if (pClipGeo) {
+        pRT->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), pClipGeo.Get()), nullptr);
+    } else {
+        pRT->PushAxisAlignedClip(m_panelBounds, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    }
 
     // Flat crisp tool-window surface
     pRT->FillRectangle(m_panelBounds, panelBg.Get());
@@ -422,7 +489,11 @@ void NotificationsPanel::Render(ID2D1RenderTarget* pRT, Theme& theme, const app:
     }
 
     pRT->PopAxisAlignedClip();
-    pRT->PopAxisAlignedClip();
+    if (pClipGeo) {
+        pRT->PopLayer();
+    } else {
+        pRT->PopAxisAlignedClip();
+    }
 }
 
 void NotificationsPanel::RenderOverlay(ID2D1RenderTarget* pRT, Theme& theme, const app::AppConfig& config) {
@@ -448,13 +519,20 @@ void NotificationsPanel::RenderOverlay(ID2D1RenderTarget* pRT, Theme& theme, con
 
     // 5. Header Options Popup Menu ('⋮') + Submenus (rendered unclipped at top-level overlay)
     if (m_showHeaderMenu) {
+        const D2D1_SIZE_F rtSize = pRT->GetSize();
+        const float margin = config.ScaleF(8.0f);
         const float mw = config.ScaleF(214.0f);
         const float rowH = config.ScaleF(28.0f);
         const float mh = rowH * 6.0f + config.ScaleF(14.0f);
-        float mx = (std::max)(8.0f, m_rcMenuBtn.right - mw);
+        float mx = (std::max)(margin, m_rcMenuBtn.right - mw);
+        if (mx + mw > rtSize.width - margin) {
+            mx = (std::max)(margin, rtSize.width - mw - margin);
+        }
         float my0 = m_rcMenuBtn.bottom + config.ScaleF(4.0f);
-        if (m_dockPos == NotificationDockPos::BottomLeft || m_dockPos == NotificationDockPos::BottomRight) {
-            my0 = (std::max)(8.0f, m_rcMenuBtn.top - mh - config.ScaleF(4.0f));
+        if (m_dockPos == NotificationDockPos::BottomLeft || m_dockPos == NotificationDockPos::BottomRight ||
+            my0 + mh > rtSize.height - margin) {
+            float aboveY = m_rcMenuBtn.top - mh - config.ScaleF(4.0f);
+            my0 = (aboveY >= margin) ? aboveY : (std::max)(margin, rtSize.height - mh - margin);
         }
         m_rcMenuPopup = D2D1::RectF(mx, my0, mx + mw, my0 + mh);
 
@@ -516,10 +594,20 @@ void NotificationsPanel::RenderOverlay(ID2D1RenderTarget* pRT, Theme& theme, con
             }
             const float smW = config.ScaleF(164.0f);
             const float smH = rowH * static_cast<float>(subLabels.size()) + config.ScaleF(10.0f);
-            bool openRight = (m_dockPos == NotificationDockPos::LeftTop || m_dockPos == NotificationDockPos::LeftBottom || m_dockPos == NotificationDockPos::BottomLeft);
-            float smX = openRight ? (m_rcMenuPopup.right + config.ScaleF(2.0f)) : (m_rcMenuPopup.left - smW - config.ScaleF(2.0f));
-            if (smX < 8.0f) smX = m_rcMenuPopup.right + config.ScaleF(2.0f);
+            bool preferRight = (m_dockPos == NotificationDockPos::LeftTop || m_dockPos == NotificationDockPos::LeftBottom);
+            float smX = preferRight ? (m_rcMenuPopup.right + config.ScaleF(2.0f)) : (m_rcMenuPopup.left - smW - config.ScaleF(2.0f));
+            if (smX + smW > rtSize.width - margin) {
+                smX = m_rcMenuPopup.left - smW - config.ScaleF(2.0f);
+            }
+            if (smX < margin) {
+                float rightCandidate = m_rcMenuPopup.right + config.ScaleF(2.0f);
+                smX = (rightCandidate + smW <= rtSize.width - margin) ? rightCandidate : (std::max)(margin, rtSize.width - smW - margin);
+            }
             float smY = m_rcMenuRows[m_activeSubmenu].top - config.ScaleF(4.0f);
+            if (smY + smH > rtSize.height - margin) {
+                smY = (std::max)(margin, rtSize.height - smH - margin);
+            }
+            if (smY < margin) smY = margin;
             m_rcSubmenuPopup = D2D1::RectF(smX, smY, smX + smW, smY + smH);
 
             if (shadowBr) {
